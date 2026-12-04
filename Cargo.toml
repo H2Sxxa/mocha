@@ -1,0 +1,45 @@
+[workspace]
+members = [
+    "crates/mocha-core",
+    "crates/mocha-cli",
+    "crates/mocha-agent",
+    "crates/mocha-bytecode",
+    "crates/mocha-plugin-abi",
+    "examples/plugin",
+    "plugins/asm",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+
+[workspace.dependencies]
+mocha-core = { path = "crates/mocha-core" }
+mocha-plugin-abi = { path = "crates/mocha-plugin-abi" }
+clap = { version = "4.5", features = ["derive"] }
+libloading = "0.8"
+ristretto_classfile = "0.35"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+
+[patch.crates-io]
+ristretto_classfile = { git = "https://github.com/H2Sxxa/ristretto", branch = "feat/compute-stack-map" }
+
+# https://github.com/microsoft/edit/blob/main/Cargo.toml
+# `opt-level = "s"` significantly reduces binary size.
+# `#[optimize(speed)]` can be used for spot optimizations, but does not work
+# on intrinsics such as memset.
+[profile.release]
+codegen-units = 1           # reduces binary size by ~2%
+debug = "full"              # keeps release artifacts debuggable
+lto = true                  # reduces binary size by ~14%
+opt-level = "s"             # reduces binary size by ~25%
+panic = "abort"             # reduces binary size when combined with panic_immediate_abort
+split-debuginfo = "packed"  # emits a separate *.dwp/*.dSYM so the binary can be stripped
+strip = "symbols"           # see split-debuginfo; drops symbols from the executable
+incremental = true          # improves re-compile times
