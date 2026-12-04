@@ -1,0 +1,288 @@
+use ristretto_classfile::{
+    ClassAccessFlags, ClassFile, ConstantPool, Field, FieldAccessFlags, FieldType, JAVA_8, Method,
+    MethodAccessFlags, Version,
+    attributes::{Attribute, Instruction},
+    verifiers::{
+        bytecode::compute_stack_map,
+        context::{MemberAccess, VerificationContext},
+        error::Result as VerifyResult,
+    },
+};
+use ristretto_classfile::{JavaStr, JavaString};
+
+use crate::{
+    bootstrap::BootstrapTable, code::CodeBuilder, error::BuildError, types::IntoDescriptor,
+};
+
+/// A field to declare on a generated class.
+#[derive(Debug, Clone)]
+pub struct FieldSpec {
+    pub name: String,
+    pub descriptor: String,
+    pub access: FieldAccessFlags,
+}
+
+impl FieldSpec {
+    pub fn new(
+        name: impl Into<String>,
+        descriptor: impl IntoDescriptor,
+        access: FieldAccessFlags,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            descriptor: descriptor.into_descriptor(),
+            access,
+        }
+    }
+}
+
+/// A method to declare on a generated class.
+#[derive(Debug, Clone)]
+pub struct MethodSpec {
+    pub name: String,
+    pub descriptor: String,
+    pub access: MethodAccessFlags,
+    pub code: Option<CodeBuilder>,
+}
+
+impl MethodSpec {
+    pub fn new(
+        name: impl Into<String>,
+        descriptor: impl IntoDescriptor,
+        access: MethodAccessFlags,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            descriptor: descriptor.into_descriptor(),
+            access,
+            code: None,
+        }
+    }
+
+    pub fn public_static(name: impl Into<String>, descriptor: impl IntoDescriptor) -> Self {
+        Self::new(
+            name,
+            descriptor,
+            MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC,
+        )
+    }
+
+    pub fn public_instance(name: impl Into<String>, descriptor: impl IntoDescriptor) -> Self {
+        Self::new(name, descriptor, MethodAccessFlags::PUBLIC)
+    }
+
+    pub fn code(mut self, code: CodeBuilder) -> Self {
+        self.code = Some(code);
+        self
+    }
+}
+
+/// Builds a classfile from scratch.
+///
+/// The default is a public, non-final class extending `java/lang/Object` at Java 8.
+#[derive(Debug, Clone)]
+pub struct ClassBuilder {
+    name: String,
+    super_name: String,
+    interfaces: Vec<String>,
+    version: Version,
+    access: ClassAccessFlags,
+    fields: Vec<FieldSpec>,
+    methods: Vec<MethodSpec>,
+}
+
+impl ClassBuilder {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            super_name: "java/lang/Object".to_string(),
+            interfaces: Vec::new(),
+            version: JAVA_8,
+            access: ClassAccessFlags::PUBLIC | ClassAccessFlags::SUPER,
+            fields: Vec::new(),
+            methods: Vec::new(),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn version(mut self, version: Version) -> Self {
+        self.version = version;
+        self
+    }
+
+    pub fn access(mut self, access: ClassAccessFlags) -> Self {
+        self.access = access;
+        self
+    }
+
+    pub fn super_class(mut self, name: impl Into<String>) -> Self {
+        self.super_name = name.into();
+        self
+    }
+
+    pub fn interface(mut self, name: impl Into<String>) -> Self {
+        self.interfaces.push(name.into());
+        self
+    }
+
+    pub fn field(mut self, field: FieldSpec) -> Self {
+        self.fields.push(field);
+        self
+    }
+
+    pub fn method(mut self, method: MethodSpec) -> Self {
+        self.methods.push(method);
+        self
+    }
+
+    pub fn build(&self) -> Result<Vec<u8>, BuildError> {
+        let mut pool = ConstantPool::new();
+        let this_class = pool.add_class(&self.name)?;
+        let super_class = if self.name == "java/lang/Object" {
+            0
+        } else {
+            pool.add_class(&self.super_name)?
+        };
+        let interfaces = self
+            .interfaces
+            .iter()
+            .map(|name| pool.add_class(name))
+            .collect::<ristretto_classfile::Result<Vec<_>>>()?;
+
+        let mut attributes = Vec::new();
+        let mut bootstraps = BootstrapTable::new(&mut attributes, self.version);
+
+        let mut fields = Vec::with_capacity(self.fields.len());
+        for field in &self.fields {
+            fields.push(Field {
+                access_flags: field.access,
+                name_index: pool.add_utf8(&field.name)?,
+                descriptor_index: pool.add_utf8(&field.descriptor)?,
+                field_type: FieldType::parse(&field.descriptor)?,
+                attributes: Vec::new(),
+            });
+        }
+
+        let mut methods = Vec::with_capacity(self.methods.len());
+        for method in &self.methods {
+            let abstract_or_native = method.access.contains(MethodAccessFlags::ABSTRACT)
+                || method.access.contains(MethodAccessFlags::NATIVE);
+            let attributes = match (&method.code, abstract_or_native) {
+                (None, true) => Vec::new(),
+                (None, false) => return Err(BuildError::MissingCode(method.name.clone())),
+                (Some(_), true) => return Err(BuildError::UnexpectedCode(method.name.clone())),
+                (Some(code), false) => {
+                    let is_static = method.access.contains(MethodAccessFlags::STATIC);
+                    let resolved = code.resolve(
+                        &mut pool,
+                        &method.name,
+                        &method.descriptor,
+                        is_static,
+                        &mut bootstraps,
+                    )?;
+                    vec![Attribute::Code {
+                        name_index: pool.add_utf8("Code")?,
+                        max_stack: resolved.max_stack,
+                        max_locals: resolved.max_locals,
+                        code: resolved.instructions,
+                        exception_table: Vec::new(),
+                        attributes: Vec::new(),
+                    }]
+                }
+            };
+
+            methods.push(Method {
+                access_flags: method.access,
+                name_index: pool.add_utf8(&method.name)?,
+                descriptor_index: pool.add_utf8(&method.descriptor)?,
+                attributes,
+            });
+        }
+
+        bootstraps.commit(&mut pool)?;
+        let mut class = ClassFile {
+            version: self.version,
+            constant_pool: pool,
+            access_flags: self.access,
+            this_class,
+            super_class,
+            interfaces,
+            fields,
+            methods,
+            attributes,
+            code_source_url: None,
+        };
+        attach_stack_maps(&mut class)?;
+        class.verify()?;
+
+        let mut bytes = Vec::new();
+        class.to_bytes(&mut bytes)?;
+        Ok(bytes)
+    }
+}
+
+fn attach_stack_maps(class: &mut ClassFile<'_>) -> Result<(), BuildError> {
+    if class.version.major() < 50 {
+        return Ok(());
+    }
+
+    let context = GenerationContext;
+    for index in 0..class.methods.len() {
+        if !has_branch(&class.methods[index]) {
+            continue;
+        }
+
+        let frames = compute_stack_map(class, index, &context)?;
+        if frames.is_empty() {
+            continue;
+        }
+        let name_index = class.constant_pool.add_utf8("StackMapTable")?;
+        if let Some(Attribute::Code { attributes, .. }) =
+            class.methods[index].attributes.first_mut()
+        {
+            attributes.push(Attribute::StackMapTable { name_index, frames });
+        }
+    }
+    Ok(())
+}
+
+fn has_branch(method: &Method) -> bool {
+    method.attributes.iter().any(|attribute| {
+        matches!(
+            attribute,
+            Attribute::Code { code, .. }
+                if code.iter().any(|instruction| has_branch_offsets(instruction))
+        )
+    })
+}
+
+fn has_branch_offsets(instruction: &Instruction) -> bool {
+    instruction.branch_offsets().next().is_some()
+}
+
+struct GenerationContext;
+
+impl VerificationContext for GenerationContext {
+    fn verify_member_access(&self, _access: &MemberAccess<'_>) -> VerifyResult<()> {
+        Ok(())
+    }
+
+    fn is_subclass(&self, subclass: &JavaStr, superclass: &JavaStr) -> VerifyResult<bool> {
+        Ok(subclass == superclass || superclass == "java/lang/Object")
+    }
+
+    fn is_assignable(&self, target: &JavaStr, source: &JavaStr) -> VerifyResult<bool> {
+        Ok(target == source || target == "java/lang/Object" || source != "java/lang/Object")
+    }
+
+    fn common_superclass(&self, class1: &JavaStr, class2: &JavaStr) -> VerifyResult<JavaString> {
+        if class1 == class2 {
+            Ok(class1.to_owned())
+        } else {
+            Ok(JavaString::from("java/lang/Object"))
+        }
+    }
+}
