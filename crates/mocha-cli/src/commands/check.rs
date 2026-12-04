@@ -64,6 +64,9 @@ pub(crate) fn run(patch: PathBuf) -> Result<(), MochaError> {
                     class.name.replace('/', "."),
                     host.replace('/', ".")
                 );
+                for native in &class.natives {
+                    println!("      native {}{}", native.name, native.descriptor);
+                }
             }
         }
     }

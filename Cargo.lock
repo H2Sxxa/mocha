@@ -418,11 +418,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mocha-bridge-plugin"
+version = "0.1.0"
+dependencies = [
+ "jni",
+ "mocha-plugin-abi",
+]
+
+[[package]]
 name = "mocha-bytecode"
 version = "0.1.0"
 dependencies = [
  "ristretto_classfile",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -442,6 +451,7 @@ dependencies = [
 name = "mocha-core"
 version = "0.1.0"
 dependencies = [
+ "mocha-bytecode",
  "serde",
  "serde_json",
  "sha2",

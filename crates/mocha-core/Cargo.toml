@@ -11,6 +11,9 @@ sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+mocha-bytecode = { path = "../mocha-bytecode" }
+
 [[bench]]
 name = "core"
 harness = false

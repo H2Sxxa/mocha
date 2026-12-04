@@ -13,4 +13,4 @@ pub use model::{
     JmxEndpoint, JvmProcess, JvmSnapshot, PatchFile, PatchManifest, PatchPackage, StageMode,
     StageSpec,
 };
-pub use provision::{ProvisionClass, ProvisionSpec, ResolvedProvision};
+pub use provision::{NativeMethodSpec, ProvisionClass, ProvisionSpec, ResolvedProvision};

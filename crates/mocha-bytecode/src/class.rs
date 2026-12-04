@@ -71,6 +71,25 @@ impl MethodSpec {
         Self::new(name, descriptor, MethodAccessFlags::PUBLIC)
     }
 
+    pub fn public_static_native(name: impl Into<String>, descriptor: impl IntoDescriptor) -> Self {
+        Self::new(
+            name,
+            descriptor,
+            MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC | MethodAccessFlags::NATIVE,
+        )
+    }
+
+    pub fn public_instance_native(
+        name: impl Into<String>,
+        descriptor: impl IntoDescriptor,
+    ) -> Self {
+        Self::new(
+            name,
+            descriptor,
+            MethodAccessFlags::PUBLIC | MethodAccessFlags::NATIVE,
+        )
+    }
+
     pub fn code(mut self, code: CodeBuilder) -> Self {
         self.code = Some(code);
         self
@@ -136,6 +155,14 @@ impl ClassBuilder {
     pub fn method(mut self, method: MethodSpec) -> Self {
         self.methods.push(method);
         self
+    }
+
+    /// Native methods declared on this class, as `(name, descriptor)` pairs.
+    pub fn native_methods(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.methods
+            .iter()
+            .filter(|method| method.access.contains(MethodAccessFlags::NATIVE))
+            .map(|method| (method.name.as_str(), method.descriptor.as_str()))
     }
 
     pub fn build(&self) -> Result<Vec<u8>, BuildError> {

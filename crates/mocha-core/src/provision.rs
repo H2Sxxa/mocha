@@ -7,10 +7,13 @@ use std::{
 use serde::Deserialize;
 
 use crate::{
-    classfile::parse_class_file,
+    classfile::{ClassFileInfo, is_valid_method_descriptor, parse_class_file},
     error::MochaError,
     model::{PatchPackage, normalize_class_name},
 };
+
+const ACC_NATIVE: u16 = 0x0100;
+const ACC_ABSTRACT: u16 = 0x0400;
 
 /// A package-relative description of classes that a provision stage defines.
 #[derive(Debug, Clone, Deserialize)]
@@ -29,6 +32,16 @@ pub struct ProvisionClass {
     pub asset: PathBuf,
     #[serde(default)]
     pub host: Option<String>,
+    #[serde(default)]
+    pub natives: Vec<NativeMethodSpec>,
+}
+
+/// A native method declared by a provisioned class and bound through `RegisterNatives`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeMethodSpec {
+    pub name: String,
+    pub descriptor: String,
 }
 
 /// A provision spec entry resolved against a loaded patch package.
@@ -37,6 +50,7 @@ pub struct ResolvedProvision {
     pub name: String,
     pub host: Option<String>,
     pub bytes: Arc<[u8]>,
+    pub natives: Vec<NativeMethodSpec>,
 }
 
 impl ProvisionSpec {
@@ -97,6 +111,7 @@ impl ProvisionSpec {
                     parsed.internal_name
                 )));
             }
+            validate_natives(stage, &name, &class.natives, &parsed)?;
 
             let host = class
                 .host
@@ -113,11 +128,78 @@ impl ProvisionSpec {
                 name,
                 host,
                 bytes: Arc::from(bytes),
+                natives: class.natives.clone(),
             });
         }
 
         Ok(classes)
     }
+}
+
+fn validate_natives(
+    stage: &str,
+    class_name: &str,
+    declared: &[NativeMethodSpec],
+    parsed: &ClassFileInfo,
+) -> Result<(), MochaError> {
+    let mut seen = BTreeSet::new();
+    for native in declared {
+        let name = native.name.trim();
+        let descriptor = native.descriptor.trim();
+        if name.is_empty() {
+            return Err(MochaError::Patch(format!(
+                "provision stage `{stage}` class `{class_name}` contains an empty native method name"
+            )));
+        }
+        if !is_valid_method_descriptor(descriptor) {
+            return Err(MochaError::Patch(format!(
+                "provision stage `{stage}` class `{class_name}` native `{name}` has invalid descriptor `{}`",
+                native.descriptor
+            )));
+        }
+        if !seen.insert((name.to_string(), descriptor.to_string())) {
+            return Err(MochaError::Patch(format!(
+                "provision stage `{stage}` class `{class_name}` declares native `{name}{descriptor}` more than once"
+            )));
+        }
+
+        let method = parsed
+            .methods
+            .iter()
+            .find(|method| method.name == name && method.descriptor == descriptor)
+            .ok_or_else(|| {
+                MochaError::Patch(format!(
+                    "provision stage `{stage}` class `{class_name}` has no method `{name}{descriptor}` to bind as native"
+                ))
+            })?;
+        if method.access_flags & ACC_NATIVE == 0 {
+            return Err(MochaError::Patch(format!(
+                "provision stage `{stage}` class `{class_name}` method `{name}{descriptor}` is not native"
+            )));
+        }
+        if method.access_flags & ACC_ABSTRACT != 0 {
+            return Err(MochaError::Patch(format!(
+                "provision stage `{stage}` class `{class_name}` native `{name}{descriptor}` must not be abstract"
+            )));
+        }
+    }
+
+    for method in &parsed.methods {
+        if method.access_flags & ACC_NATIVE == 0 {
+            continue;
+        }
+        let declared = declared.iter().any(|native| {
+            native.name.trim() == method.name && native.descriptor.trim() == method.descriptor
+        });
+        if !declared {
+            return Err(MochaError::Patch(format!(
+                "provision stage `{stage}` class `{class_name}` native method `{}{}` is not declared in `natives`",
+                method.name, method.descriptor
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 fn validate_asset(asset: &Path, stage: &str) -> Result<(), MochaError> {

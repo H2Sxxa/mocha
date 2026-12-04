@@ -65,6 +65,14 @@ struct ProvisionEntry {
     class: ClassBuilder,
 }
 
+struct BuiltClass {
+    name: String,
+    host: Option<String>,
+    asset: PathBuf,
+    bytes: Vec<u8>,
+    natives: Vec<(String, String)>,
+}
+
 impl PatchBuilder {
     pub fn new(id: impl Into<String>) -> Self {
         Self {
@@ -103,12 +111,23 @@ impl PatchBuilder {
             if !names.insert(name.clone()) {
                 return Err(PatchError::DuplicateClass(name));
             }
+            let natives = entry
+                .class
+                .native_methods()
+                .map(|(name, descriptor)| (name.to_string(), descriptor.to_string()))
+                .collect();
             let bytes = entry.class.build().map_err(|source| PatchError::Build {
                 name: name.clone(),
                 source,
             })?;
             let asset = PathBuf::from("classes").join(format!("{name}.chocolate"));
-            classes.push((name, entry.host.clone(), asset, bytes));
+            classes.push(BuiltClass {
+                name,
+                host: entry.host.clone(),
+                asset,
+                bytes,
+                natives,
+            });
         }
 
         let manifest = json!({
@@ -126,29 +145,41 @@ impl PatchBuilder {
         fs::create_dir_all(dir)?;
         fs::write(dir.join(MANIFEST), serde_json::to_vec_pretty(&manifest)?)?;
         fs::write(dir.join(PROVISION_SPEC), serde_json::to_vec_pretty(&spec)?)?;
-        for (_, _, asset, bytes) in &classes {
-            let path = dir.join(asset);
+        for class in &classes {
+            let path = dir.join(&class.asset);
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::write(path, bytes)?;
+            fs::write(path, &class.bytes)?;
         }
         Ok(())
     }
 }
 
-fn provision_spec(classes: &[(String, Option<String>, PathBuf, Vec<u8>)]) -> Value {
-    let first_host = &classes[0].1;
-    let shared_host = classes.iter().all(|entry| &entry.1 == first_host);
+fn provision_spec(classes: &[BuiltClass]) -> Value {
+    let first_host = &classes[0].host;
+    let shared_host = classes.iter().all(|entry| &entry.host == first_host);
     let mut entries = Vec::with_capacity(classes.len());
 
-    for (name, host, asset, _) in classes {
+    for class in classes {
         let mut entry = json!({
-            "name": name,
-            "asset": asset.to_string_lossy().replace('\\', "/"),
+            "name": class.name,
+            "asset": class.asset.to_string_lossy().replace('\\', "/"),
         });
-        if !shared_host && let Some(host) = host {
+        if !shared_host && let Some(host) = &class.host {
             entry["host"] = json!(host);
+        }
+        if !class.natives.is_empty() {
+            entry["natives"] = json!(
+                class
+                    .natives
+                    .iter()
+                    .map(|(name, descriptor)| json!({
+                        "name": name,
+                        "descriptor": descriptor,
+                    }))
+                    .collect::<Vec<_>>()
+            );
         }
         entries.push(entry);
     }

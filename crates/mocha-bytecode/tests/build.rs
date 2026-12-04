@@ -1,7 +1,7 @@
 use mocha_bytecode::{
     Attribute, BootstrapArgument, BootstrapSpec, BranchOp, ClassBuilder, CodeBuilder,
     FieldAccessFlags, FieldSpec, Instruction, JAVA_5, JAVA_8, MethodAccessFlags, MethodHandleKind,
-    MethodHandleSpec, MethodSig, MethodSpec, Type,
+    MethodHandleSpec, MethodSig, MethodSpec, PatchBuilder, Type,
 };
 
 fn code_attributes<'a>(
@@ -468,5 +468,52 @@ fn numeric_helpers_emit_instructions() {
             Instruction::Iadd,
             Instruction::Ireturn,
         ]
+    );
+}
+
+#[test]
+fn patch_builder_emits_native_metadata() {
+    let bridge = ClassBuilder::new("mocha/generated/NativeBridge")
+        .method(MethodSpec::public_static_native(
+            "hello",
+            MethodSig::new([], Type::object("java/lang/String")),
+        ))
+        .method(MethodSpec::public_static_native(
+            "add",
+            MethodSig::new([Type::Int, Type::Int], Type::Int),
+        ));
+
+    let directory = tempfile::tempdir().expect("temp directory should be created");
+    PatchBuilder::new("native-bridge")
+        .provision("java/lang/Object", bridge)
+        .write(directory.path())
+        .expect("patch should be written");
+
+    let spec: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(directory.path().join("provision.json"))
+            .expect("provision spec should exist"),
+    )
+    .expect("provision spec should be JSON");
+    let natives = spec["classes"][0]["natives"]
+        .as_array()
+        .expect("natives should be an array");
+    assert_eq!(natives.len(), 2);
+    assert_eq!(natives[0]["name"], "hello");
+    assert_eq!(natives[0]["descriptor"], "()Ljava/lang/String;");
+    assert_eq!(natives[1]["name"], "add");
+    assert_eq!(natives[1]["descriptor"], "(II)I");
+
+    let bytes = std::fs::read(
+        directory
+            .path()
+            .join("classes/mocha/generated/NativeBridge.chocolate"),
+    )
+    .expect("generated class should exist");
+    let class = ristretto_classfile::ClassFile::from_bytes(&bytes).expect("class should parse");
+    assert!(
+        class
+            .methods
+            .iter()
+            .all(|method| method.access_flags.contains(MethodAccessFlags::NATIVE))
     );
 }

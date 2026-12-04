@@ -2,6 +2,66 @@ use std::fmt;
 
 const MAGIC: u32 = 0xCAFE_BABE;
 
+/// Returns whether `descriptor` is a valid JVM method descriptor.
+///
+/// This validates the shape only; it does not resolve object types.
+pub fn is_valid_method_descriptor(descriptor: &str) -> bool {
+    let bytes = descriptor.as_bytes();
+    let mut index = 0;
+
+    if bytes.first() != Some(&b'(') {
+        return false;
+    }
+    index += 1;
+
+    while index < bytes.len() && bytes[index] != b')' {
+        if !consume_field_type(bytes, &mut index) {
+            return false;
+        }
+    }
+    if bytes.get(index) != Some(&b')') {
+        return false;
+    }
+    index += 1;
+
+    if bytes.get(index) == Some(&b'V') {
+        index += 1;
+    } else if !consume_field_type(bytes, &mut index) {
+        return false;
+    }
+
+    index == bytes.len()
+}
+
+fn consume_field_type(bytes: &[u8], index: &mut usize) -> bool {
+    match bytes.get(*index) {
+        Some(b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z') => {
+            *index += 1;
+            true
+        }
+        Some(b'L') => {
+            let start = *index + 1;
+            let mut cursor = start;
+            while let Some(byte) = bytes.get(cursor) {
+                if *byte == b';' {
+                    if cursor == start {
+                        return false;
+                    }
+                    *index = cursor + 1;
+                    return true;
+                }
+                cursor += 1;
+            }
+            false
+        }
+        Some(b'[') => {
+            *index += 1;
+            consume_field_type(bytes, index)
+        }
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberInfo {
     pub name: String,
