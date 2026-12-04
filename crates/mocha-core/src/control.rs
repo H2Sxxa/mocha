@@ -38,12 +38,13 @@ impl ControlServer {
     }
 
     pub fn wait(mut self) -> io::Result<ControlResult> {
-        let handle = self.handle.take().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::Other, "control server was already joined")
-        })?;
+        let handle = self
+            .handle
+            .take()
+            .ok_or_else(|| io::Error::other("control server was already joined"))?;
         handle
             .join()
-            .map_err(|_| io::Error::new(io::ErrorKind::Other, "control server panicked"))?
+            .map_err(|_| io::Error::other("control server panicked"))?
     }
 }
 

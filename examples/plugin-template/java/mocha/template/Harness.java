@@ -1,5 +1,12 @@
 package mocha.template;
 
+/**
+ * Sample JVM entry point used to verify both `mocha launch` and `mocha apply` (attach).
+ *
+ * Pass a sleep duration in milliseconds (e.g. `3000`) as the first argument to print
+ * `ready` and pause so `mocha apply --pid <pid>` can attach before calling the patched
+ * method and provisioned native bridge.
+ */
 public final class Harness {
     private Harness() {
     }

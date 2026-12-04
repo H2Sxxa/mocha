@@ -1,0 +1,59 @@
+use std::ffi::{CStr, c_char};
+
+use crate::{
+    JNI_ERR, bootstrap, control,
+    error::AgentError,
+    ffi::{JNI_OK, JavaVm},
+    plugin, state,
+};
+
+/// Handles `Agent_OnAttach` live-attach invocation and applies the requested patch.
+///
+/// # Safety
+///
+/// `vm` and `options` must be the pointers supplied by the JVM to `Agent_OnAttach`.
+pub(crate) unsafe fn on_attach(vm: *mut JavaVm, options: *mut c_char) -> i32 {
+    if vm.is_null() {
+        eprintln!("mocha-agent: JavaVM pointer is null");
+        return JNI_ERR;
+    }
+    if options.is_null() {
+        eprintln!("mocha-agent: missing agent option");
+        return JNI_ERR;
+    }
+
+    // SAFETY: `options` was checked non-null and is a NUL-terminated string from the JVM.
+    let raw_options = unsafe { CStr::from_ptr(options) }
+        .to_string_lossy()
+        .into_owned();
+    let parsed = match bootstrap::parse_options(&raw_options) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("mocha-agent: {error}");
+            return JNI_ERR;
+        }
+    };
+    if let Err(error) = plugin::set_search_paths(&parsed.plugins) {
+        eprintln!("mocha-agent: {error}");
+        return JNI_ERR;
+    }
+    let endpoint = parsed.control;
+
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `vm` was checked non-null and is valid for the duration of `Agent_OnAttach`.
+        let jvmti = unsafe { state::prepare_jvmti(vm, None) }?;
+        let persistent = state::is_startup_mode();
+        // SAFETY: `vm` and `jvmti` are live and valid on the attach thread.
+        unsafe { control::run(vm, jvmti, &endpoint, persistent, false) }.map(|_| ())
+    }))
+    .unwrap_or(Err(AgentError::Panic("native agent panicked")));
+
+    match outcome {
+        Ok(()) => JNI_OK,
+        Err(error) => {
+            state::publish_failure(vm);
+            eprintln!("mocha-agent: {error}");
+            JNI_ERR
+        }
+    }
+}

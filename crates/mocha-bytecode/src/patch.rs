@@ -4,18 +4,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use mocha_patch_schema::{PATCH_SCHEMA_V1, PatchManifest, StageMode, StageSpec};
 use serde_json::{Value, json};
 
 use crate::{class::ClassBuilder, error::BuildError};
 
 const MANIFEST: &str = "mocha.json";
 const PROVISION_SPEC: &str = "provision.json";
-const SCHEMA: &str = "mocha.patch/v1";
 
 /// Errors returned while writing a generated patch package.
 #[derive(Debug, thiserror::Error)]
 pub enum PatchError {
-    #[error("a patch must contain at least one provisioned class")]
+    #[error("a patch must contain at least one provisioned class or stage")]
     Empty,
     #[error("class `{0}` was added more than once")]
     DuplicateClass(String),
@@ -29,8 +29,12 @@ pub enum PatchError {
         #[source]
         source: BuildError,
     },
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    #[error("I/O error at `{path}`: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -78,89 +82,95 @@ struct BuiltClass {
     natives: Vec<(String, String)>,
 }
 
-/// Additional engine stage written into the patch manifest.
+/// Execution mode recorded for a [`PatchStage`].
+///
+/// Alias for [`mocha_patch_schema::StageMode`] so producer and consumer share
+/// a single canonical definition.
+pub type PatchStageMode = StageMode;
+
+/// Fluent builder for an additional [`StageSpec`] written into `mocha.json`.
 ///
 /// Provision stages are generated automatically by [`PatchBuilder::provision`]
-/// and [`PatchBuilder::provision_bootstrap`]. Use this type for runtime engine
-/// stages that consume an entry file from the patch package.
-#[derive(Debug, Clone)]
+/// and [`PatchBuilder::provision_bootstrap`]. Use this builder for runtime
+/// engine stages that consume an entry file from the patch package.
+#[derive(Debug, Clone, PartialEq)]
 pub struct PatchStage {
-    id: String,
-    order: i32,
-    engine: String,
-    entry: Option<PathBuf>,
-    mode: PatchStageMode,
-    targets: Vec<String>,
-    imports: std::collections::BTreeMap<String, String>,
-    options: Value,
-}
-
-/// Execution mode recorded for a [`PatchStage`].
-#[derive(Debug, Clone, Copy, Default)]
-pub enum PatchStageMode {
-    #[default]
-    Runtime,
-    Precompiled,
-    Provision,
-}
-
-impl PatchStageMode {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Runtime => "runtime",
-            Self::Precompiled => "precompiled",
-            Self::Provision => "provision",
-        }
-    }
+    spec: StageSpec,
 }
 
 impl PatchStage {
     pub fn new(id: impl Into<String>, engine: impl Into<String>) -> Self {
         Self {
-            id: id.into(),
-            order: 0,
-            engine: engine.into(),
-            entry: None,
-            mode: PatchStageMode::Runtime,
-            targets: Vec::new(),
-            imports: std::collections::BTreeMap::new(),
-            options: Value::Null,
+            spec: StageSpec::new(id, engine),
         }
     }
 
+    pub fn from_spec(spec: StageSpec) -> Self {
+        Self { spec }
+    }
+
+    pub fn into_spec(self) -> StageSpec {
+        self.spec
+    }
+
+    pub fn spec(&self) -> &StageSpec {
+        &self.spec
+    }
+
     pub fn order(mut self, order: i32) -> Self {
-        self.order = order;
+        self.spec.order = order;
         self
     }
 
     pub fn entry(mut self, entry: impl Into<PathBuf>) -> Self {
-        self.entry = Some(entry.into());
+        let normalized = entry.into().to_string_lossy().replace('\\', "/");
+        self.spec.entry = Some(PathBuf::from(normalized));
         self
     }
 
     pub fn mode(mut self, mode: PatchStageMode) -> Self {
-        self.mode = mode;
+        self.spec.mode = mode;
         self
     }
 
     pub fn target(mut self, target: impl Into<String>) -> Self {
-        self.targets.push(target.into());
+        self.spec.targets.push(target.into());
         self
     }
 
     pub fn targets(mut self, targets: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.targets.extend(targets.into_iter().map(Into::into));
+        self.spec
+            .targets
+            .extend(targets.into_iter().map(Into::into));
         self
     }
 
     pub fn import(mut self, module: impl Into<String>, binding: impl Into<String>) -> Self {
-        self.imports.insert(module.into(), binding.into());
+        self.spec.imports.insert(module.into(), binding.into());
         self
     }
 
     pub fn options(mut self, options: Value) -> Self {
-        self.options = options;
+        self.spec.options = options;
         self
+    }
+}
+
+impl From<StageSpec> for PatchStage {
+    fn from(spec: StageSpec) -> Self {
+        Self::from_spec(spec)
+    }
+}
+
+impl From<PatchStage> for StageSpec {
+    fn from(stage: PatchStage) -> Self {
+        stage.into_spec()
+    }
+}
+
+impl AsRef<StageSpec> for PatchStage {
+    fn as_ref(&self) -> &StageSpec {
+        self.spec()
     }
 }
 
@@ -189,100 +199,121 @@ impl PatchBuilder {
     }
 
     /// Adds a runtime engine stage after the generated provision stage.
-    pub fn stage(mut self, stage: PatchStage) -> Self {
-        self.stages.push(stage);
+    pub fn stage(mut self, stage: impl Into<PatchStage>) -> Self {
+        self.stages.push(stage.into());
         self
     }
 
-    /// Writes `mocha.json`, `provision.json`, and every generated `.chocolate` asset.
-    pub fn write(self, dir: impl AsRef<Path>) -> Result<(), PatchError> {
-        if self.classes.is_empty() {
-            return Err(PatchError::Empty);
-        }
-
+    /// Builds the typed [`PatchManifest`] that [`PatchBuilder::write`] serializes
+    /// to `mocha.json`.
+    pub fn build_manifest(&self) -> Result<PatchManifest, PatchError> {
         let mut stage_ids = BTreeSet::new();
-        stage_ids.insert("provision".to_string());
+        let has_provisions = !self.classes.is_empty();
+        if has_provisions {
+            stage_ids.insert("provision".to_string());
+        }
         for stage in &self.stages {
-            if stage.id.trim().is_empty() {
+            let id = &stage.spec.id;
+            if id.trim().is_empty() {
                 return Err(PatchError::InvalidStage(
                     "stage id must not be empty".to_string(),
                 ));
             }
-            if !stage_ids.insert(stage.id.clone()) {
-                return Err(PatchError::DuplicateStage(stage.id.clone()));
+            if !stage_ids.insert(id.clone()) {
+                return Err(PatchError::DuplicateStage(id.clone()));
             }
         }
 
+        let mut stages = Vec::with_capacity(usize::from(has_provisions) + self.stages.len());
+        if has_provisions {
+            let mut provision_stage = StageSpec::new("provision", "provision");
+            provision_stage.mode = StageMode::Provision;
+            provision_stage.entry = Some(PathBuf::from(PROVISION_SPEC));
+            stages.push(provision_stage);
+        }
+        stages.extend(self.stages.iter().map(|stage| stage.spec.clone()));
+
+        Ok(PatchManifest {
+            schema: PATCH_SCHEMA_V1.to_string(),
+            id: Some(self.id.clone()),
+            stages,
+        })
+    }
+
+    /// Writes `mocha.json` and, when classes were provisioned, `provision.json`
+    /// plus every generated `.chocolate` asset.
+    pub fn write(self, dir: impl AsRef<Path>) -> Result<(), PatchError> {
+        if self.classes.is_empty() && self.stages.is_empty() {
+            return Err(PatchError::Empty);
+        }
+
+        let manifest = self.build_manifest()?;
         let dir = dir.as_ref();
-        let mut names = BTreeSet::new();
-        let mut classes = Vec::with_capacity(self.classes.len());
 
-        for entry in &self.classes {
-            let name = entry.class.name().to_string();
-            if !names.insert(name.clone()) {
-                return Err(PatchError::DuplicateClass(name));
-            }
-            let natives = entry
-                .class
-                .native_methods()
-                .map(|(name, descriptor)| (name.to_string(), descriptor.to_string()))
-                .collect();
-            let bytes = entry.class.build().map_err(|source| PatchError::Build {
-                name: name.clone(),
-                source,
-            })?;
-            let asset = PathBuf::from("classes").join(format!("{name}.chocolate"));
-            classes.push(BuiltClass {
-                name,
-                host: entry.host.clone(),
-                asset,
-                bytes,
-                natives,
-            });
-        }
+        create_dir_all(dir)?;
+        write_bytes(&dir.join(MANIFEST), &serde_json::to_vec_pretty(&manifest)?)?;
 
-        let mut stages = vec![json!({
-                "id": "provision",
-                "engine": "provision",
-                "mode": "provision",
-                "entry": PROVISION_SPEC,
-        })];
-        for stage in &self.stages {
-            let mut entry = json!({
-                "id": &stage.id,
-                "order": stage.order,
-                "engine": &stage.engine,
-                "mode": stage.mode.as_str(),
-                "targets": &stage.targets,
-                "imports": &stage.imports,
-            });
-            if let Some(path) = &stage.entry {
-                entry["entry"] = json!(path.to_string_lossy().replace('\\', "/"));
+        if !self.classes.is_empty() {
+            let classes = build_provision_classes(&self.classes)?;
+            let spec = provision_spec(&classes);
+            write_bytes(
+                &dir.join(PROVISION_SPEC),
+                &serde_json::to_vec_pretty(&spec)?,
+            )?;
+            for class in &classes {
+                let path = dir.join(&class.asset);
+                if let Some(parent) = path.parent() {
+                    create_dir_all(parent)?;
+                }
+                write_bytes(&path, &class.bytes)?;
             }
-            if !stage.options.is_null() {
-                entry["options"] = stage.options.clone();
-            }
-            stages.push(entry);
-        }
-        let manifest = json!({
-            "schema": SCHEMA,
-            "id": self.id,
-            "stages": stages,
-        });
-        let spec = provision_spec(&classes);
-
-        fs::create_dir_all(dir)?;
-        fs::write(dir.join(MANIFEST), serde_json::to_vec_pretty(&manifest)?)?;
-        fs::write(dir.join(PROVISION_SPEC), serde_json::to_vec_pretty(&spec)?)?;
-        for class in &classes {
-            let path = dir.join(&class.asset);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(path, &class.bytes)?;
         }
         Ok(())
     }
+}
+
+fn build_provision_classes(entries: &[ProvisionEntry]) -> Result<Vec<BuiltClass>, PatchError> {
+    let mut names = BTreeSet::new();
+    let mut classes = Vec::with_capacity(entries.len());
+
+    for entry in entries {
+        let name = entry.class.name().to_string();
+        if !names.insert(name.clone()) {
+            return Err(PatchError::DuplicateClass(name));
+        }
+        let natives = entry
+            .class
+            .native_methods()
+            .map(|(name, descriptor)| (name.to_string(), descriptor.to_string()))
+            .collect();
+        let bytes = entry.class.build().map_err(|source| PatchError::Build {
+            name: name.clone(),
+            source,
+        })?;
+        let asset = PathBuf::from("classes").join(format!("{name}.chocolate"));
+        classes.push(BuiltClass {
+            name,
+            host: entry.host.clone(),
+            asset,
+            bytes,
+            natives,
+        });
+    }
+    Ok(classes)
+}
+
+fn create_dir_all(path: &Path) -> Result<(), PatchError> {
+    fs::create_dir_all(path).map_err(|source| PatchError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), PatchError> {
+    fs::write(path, bytes).map_err(|source| PatchError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 fn provision_spec(classes: &[BuiltClass]) -> Value {

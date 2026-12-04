@@ -14,14 +14,14 @@ pub fn set_search_paths(paths: &[PathBuf]) -> Result<(), String> {
         return Ok(());
     }
     let (merged, requested) = paths::prepare(paths)?;
-    if let Some(Ok(host)) = host::loaded_host() {
-        if host.paths() != requested.as_slice() {
-            return Err(format!(
-                "plugin search path is already fixed to {:?}; cannot change it to {:?}",
-                host.paths(),
-                requested
-            ));
-        }
+    if let Some(Ok(host)) = host::loaded_host()
+        && host.paths() != requested.as_slice()
+    {
+        return Err(format!(
+            "plugin search path is already fixed to {:?}; cannot change it to {:?}",
+            host.paths(),
+            requested
+        ));
     }
     paths::commit(merged)
 }

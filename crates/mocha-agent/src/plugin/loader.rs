@@ -72,7 +72,7 @@ pub(super) fn load_plugins(paths: &[PathBuf]) -> Result<Vec<LoadedPlugin>, Strin
         let shutdown = unsafe { library.get::<PluginShutdownFn>(b"mocha_plugin_shutdown_v1\0") }
             .ok()
             .map(|symbol| *symbol);
-        drop(descriptor_fn);
+        let _ = descriptor_fn;
         plugins.push(LoadedPlugin {
             id: descriptor.id.clone(),
             descriptor,

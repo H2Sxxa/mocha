@@ -1,11 +1,11 @@
 use std::{
-    collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
     str::FromStr,
     sync::Arc,
 };
 
+pub use mocha_patch_schema::{PATCH_SCHEMA_V1, PatchManifest, StageMode, StageSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::classfile::ClassFileInfo;
@@ -207,59 +207,6 @@ pub struct PatchPackage {
     pub manifest: PatchManifest,
     pub classes: Vec<ClassPatch>,
     pub(crate) files: Arc<[PatchFile]>,
-}
-
-fn default_schema() -> String {
-    "mocha.patch/v1".to_string()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PatchManifest {
-    #[serde(default = "default_schema")]
-    pub schema: String,
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default)]
-    pub stages: Vec<StageSpec>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StageSpec {
-    pub id: String,
-    #[serde(default)]
-    pub order: i32,
-    pub engine: String,
-    #[serde(default)]
-    pub entry: Option<PathBuf>,
-    #[serde(default)]
-    pub mode: StageMode,
-    #[serde(default)]
-    pub targets: Vec<String>,
-    #[serde(default)]
-    pub imports: BTreeMap<String, String>,
-    #[serde(default)]
-    pub options: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum StageMode {
-    #[default]
-    Runtime,
-    Precompiled,
-    Provision,
-}
-
-impl StageMode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Runtime => "runtime",
-            Self::Precompiled => "precompiled",
-            Self::Provision => "provision",
-        }
-    }
 }
 
 impl PatchPackage {

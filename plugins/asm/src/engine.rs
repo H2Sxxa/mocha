@@ -1,4 +1,8 @@
-use std::{collections::HashSet, ffi::c_void, path::PathBuf};
+use std::{
+    collections::HashSet,
+    ffi::c_void,
+    path::{Path, PathBuf},
+};
 
 use jni::JNIEnv;
 use mocha_plugin_abi::versions::v1::{
@@ -184,7 +188,7 @@ unsafe fn set_error(instance: *mut c_void, message: String) {
     state.last_error = message;
 }
 
-fn asset<'a>(assets: *const MochaAsset, count: usize, entry: &PathBuf) -> Option<&'a [u8]> {
+fn asset<'a>(assets: *const MochaAsset, count: usize, entry: &Path) -> Option<&'a [u8]> {
     if assets.is_null() || count == 0 {
         return None;
     }
@@ -192,11 +196,11 @@ fn asset<'a>(assets: *const MochaAsset, count: usize, entry: &PathBuf) -> Option
     let assets = unsafe { std::slice::from_raw_parts(assets, count) };
     assets.iter().find_map(|asset| {
         let path = unsafe { asset.path.as_str() }.ok()?;
-        (normalize_path(&PathBuf::from(path)) == entry).then(|| unsafe { asset.bytes.as_bytes() })
+        (normalize_path(Path::new(path)) == entry).then(|| unsafe { asset.bytes.as_bytes() })
     })
 }
 
-fn normalize_path(path: &PathBuf) -> String {
+fn normalize_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 

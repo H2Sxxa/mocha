@@ -4,11 +4,10 @@ members = [
     "crates/mocha-cli",
     "crates/mocha-agent",
     "crates/mocha-bytecode",
+    "crates/mocha-patch-schema",
     "crates/mocha-plugin-abi",
     "crates/mocha-plugin-macros",
     "crates/mocha-plugin-sdk",
-    "examples/bridge-plugin",
-    "examples/plugin",
     "examples/plugin-template",
     "plugins/asm",
 ]
@@ -22,6 +21,7 @@ license = "AGPL-3.0-or-later"
 [workspace.dependencies]
 mocha-core = { path = "crates/mocha-core" }
 mocha-bytecode = { path = "crates/mocha-bytecode" }
+mocha-patch-schema = { path = "crates/mocha-patch-schema" }
 mocha-plugin-abi = { path = "crates/mocha-plugin-abi" }
 mocha-plugin-macros = { path = "crates/mocha-plugin-macros" }
 mocha-plugin-sdk = { path = "crates/mocha-plugin-sdk" }

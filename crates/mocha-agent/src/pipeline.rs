@@ -7,6 +7,7 @@ use mocha_core::model::{PatchPackage, StageMode};
 
 use crate::{
     engine::{Engine, EngineRegistry, ProvisionedClass, TargetFilter, TransformContext},
+    error::{AgentError, AgentResult},
     ffi::{JavaVm, JniEnv},
 };
 
@@ -91,7 +92,7 @@ impl Pipeline {
         loader_id: u64,
         jni_env: JniEnv,
         original: &[u8],
-    ) -> Result<Option<Vec<u8>>, String> {
+    ) -> AgentResult<Option<Vec<u8>>> {
         let replacement = self
             .replacements
             .get(class_name)
@@ -103,12 +104,20 @@ impl Pipeline {
                 continue;
             }
             let input = current.as_deref().or(replacement).unwrap_or(original);
-            let output = stage.engine.transform(&TransformContext {
-                class_name,
-                loader_id,
-                jni_env,
-                bytes: input,
-            })?;
+            let output = stage
+                .engine
+                .transform(&TransformContext {
+                    class_name,
+                    loader_id,
+                    jni_env,
+                    bytes: input,
+                })
+                .map_err(|detail| AgentError::StageTransform {
+                    stage: stage.id.clone(),
+                    engine: stage.engine.id().to_string(),
+                    class: class_name.to_string(),
+                    detail,
+                })?;
             if let Some(output) = output {
                 current = Some(output);
             }

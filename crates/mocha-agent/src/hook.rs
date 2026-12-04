@@ -109,6 +109,7 @@ unsafe extern "system" fn class_file_load_hook(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn transform_in_hook(
     env: JvmtiEnv,
     jni_env: RawJniEnv,
@@ -159,7 +160,7 @@ unsafe fn transform_in_hook(
                 .map_err(|error| format!("failed to wrap JNI environment in hook: {error}"))?;
             let _ = jni.exception_describe();
             let _ = jni.exception_clear();
-            return Err(error);
+            return Err(error.to_string());
         }
     };
     if output == original {
@@ -182,9 +183,9 @@ fn store_error(message: String) {
         std::io::stderr(),
         "mocha-agent: class transform failed: {message}"
     );
-    if let Ok(mut slot) = error_slot().lock() {
-        if slot.is_none() {
-            *slot = Some(message);
-        }
+    if let Ok(mut slot) = error_slot().lock()
+        && slot.is_none()
+    {
+        *slot = Some(message);
     }
 }

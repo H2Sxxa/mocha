@@ -138,21 +138,20 @@ impl HotfixBackend for NativeAgentBackend {
                 reason: "the target JVM is not attachable".to_string(),
             });
         }
-        if let Some(agent) = &target.agent {
-            if agent.status.as_deref() == Some("ok")
-                && agent.patch_hash.as_deref() == Some(package.content_hash.as_str())
-            {
-                return Ok(ApplyReport {
-                    backend: self.kind(),
-                    patch_id: package.id.clone(),
-                    applied: Vec::new(),
-                    message: format!(
-                        "patch `{}` is already applied through the loaded {} agent; nothing to do",
-                        package.id,
-                        agent.mode.as_str()
-                    ),
-                });
-            }
+        if let Some(agent) = &target.agent
+            && agent.status.as_deref() == Some("ok")
+            && agent.patch_hash.as_deref() == Some(package.content_hash.as_str())
+        {
+            return Ok(ApplyReport {
+                backend: self.kind(),
+                patch_id: package.id.clone(),
+                applied: Vec::new(),
+                message: format!(
+                    "patch `{}` is already applied through the loaded {} agent; nothing to do",
+                    package.id,
+                    agent.mode.as_str()
+                ),
+            });
         }
 
         let agent_lib = std::fs::canonicalize(self.resolve_agent_lib()?)?;

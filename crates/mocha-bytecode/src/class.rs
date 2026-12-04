@@ -157,6 +157,11 @@ impl ClassBuilder {
         self
     }
 
+    /// Shorthand for declaring a `public static native` method on this class.
+    pub fn native(self, name: impl Into<String>, descriptor: impl IntoDescriptor) -> Self {
+        self.method(MethodSpec::public_static_native(name, descriptor))
+    }
+
     /// Native methods declared on this class, as `(name, descriptor)` pairs.
     pub fn native_methods(&self) -> impl Iterator<Item = (&str, &str)> {
         self.methods

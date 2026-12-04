@@ -10,7 +10,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 mocha-bytecode.workspace = true
-mocha-plugin-abi.workspace = true
 mocha-plugin-sdk.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -37,7 +37,7 @@ impl EngineFactory for NativeEngineFactory {
                 entry.display()
             )
         })?;
-        let spec = NativeSpec::parse(bytes, &entry.display().to_string())?;
+        let spec = NativeSpec::parse_json(bytes, &entry.display().to_string())?;
         let targets = if stage.targets.is_empty() {
             spec.transforms
                 .iter()

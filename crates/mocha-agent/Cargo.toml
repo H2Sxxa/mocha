@@ -9,9 +9,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 mocha-core.workspace = true
+mocha-patch-schema.workspace = true
 mocha-plugin-abi.workspace = true
 mocha-bytecode = { path = "../mocha-bytecode" }
 jni = "0.21"
 libloading.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true

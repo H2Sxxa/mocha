@@ -237,7 +237,7 @@ plugin and pass its library with `--plugin`:
 ```sh
 cargo build -p mocha-asm-plugin
 mocha --plugin target/debug/mocha_asm_plugin.dll apply \
-  --pid 1234 --patch examples/asm-stage --backend native-agent
+  --pid 1234 --patch path/to/asm-patch --backend native-agent
 ```
 
 Use the ASM engine when a stage needs ASM-specific behavior or when the target

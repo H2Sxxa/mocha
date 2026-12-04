@@ -143,12 +143,9 @@ descriptor from the Rust function signature and generates the JNI thunk. If a
 declared native has no registered handler, the apply fails before the class hook
 is enabled.
 
-`examples/bridge` and `examples/bridge-plugin` demonstrate the complete path.
-The same package works in both launch and attach mode on JDK 8+.
-
-`examples/provision` is a runnable patch. Regenerate it with
-`cargo run -p mocha-bytecode --example build_patch -- examples/provision`.
-`emit_bridge` is still available when only the raw classfile bytes are needed.
+`examples/plugin-template` demonstrates the complete path (provisioning,
+native method binding, and custom engine transforms) in both launch and attach
+mode on JDK 8+.
 
 ### Building method bodies
 

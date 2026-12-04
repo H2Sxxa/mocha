@@ -1,290 +1,11 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NativeSpec {
-    pub transforms: Vec<NativeTransform>,
-}
-
-impl NativeSpec {
-    pub fn parse(bytes: &[u8], label: &str) -> Result<Self, String> {
-        let spec: Self = serde_json::from_slice(bytes)
-            .map_err(|error| format!("failed to parse `{label}`: {error}"))?;
-        if spec.transforms.is_empty() {
-            return Err(format!("`{label}` does not contain any transforms"));
-        }
-        Ok(spec)
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NativeTransform {
-    pub class: String,
-    pub method: String,
-    #[serde(default)]
-    pub descriptor: String,
-    #[serde(default = "default_insert_point")]
-    pub at: InsertPoint,
-    #[serde(default)]
-    pub ordinal: Option<usize>,
-    #[serde(default)]
-    pub slice: Option<[usize; 2]>,
-    #[serde(default)]
-    pub replace: bool,
-    #[serde(default)]
-    pub instructions: Vec<NativeInstruction>,
-}
-
-fn default_insert_point() -> InsertPoint {
-    InsertPoint::Simple(SimpleInsertPoint::Head)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum InsertPoint {
-    Simple(SimpleInsertPoint),
-    Invoke(InvokeInsertPoint),
-    Index(IndexInsertPoint),
-}
-
-impl Default for InsertPoint {
-    fn default() -> Self {
-        default_insert_point()
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SimpleInsertPoint {
-    Head,
-    Return,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InvokeInsertPoint {
-    pub invoke: InvokeTarget,
-    #[serde(default)]
-    pub after: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IndexInsertPoint {
-    pub index: usize,
-    #[serde(default)]
-    pub after: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InvokeTarget {
-    #[serde(default)]
-    pub owner: String,
-    pub name: String,
-    #[serde(default)]
-    pub descriptor: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum NativeInstruction {
-    Label {
-        name: String,
-    },
-    Branch {
-        kind: NativeBranchOp,
-        target: String,
-    },
-    LdcString {
-        value: String,
-    },
-    LdcInt {
-        value: i32,
-    },
-    LdcLong {
-        value: i64,
-    },
-    LdcFloat {
-        value: f32,
-    },
-    LdcDouble {
-        value: f64,
-    },
-    LoadArgs,
-    LoadArg {
-        index: usize,
-    },
-    LoadReceiver,
-    LoadLocal {
-        kind: NativeLocalKind,
-        slot: u16,
-    },
-    StoreLocal {
-        kind: NativeLocalKind,
-        slot: u16,
-    },
-    InvokeStatic {
-        owner: String,
-        name: String,
-        descriptor: String,
-    },
-    InvokeVirtual {
-        owner: String,
-        name: String,
-        descriptor: String,
-    },
-    InvokeInterface {
-        owner: String,
-        name: String,
-        descriptor: String,
-    },
-    InvokeSpecial {
-        owner: String,
-        name: String,
-        descriptor: String,
-    },
-    GetStatic {
-        owner: String,
-        name: String,
-        descriptor: String,
-    },
-    GetField {
-        owner: String,
-        name: String,
-        descriptor: String,
-    },
-    PutStatic {
-        owner: String,
-        name: String,
-        descriptor: String,
-    },
-    PutField {
-        owner: String,
-        name: String,
-        descriptor: String,
-    },
-    New {
-        class: String,
-    },
-    NewArray {
-        class: String,
-    },
-    CheckCast {
-        class: String,
-    },
-    InstanceOf {
-        class: String,
-    },
-    Raw {
-        name: String,
-    },
-    InvokeDynamic {
-        name: String,
-        descriptor: String,
-        bootstrap: NativeBootstrap,
-    },
-    Lambda {
-        interface: String,
-        method: String,
-        sam: String,
-        #[serde(default)]
-        instantiated: Option<String>,
-        #[serde(default)]
-        captured: Vec<String>,
-        #[serde(default)]
-        implementation: Option<NativeMethodHandle>,
-        #[serde(default)]
-        body: Option<Vec<NativeInstruction>>,
-    },
-    Return,
-    ReturnInt,
-    ReturnLong,
-    ReturnFloat,
-    ReturnDouble,
-    ReturnObject,
-    Pop,
-    Dup,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum NativeLocalKind {
-    Int,
-    Long,
-    Float,
-    Double,
-    Reference,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum NativeBranchOp {
-    Eq,
-    Ne,
-    Lt,
-    Ge,
-    Gt,
-    Le,
-    IcmpEq,
-    IcmpNe,
-    IcmpLt,
-    IcmpGe,
-    IcmpGt,
-    IcmpLe,
-    AcmpEq,
-    AcmpNe,
-    Null,
-    NonNull,
-    Goto,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NativeBootstrap {
-    pub handle: NativeMethodHandle,
-    #[serde(default)]
-    pub arguments: Vec<NativeBootstrapArgument>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NativeMethodHandle {
-    pub kind: NativeMethodHandleKind,
-    pub owner: String,
-    pub name: String,
-    pub descriptor: String,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum NativeMethodHandleKind {
-    GetField,
-    GetStatic,
-    PutField,
-    PutStatic,
-    InvokeVirtual,
-    InvokeStatic,
-    InvokeSpecial,
-    NewInvokeSpecial,
-    InvokeInterface,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum NativeBootstrapArgument {
-    String { value: String },
-    Int { value: i32 },
-    Long { value: i64 },
-    Float { value: f32 },
-    Double { value: f64 },
-    Class { value: String },
-    MethodType { value: String },
-    MethodHandle { value: NativeMethodHandle },
-}
+pub use mocha_patch_schema::transform::{
+    Bootstrap as NativeBootstrap, BootstrapArgument as NativeBootstrapArgument,
+    BranchOp as NativeBranchOp, InsertPoint, LocalKind as NativeLocalKind,
+    MethodHandle as NativeMethodHandle, MethodHandleKind as NativeMethodHandleKind,
+    SimpleInsertPoint, TransformInstruction as NativeInstruction, TransformSpec as NativeSpec,
+};
 
 pub fn to_insns(
     instructions: &[NativeInstruction],
@@ -314,7 +35,7 @@ pub fn to_insns(
                     label
                 });
                 output.push(mocha_bytecode::Insn::Branch {
-                    op: (*kind).into(),
+                    op: to_branch_op(*kind),
                     target: label,
                 });
             }
@@ -342,13 +63,13 @@ pub fn to_insns(
             NativeInstruction::LoadReceiver => output.push(mocha_bytecode::Insn::LoadThis),
             NativeInstruction::LoadLocal { kind, slot } => {
                 output.push(mocha_bytecode::Insn::Load {
-                    kind: (*kind).into(),
+                    kind: to_local_kind(*kind),
                     slot: *slot,
                 });
             }
             NativeInstruction::StoreLocal { kind, slot } => {
                 output.push(mocha_bytecode::Insn::Store {
-                    kind: (*kind).into(),
+                    kind: to_local_kind(*kind),
                     slot: *slot,
                 });
             }
@@ -453,7 +174,7 @@ pub fn to_insns(
                 bootstrap,
             } => {
                 output.push(mocha_bytecode::Insn::InvokeDynamic {
-                    bootstrap: bootstrap.into(),
+                    bootstrap: to_bootstrap_spec(bootstrap),
                     name: name.clone(),
                     descriptor: descriptor.clone(),
                 });
@@ -571,100 +292,104 @@ fn lambda_bootstrap(
         },
         arguments: vec![
             mocha_bytecode::BootstrapArgument::MethodType(sam.to_string()),
-            mocha_bytecode::BootstrapArgument::MethodHandle(implementation.into()),
+            mocha_bytecode::BootstrapArgument::MethodHandle(to_method_handle_spec(implementation)),
             mocha_bytecode::BootstrapArgument::MethodType(instantiated.to_string()),
         ],
     }
 }
 
-impl From<NativeLocalKind> for mocha_bytecode::LocalKind {
-    fn from(kind: NativeLocalKind) -> Self {
-        match kind {
-            NativeLocalKind::Int => Self::Int,
-            NativeLocalKind::Long => Self::Long,
-            NativeLocalKind::Float => Self::Float,
-            NativeLocalKind::Double => Self::Double,
-            NativeLocalKind::Reference => Self::Reference,
+fn to_local_kind(kind: NativeLocalKind) -> mocha_bytecode::LocalKind {
+    match kind {
+        NativeLocalKind::Int => mocha_bytecode::LocalKind::Int,
+        NativeLocalKind::Long => mocha_bytecode::LocalKind::Long,
+        NativeLocalKind::Float => mocha_bytecode::LocalKind::Float,
+        NativeLocalKind::Double => mocha_bytecode::LocalKind::Double,
+        NativeLocalKind::Reference => mocha_bytecode::LocalKind::Reference,
+    }
+}
+
+fn to_branch_op(op: NativeBranchOp) -> mocha_bytecode::BranchOp {
+    match op {
+        NativeBranchOp::Eq => mocha_bytecode::BranchOp::Eq,
+        NativeBranchOp::Ne => mocha_bytecode::BranchOp::Ne,
+        NativeBranchOp::Lt => mocha_bytecode::BranchOp::Lt,
+        NativeBranchOp::Ge => mocha_bytecode::BranchOp::Ge,
+        NativeBranchOp::Gt => mocha_bytecode::BranchOp::Gt,
+        NativeBranchOp::Le => mocha_bytecode::BranchOp::Le,
+        NativeBranchOp::IcmpEq => mocha_bytecode::BranchOp::ICmpEq,
+        NativeBranchOp::IcmpNe => mocha_bytecode::BranchOp::ICmpNe,
+        NativeBranchOp::IcmpLt => mocha_bytecode::BranchOp::ICmpLt,
+        NativeBranchOp::IcmpGe => mocha_bytecode::BranchOp::ICmpGe,
+        NativeBranchOp::IcmpGt => mocha_bytecode::BranchOp::ICmpGt,
+        NativeBranchOp::IcmpLe => mocha_bytecode::BranchOp::ICmpLe,
+        NativeBranchOp::AcmpEq => mocha_bytecode::BranchOp::ACmpEq,
+        NativeBranchOp::AcmpNe => mocha_bytecode::BranchOp::ACmpNe,
+        NativeBranchOp::Null => mocha_bytecode::BranchOp::Null,
+        NativeBranchOp::NonNull => mocha_bytecode::BranchOp::NonNull,
+        NativeBranchOp::Goto => mocha_bytecode::BranchOp::Goto,
+    }
+}
+
+fn to_method_handle_kind(kind: NativeMethodHandleKind) -> mocha_bytecode::MethodHandleKind {
+    match kind {
+        NativeMethodHandleKind::GetField => mocha_bytecode::MethodHandleKind::GetField,
+        NativeMethodHandleKind::GetStatic => mocha_bytecode::MethodHandleKind::GetStatic,
+        NativeMethodHandleKind::PutField => mocha_bytecode::MethodHandleKind::PutField,
+        NativeMethodHandleKind::PutStatic => mocha_bytecode::MethodHandleKind::PutStatic,
+        NativeMethodHandleKind::InvokeVirtual => mocha_bytecode::MethodHandleKind::InvokeVirtual,
+        NativeMethodHandleKind::InvokeStatic => mocha_bytecode::MethodHandleKind::InvokeStatic,
+        NativeMethodHandleKind::InvokeSpecial => mocha_bytecode::MethodHandleKind::InvokeSpecial,
+        NativeMethodHandleKind::NewInvokeSpecial => {
+            mocha_bytecode::MethodHandleKind::NewInvokeSpecial
+        }
+        NativeMethodHandleKind::InvokeInterface => {
+            mocha_bytecode::MethodHandleKind::InvokeInterface
         }
     }
 }
 
-impl From<NativeBranchOp> for mocha_bytecode::BranchOp {
-    fn from(op: NativeBranchOp) -> Self {
-        match op {
-            NativeBranchOp::Eq => Self::Eq,
-            NativeBranchOp::Ne => Self::Ne,
-            NativeBranchOp::Lt => Self::Lt,
-            NativeBranchOp::Ge => Self::Ge,
-            NativeBranchOp::Gt => Self::Gt,
-            NativeBranchOp::Le => Self::Le,
-            NativeBranchOp::IcmpEq => Self::ICmpEq,
-            NativeBranchOp::IcmpNe => Self::ICmpNe,
-            NativeBranchOp::IcmpLt => Self::ICmpLt,
-            NativeBranchOp::IcmpGe => Self::ICmpGe,
-            NativeBranchOp::IcmpGt => Self::ICmpGt,
-            NativeBranchOp::IcmpLe => Self::ICmpLe,
-            NativeBranchOp::AcmpEq => Self::ACmpEq,
-            NativeBranchOp::AcmpNe => Self::ACmpNe,
-            NativeBranchOp::Null => Self::Null,
-            NativeBranchOp::NonNull => Self::NonNull,
-            NativeBranchOp::Goto => Self::Goto,
+fn to_method_handle_spec(handle: &NativeMethodHandle) -> mocha_bytecode::MethodHandleSpec {
+    mocha_bytecode::MethodHandleSpec {
+        kind: to_method_handle_kind(handle.kind),
+        owner: handle.owner.clone(),
+        name: handle.name.clone(),
+        descriptor: handle.descriptor.clone(),
+    }
+}
+
+fn to_bootstrap_argument(argument: &NativeBootstrapArgument) -> mocha_bytecode::BootstrapArgument {
+    match argument {
+        NativeBootstrapArgument::String { value } => {
+            mocha_bytecode::BootstrapArgument::String(value.clone())
+        }
+        NativeBootstrapArgument::Int { value } => mocha_bytecode::BootstrapArgument::Int(*value),
+        NativeBootstrapArgument::Long { value } => mocha_bytecode::BootstrapArgument::Long(*value),
+        NativeBootstrapArgument::Float { value } => {
+            mocha_bytecode::BootstrapArgument::Float(*value)
+        }
+        NativeBootstrapArgument::Double { value } => {
+            mocha_bytecode::BootstrapArgument::Double(*value)
+        }
+        NativeBootstrapArgument::Class { value } => {
+            mocha_bytecode::BootstrapArgument::Class(value.clone())
+        }
+        NativeBootstrapArgument::MethodType { value } => {
+            mocha_bytecode::BootstrapArgument::MethodType(value.clone())
+        }
+        NativeBootstrapArgument::MethodHandle { value } => {
+            mocha_bytecode::BootstrapArgument::MethodHandle(to_method_handle_spec(value))
         }
     }
 }
 
-impl From<NativeMethodHandleKind> for mocha_bytecode::MethodHandleKind {
-    fn from(kind: NativeMethodHandleKind) -> Self {
-        match kind {
-            NativeMethodHandleKind::GetField => Self::GetField,
-            NativeMethodHandleKind::GetStatic => Self::GetStatic,
-            NativeMethodHandleKind::PutField => Self::PutField,
-            NativeMethodHandleKind::PutStatic => Self::PutStatic,
-            NativeMethodHandleKind::InvokeVirtual => Self::InvokeVirtual,
-            NativeMethodHandleKind::InvokeStatic => Self::InvokeStatic,
-            NativeMethodHandleKind::InvokeSpecial => Self::InvokeSpecial,
-            NativeMethodHandleKind::NewInvokeSpecial => Self::NewInvokeSpecial,
-            NativeMethodHandleKind::InvokeInterface => Self::InvokeInterface,
-        }
-    }
-}
-
-impl From<&NativeMethodHandle> for mocha_bytecode::MethodHandleSpec {
-    fn from(handle: &NativeMethodHandle) -> Self {
-        Self {
-            kind: handle.kind.into(),
-            owner: handle.owner.clone(),
-            name: handle.name.clone(),
-            descriptor: handle.descriptor.clone(),
-        }
-    }
-}
-
-impl From<&NativeBootstrapArgument> for mocha_bytecode::BootstrapArgument {
-    fn from(argument: &NativeBootstrapArgument) -> Self {
-        match argument {
-            NativeBootstrapArgument::String { value } => Self::String(value.clone()),
-            NativeBootstrapArgument::Int { value } => Self::Int(*value),
-            NativeBootstrapArgument::Long { value } => Self::Long(*value),
-            NativeBootstrapArgument::Float { value } => Self::Float(*value),
-            NativeBootstrapArgument::Double { value } => Self::Double(*value),
-            NativeBootstrapArgument::Class { value } => Self::Class(value.clone()),
-            NativeBootstrapArgument::MethodType { value } => Self::MethodType(value.clone()),
-            NativeBootstrapArgument::MethodHandle { value } => Self::MethodHandle(value.into()),
-        }
-    }
-}
-
-impl From<&NativeBootstrap> for mocha_bytecode::BootstrapSpec {
-    fn from(bootstrap: &NativeBootstrap) -> Self {
-        Self {
-            handle: (&bootstrap.handle).into(),
-            arguments: bootstrap
-                .arguments
-                .iter()
-                .map(mocha_bytecode::BootstrapArgument::from)
-                .collect(),
-        }
+fn to_bootstrap_spec(bootstrap: &NativeBootstrap) -> mocha_bytecode::BootstrapSpec {
+    mocha_bytecode::BootstrapSpec {
+        handle: to_method_handle_spec(&bootstrap.handle),
+        arguments: bootstrap
+            .arguments
+            .iter()
+            .map(to_bootstrap_argument)
+            .collect(),
     }
 }
 

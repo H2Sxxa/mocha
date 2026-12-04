@@ -402,9 +402,11 @@ dependencies = [
  "libloading",
  "mocha-bytecode",
  "mocha-core",
+ "mocha-patch-schema",
  "mocha-plugin-abi",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -412,22 +414,17 @@ name = "mocha-asm-plugin"
 version = "0.1.0"
 dependencies = [
  "jni",
+ "mocha-patch-schema",
  "mocha-plugin-abi",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "mocha-bridge-plugin"
-version = "0.1.0"
-dependencies = [
- "mocha-plugin-sdk",
-]
-
-[[package]]
 name = "mocha-bytecode"
 version = "0.1.0"
 dependencies = [
+ "mocha-patch-schema",
  "ristretto_classfile",
  "serde_json",
  "tempfile",
@@ -451,6 +448,7 @@ name = "mocha-core"
 version = "0.1.0"
 dependencies = [
  "mocha-bytecode",
+ "mocha-patch-schema",
  "serde",
  "serde_json",
  "sha2",
@@ -459,10 +457,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "mocha-example-plugin"
+name = "mocha-patch-schema"
 version = "0.1.0"
 dependencies = [
- "mocha-plugin-abi",
+ "serde",
  "serde_json",
 ]
 
@@ -490,6 +488,8 @@ dependencies = [
  "jni",
  "mocha-plugin-abi",
  "mocha-plugin-macros",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -497,7 +497,6 @@ name = "mocha-plugin-template"
 version = "0.1.0"
 dependencies = [
  "mocha-bytecode",
- "mocha-plugin-abi",
  "mocha-plugin-sdk",
  "serde",
  "serde_json",

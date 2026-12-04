@@ -40,19 +40,23 @@ external plugin
 
 - `mocha-cli`: command parsing, target discovery presentation, patch
   validation, launch, and apply commands.
+- `mocha-patch-schema`: shared `mocha.patch/v1` manifest and stage schema types
+  consumed by both `mocha-core` and `mocha-bytecode`.
 - `mocha-core`: shared models, classfile parsing, patch package loading,
   process discovery, control-channel framing, and backends.
-- `mocha-agent`: the JVMTI agent, startup and attach entry points, persistent
-  class hook, transform pipeline, built-in native engine, class/member query
-  module, provisioning, and plugin host.
+- `mocha-agent`: the JVMTI agent, startup and attach entry points (`startup.rs`,
+  `attach.rs`, `apply.rs`, `state.rs`), persistent class hook, transform
+  pipeline, built-in native engine, class/member query module, provisioning, and
+  plugin host.
 - `mocha-bytecode`: fluent classfile synthesis and the native class patcher
   used to generate classes and splice instructions without compiling Java.
 - `mocha-plugin-abi`: the versioned C ABI used by external plugins.
+- `mocha-plugin-sdk`: safe Rust authoring layer for native handlers, engines,
+  and module providers.
 - `plugins/asm`: the ASM engine packaged as an external plugin.
-- `examples/plugin`: a Rust `cdylib` demonstrating an engine and a module
-  provider.
-- `examples/plugin-template`: a distributable plugin template with a build
-  script that generates patch assets and a sample harness.
+- `examples/plugin-template`: a distributable plugin template using
+  `mocha-plugin-sdk` with a build script that generates patch assets and a
+  sample harness.
 
 ## Apply Path
 
@@ -141,7 +145,7 @@ After a successful apply, the agent publishes:
 - `mocha.agent.patch_hash`
 - `mocha.agent.version`
 
-`publish_state()` and `publish_failure()` in `crates/mocha-agent/src/lib.rs`
+`publish_state()` and `publish_failure()` in `crates/mocha-agent/src/state.rs`
 write these properties through the JVM system properties API.
 `mocha.agent.patch_id` comes from `PatchPackage.id`; `mocha.agent.patch_hash`
 comes from `PatchPackage.content_hash`. A failed apply clears both values.

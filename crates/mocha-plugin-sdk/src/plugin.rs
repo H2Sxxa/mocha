@@ -1,10 +1,12 @@
 use std::ffi::c_void;
 
-use mocha_plugin_abi::{ABI_VERSION, MochaBuffer, MochaHostApi, MochaSlice, STATUS_OK};
+use mocha_plugin_abi::{
+    ABI_VERSION, MochaEngineProvider, MochaHostApi, MochaModuleProvider, STATUS_OK,
+};
 
-use crate::NativeError;
-
-const LOG_ERROR: u32 = 3;
+use crate::{
+    Engine, HostClient, Module, NativeError, engine_provider, host::str_slice, module_provider,
+};
 
 /// Safe access to the host API during plugin initialization.
 pub struct PluginContext<'a> {
@@ -18,6 +20,7 @@ impl<'a> PluginContext<'a> {
     /// `mocha_plugin_init_v1`.
     #[doc(hidden)]
     pub unsafe fn from_raw(host: *const MochaHostApi) -> Option<Self> {
+        // SAFETY: Caller guarantees `host` is either null or a valid `MochaHostApi` pointer.
         let host = unsafe { host.as_ref() }?;
         if host.abi_version != ABI_VERSION {
             return None;
@@ -25,25 +28,75 @@ impl<'a> PluginContext<'a> {
         Some(Self { host })
     }
 
+    /// Returns the raw [`MochaHostApi`] for advanced integrations.
     pub fn host(&self) -> &'a MochaHostApi {
         self.host
     }
 
+    /// Returns a safe [`HostClient`] wrapper around the host API.
+    pub fn client(&self) -> HostClient<'a> {
+        HostClient::from_host(self.host)
+    }
+
+    /// Logs an error through the host agent.
     pub fn log_error(&self, error: &NativeError) {
-        let Some(log) = self.host.log else {
-            return;
-        };
-        let message = error.to_string();
-        unsafe {
-            log(
-                self.host.host_data,
-                LOG_ERROR,
-                MochaSlice {
-                    ptr: message.as_ptr(),
-                    len: message.len(),
-                },
-            );
+        self.client().log_error(&error.to_string());
+    }
+
+    /// Registers a safe [`Engine`] implementation with the host.
+    pub fn register_engine<E: Engine>(&self) -> Result<(), NativeError> {
+        let provider = engine_provider::<E>();
+        self.register_engine_provider(&provider, E::ID)
+    }
+
+    /// Registers a raw [`MochaEngineProvider`] with the host.
+    pub fn register_engine_provider(
+        &self,
+        provider: &MochaEngineProvider,
+        id: &str,
+    ) -> Result<(), NativeError> {
+        let register = self
+            .host
+            .register_engine
+            .ok_or_else(|| NativeError::runtime("host API does not support engine registration"))?;
+        // SAFETY: `self.host.host_data` belongs to `self.host` and `provider` is valid for the call.
+        let status = unsafe { register(self.host.host_data, provider) };
+        if status == STATUS_OK {
+            return Ok(());
         }
+        Err(NativeError::runtime(
+            self.client()
+                .take_last_error()
+                .unwrap_or_else(|| format!("host rejected engine `{id}`")),
+        ))
+    }
+
+    /// Registers a safe [`Module`] implementation with the host.
+    pub fn register_module<M: Module>(&self) -> Result<(), NativeError> {
+        let provider = module_provider::<M>();
+        self.register_module_provider(&provider, M::ID)
+    }
+
+    /// Registers a raw [`MochaModuleProvider`] with the host.
+    pub fn register_module_provider(
+        &self,
+        provider: &MochaModuleProvider,
+        id: &str,
+    ) -> Result<(), NativeError> {
+        let register = self
+            .host
+            .register_module
+            .ok_or_else(|| NativeError::runtime("host API does not support module registration"))?;
+        // SAFETY: `self.host.host_data` belongs to `self.host` and `provider` is valid for the call.
+        let status = unsafe { register(self.host.host_data, provider) };
+        if status == STATUS_OK {
+            return Ok(());
+        }
+        Err(NativeError::runtime(
+            self.client()
+                .take_last_error()
+                .unwrap_or_else(|| format!("host rejected module `{id}`")),
+        ))
     }
 
     /// # Safety
@@ -62,38 +115,24 @@ impl<'a> PluginContext<'a> {
             .host
             .register_native
             .ok_or_else(|| NativeError::runtime("host API does not support native registration"))?;
+        // SAFETY: `self.host.host_data` belongs to `self.host`, slices live for the call,
+        // and caller guarantees `function` matches the JNI signature for the JVM's lifetime.
         let status = unsafe {
             register(
                 self.host.host_data,
-                slice(class),
-                slice(name),
-                slice(descriptor),
+                str_slice(class),
+                str_slice(name),
+                str_slice(descriptor),
                 function,
             )
         };
         if status == STATUS_OK {
             return Ok(());
         }
-        Err(NativeError::runtime(self.take_host_error().unwrap_or_else(
-            || format!("host rejected native `{class}.{name}{descriptor}`"),
-        )))
-    }
-
-    fn take_host_error(&self) -> Option<String> {
-        let last_error = self.host.last_error?;
-        let mut buffer = MochaBuffer::empty();
-        unsafe { last_error(self.host.host_data, &mut buffer) };
-        if buffer.ptr.is_null() {
-            return None;
-        }
-        let message = String::from_utf8(buffer.into_vec()).ok()?;
-        (!message.is_empty()).then_some(message)
-    }
-}
-
-fn slice(value: &str) -> MochaSlice {
-    MochaSlice {
-        ptr: value.as_ptr(),
-        len: value.len(),
+        Err(NativeError::runtime(
+            self.client()
+                .take_last_error()
+                .unwrap_or_else(|| format!("host rejected native `{class}.{name}{descriptor}`")),
+        ))
     }
 }

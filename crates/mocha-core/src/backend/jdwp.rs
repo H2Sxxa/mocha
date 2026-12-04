@@ -179,12 +179,12 @@ impl JdwpClient {
             )));
         }
 
-        if let Ok(can_redefine) = client.can_redefine_classes() {
-            if !can_redefine {
-                return Err(MochaError::Jdwp(
-                    "target JVM does not support class redefinition".to_string(),
-                ));
-            }
+        if let Ok(can_redefine) = client.can_redefine_classes()
+            && !can_redefine
+        {
+            return Err(MochaError::Jdwp(
+                "target JVM does not support class redefinition".to_string(),
+            ));
         }
 
         Ok(client)

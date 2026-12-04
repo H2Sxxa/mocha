@@ -19,6 +19,7 @@ mod class;
 mod code;
 mod error;
 mod hierarchy;
+mod package;
 mod patch;
 mod patcher;
 mod types;
@@ -28,6 +29,7 @@ pub use class::{ClassBuilder, FieldSpec, MethodSpec};
 pub use code::{BranchOp, CodeBuilder, FieldOp, Insn, InvokeOp, Label};
 pub use error::BuildError;
 pub use hierarchy::ClassHierarchy;
+pub use package::{PackageBuildError, PluginPackageBuilder};
 pub use patch::{PatchBuilder, PatchError, PatchStage, PatchStageMode};
 pub use patcher::{ClassPatcher, FieldInfo, InsertPoint, MethodInfo, SiteSelection};
 pub use ristretto_classfile::{

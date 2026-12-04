@@ -23,10 +23,8 @@ The debug build produces:
   `libmocha_agent.dylib`: the native agent.
 - `target/debug/mocha_asm_plugin.dll` / `.so` / `.dylib`: the ASM engine
   plugin.
-- `target/debug/mocha_example_plugin.dll` / `.so` / `.dylib`: the example
-  external plugin.
-- `target/debug/mocha_bridge_plugin.dll` / `.so` / `.dylib`: the native bridge
-  example plugin.
+- `target/debug/mocha_plugin_template.dll` / `.so` / `.dylib`: the plugin
+  template `cdylib`.
 
 The CLI looks for the agent library next to its own executable. If the agent
 is stored elsewhere, pass `--agent-lib <path>` or set `MOCHA_AGENT_LIB`.
@@ -64,7 +62,7 @@ that can be used for that process.
 ## Validate a Patch
 
 ```sh
-mocha check examples/stage
+mocha check target/plugin-template-package/patch
 ```
 
 `check` parses `mocha.json`, validates class files, prints their metadata, and
@@ -73,14 +71,14 @@ shows the ordered stages in the package.
 ## Apply a Patch to a Running JVM
 
 ```sh
-mocha apply --pid 1234 --patch examples/stage --backend auto
+mocha apply --pid 1234 --patch target/plugin-template-package/patch --backend auto
 ```
 
 `auto` prefers the native agent and falls back to JDWP when possible. Patch
 stages require the native agent:
 
 ```sh
-mocha apply --pid 1234 --patch examples/stage --backend native-agent
+mocha apply --pid 1234 --patch target/plugin-template-package/patch --backend native-agent
 ```
 
 If the same patch content hash is already active, Mocha reports that the
@@ -89,34 +87,25 @@ loaded agent is being reused instead of applying the package again.
 ## Launch a JVM with the Agent
 
 ```sh
-mocha launch --patch examples/stage --java "$JAVA_HOME/bin/java" -- \
-  -cp path/to/classes com.example.Main
+mocha --plugin target/debug/mocha_plugin_template.dll \
+  launch --patch target/plugin-template-package/patch --java "$JAVA_HOME/bin/java" -- \
+  -cp target/plugin-template-package/sample/classes mocha.template.Harness
 ```
 
 On Windows:
 
 ```powershell
-.\target\debug\mocha.exe launch --patch .\examples\stage `
+.\target\debug\mocha.exe `
+  --agent-lib .\target\debug\mocha_agent.dll `
+  --plugin .\target\debug\mocha_plugin_template.dll `
+  launch --patch .\target\plugin-template-package\patch `
   --java "$env:JAVA_HOME\bin\java.exe" -- `
-  -cp .\path\to\classes com.example.Main
+  -cp .\target\plugin-template-package\sample\classes mocha.template.Harness
 ```
 
-The example patch targets `com.example.Service`; use a patch that matches your
-application when launching a different program.
-
-## Run the Native Bridge Example
-
-```sh
-cargo run -p mocha-bytecode --example build_bridge_patch -- examples/bridge
-javac -d target/bridge-harness examples/bridge/src/BridgeHarness.java
-mocha --agent-lib target/debug/mocha_agent.dll \
-  --plugin target/debug/mocha_bridge_plugin.dll \
-  launch --patch examples/bridge -- \
-  -cp target/bridge-harness BridgeHarness
-```
-
-The harness prints `hello from rust`, `42`, and `rust:mocha`, proving that Java
-invoked three Rust native handlers. See [Provisioning](provisioning.md) and
+The harness prints `template engine: patched Host.message()`, `hello=hello from template`,
+`add=42`, `echo=rust:mocha`, and `version=0.1.0`, exercising the provisioned native
+bridge and the custom engine together. See [Provisioning](provisioning.md) and
 [Plugins](plugins.md) for the package and ABI details.
 
 ## Load an External Plugin

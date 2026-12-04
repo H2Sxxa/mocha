@@ -175,7 +175,11 @@ frame recomputation stay consistent.
 
 ## Engine Provider
 
-An engine provider supplies:
+Use `mocha_plugin_sdk::Engine` and `context.register_engine::<MyEngine>()` for
+normal Rust engine plugins. The SDK generates the ABI trampolines, isolates
+panics, parses stage metadata, and exposes package assets through `StageAssets`.
+
+At the raw ABI level (`mocha-plugin-abi`), an engine provider supplies:
 
 - `abi_version`
 - `id`
@@ -198,7 +202,11 @@ not be freed by the host.
 
 ## Module Provider
 
-A module provider supplies:
+Use `mocha_plugin_sdk::Module` and `context.register_module::<MyModule>()` for
+normal Rust module providers. The SDK manages instance lifetime, owned value
+release, and `HostClient` calls with RAII value cleanup.
+
+At the raw ABI level (`mocha-plugin-abi`), a module provider supplies:
 
 - `abi_version`
 - `id`
@@ -214,35 +222,15 @@ Modules are resolved by `(id, scope)`, with global scope as a fallback. Values
 can carry null, boolean, integer, float, bytes, JSON, or an opaque handle. The
 host copies returned byte and JSON values before releasing them.
 
-## Example Plugin
-
-`examples/plugin` is a complete Rust plugin. It registers:
-
-- engine `example`
-- module `loader/item`
-
-The engine demonstrates a direct classfile edit of `com.example.Service`, and
-the module exposes `echo` and `class`; `class` forwards to `mocha/query`. The
-plugin deliberately pins
-`mocha_plugin_abi::versions::v1` so its ABI layout cannot drift with a future
-latest re-export.
-
-Build it with:
-
-```sh
-cargo build -p mocha-example-plugin
-```
-
-Then pass the resulting library through `--plugin`.
-
 ## Plugin Template
 
 `examples/plugin-template` is the starting point for a distributable plugin.
-It demonstrates the three plugin extension points together:
+It demonstrates all three plugin extension points through `mocha-plugin-sdk`
+without raw `unsafe` ABI boilerplate:
 
-- safe native handlers through `mocha-plugin-sdk`
-- the `template` engine provider
-- the `template/info` module provider
+- safe native handlers (`#[mocha_native]`)
+- the `template` engine provider (`mocha_plugin_sdk::Engine`)
+- the `template/info` module provider (`mocha_plugin_sdk::Module`)
 
 The template's `build.rs` generates the provisioned bridge class, the patch
 manifest, the engine entry file, the sample harness classes, and a

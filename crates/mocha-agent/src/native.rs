@@ -1,10 +1,11 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     ffi::c_void,
     sync::{Mutex, OnceLock},
 };
 
 use jni::{JNIEnv, JavaVM, NativeMethod, objects::GlobalRef, strings::JNIString};
+use mocha_bytecode::ClassBuilder;
 use mocha_core::{
     classfile::is_valid_method_descriptor, model::normalize_class_name, provision::NativeMethodSpec,
 };
@@ -119,6 +120,59 @@ fn bind_class(
             )
         })?;
     Ok(methods.len())
+}
+
+/// Dynamically synthesizes `public static native` bridge classes for any
+/// registered native handlers whose target class is not already explicitly
+/// declared in `existing` (`provision.json`).
+///
+/// Synthesized classes are defined into the bootstrap loader (`host = None`),
+/// eliminating the need to ship offline `.chocolate` files for pure native
+/// bridge classes.
+pub fn synthesize_unprovisioned(
+    existing: &[ProvisionedClass],
+) -> Result<Vec<ProvisionedClass>, String> {
+    let explicitly_provisioned = existing
+        .iter()
+        .map(|class| class.name.as_str())
+        .collect::<BTreeSet<_>>();
+
+    let mut grouped: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    {
+        let registry = handlers()
+            .lock()
+            .map_err(|_| "native handler registry lock was poisoned".to_string())?;
+        for key in registry.keys() {
+            if explicitly_provisioned.contains(key.class.as_str()) {
+                continue;
+            }
+            grouped
+                .entry(key.class.clone())
+                .or_default()
+                .push((key.name.clone(), key.descriptor.clone()));
+        }
+    }
+
+    let mut synthesized = Vec::with_capacity(grouped.len());
+    for (class_name, mut methods) in grouped {
+        methods.sort();
+        let mut builder = ClassBuilder::new(&class_name);
+        let mut natives = Vec::with_capacity(methods.len());
+        for (name, descriptor) in methods {
+            builder = builder.native(name.clone(), descriptor.clone());
+            natives.push(NativeMethodSpec { name, descriptor });
+        }
+        let bytes = builder.build().map_err(|error| {
+            format!("failed to dynamically synthesize native bridge `{class_name}`: {error}")
+        })?;
+        synthesized.push(ProvisionedClass {
+            name: class_name,
+            host: None,
+            bytes: bytes.into(),
+            natives,
+        });
+    }
+    Ok(synthesized)
 }
 
 /// Binds every native declared by provisioned classes to its registered Rust handler.

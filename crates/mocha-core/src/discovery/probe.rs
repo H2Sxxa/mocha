@@ -270,10 +270,10 @@ fn parse_jmx_status(status: &str) -> Option<JmxEndpoint> {
 
 fn parse_jmx_address(address: &str) -> Option<(String, u16)> {
     for part in address.split('/') {
-        if let Some((host, port)) = part.rsplit_once(':') {
-            if let Ok(port) = port.parse::<u16>() {
-                return Some((normalize_host(host), port));
-            }
+        if let Some((host, port)) = part.rsplit_once(':')
+            && let Ok(port) = port.parse::<u16>()
+        {
+            return Some((normalize_host(host), port));
         }
     }
     None

@@ -1,3 +1,5 @@
+//! Method-body insertion, replacement, splicing, and stack-map invalidation checks.
+
 use std::collections::BTreeMap;
 
 use ristretto_classfile::{
@@ -12,6 +14,14 @@ use super::{
     code::{code_attribute, code_length, invoke_target, is_return, max_used_local, offsets},
     relocation::{Relocation, relocate_attributes, relocate_exception_table, relocate_instruction},
 };
+
+/// Resolved target method metadata snapshot captured before editing its `Code`.
+struct MethodEditContext {
+    method_index: usize,
+    descriptor: String,
+    is_static: bool,
+    old_code: Vec<Instruction>,
+}
 
 impl ClassPatcher {
     /// Insert instructions at every matching site and return the number of sites that changed.
@@ -40,33 +50,28 @@ impl ClassPatcher {
         selection: SiteSelection,
         instructions: &[Insn],
     ) -> Result<usize, BuildError> {
-        let (index, method_descriptor, is_static, old_code) =
-            self.edit_context(method_name, descriptor)?;
-
-        let anchors = selection.select(self.anchors(&old_code, point)?, method_name)?;
+        let context = self.edit_context(method_name, descriptor)?;
+        let anchors = selection.select(self.anchors(&context.old_code, point)?, method_name)?;
         if anchors.is_empty() {
             return Err(BuildError::NoReturn(method_name.to_string()));
         }
 
-        let mut bootstraps = BootstrapTable::new(&mut self.class.attributes, self.class.version);
-        let inserted = code::assemble(
-            instructions,
-            &mut self.class.constant_pool,
-            method_name,
-            &method_descriptor,
-            is_static,
-            &mut bootstraps,
-        )?;
-        bootstraps.commit(&mut self.class.constant_pool)?;
-        let changes_stack_map = changes_stack_map(&inserted, &self.class.constant_pool)?;
+        let inserted = self.assemble_snippet(method_name, &context, instructions)?;
+        let needs_stack_map_recompute = changes_stack_map(&inserted, &self.class.constant_pool)?;
 
         let site_count = anchors.len();
         let insertions = anchors
             .into_iter()
             .map(|anchor| (anchor, inserted.as_slice()))
             .collect::<BTreeMap<_, _>>();
-        let spliced = splice(&old_code, insertions, BTreeMap::new())?;
-        self.commit_code(index, method_name, &old_code, spliced, changes_stack_map)?;
+        let spliced = splice(&context.old_code, insertions, BTreeMap::new())?;
+        self.commit_code(
+            context.method_index,
+            method_name,
+            &context.old_code,
+            spliced,
+            needs_stack_map_recompute,
+        )?;
         Ok(site_count)
     }
 
@@ -89,9 +94,10 @@ impl ClassPatcher {
 
     /// Replace the selected matching instructions with `instructions`.
     ///
-    /// `head` and `after invoke` are insertion-only positions and are rejected.
-    /// Replacement always recomputes the stack map for classfile version 50 and
-    /// above because removing the original instruction changes the stack shape.
+    /// `head`, `after invoke`, and `after index` are insertion-only positions
+    /// and are rejected. Replacement always recomputes the stack map for
+    /// classfile version 50 and above because removing the original instruction
+    /// can change the stack shape.
     pub fn replace_with_selection(
         &mut self,
         method_name: &str,
@@ -100,31 +106,27 @@ impl ClassPatcher {
         selection: SiteSelection,
         instructions: &[Insn],
     ) -> Result<usize, BuildError> {
-        let (index, method_descriptor, is_static, old_code) =
-            self.edit_context(method_name, descriptor)?;
-
-        let anchors = selection.select(self.replace_anchors(&old_code, point)?, method_name)?;
+        let context = self.edit_context(method_name, descriptor)?;
+        let anchors =
+            selection.select(self.replace_anchors(&context.old_code, point)?, method_name)?;
         if anchors.is_empty() {
             return Err(BuildError::NoReturn(method_name.to_string()));
         }
 
-        let mut bootstraps = BootstrapTable::new(&mut self.class.attributes, self.class.version);
-        let replacement = code::assemble(
-            instructions,
-            &mut self.class.constant_pool,
-            method_name,
-            &method_descriptor,
-            is_static,
-            &mut bootstraps,
-        )?;
-        bootstraps.commit(&mut self.class.constant_pool)?;
+        let replacement = self.assemble_snippet(method_name, &context, instructions)?;
         let site_count = anchors.len();
         let replacements = anchors
             .into_iter()
             .map(|anchor| (anchor, replacement.as_slice()))
             .collect::<BTreeMap<_, _>>();
-        let spliced = splice(&old_code, BTreeMap::new(), replacements)?;
-        self.commit_code(index, method_name, &old_code, spliced, true)?;
+        let spliced = splice(&context.old_code, BTreeMap::new(), replacements)?;
+        self.commit_code(
+            context.method_index,
+            method_name,
+            &context.old_code,
+            spliced,
+            true,
+        )?;
         Ok(site_count)
     }
 
@@ -188,9 +190,33 @@ impl ClassPatcher {
         )
     }
 
+    fn assemble_snippet(
+        &mut self,
+        method_name: &str,
+        context: &MethodEditContext,
+        instructions: &[Insn],
+    ) -> Result<Vec<Instruction>, BuildError> {
+        let mut bootstraps = BootstrapTable::new(&mut self.class.attributes, self.class.version);
+        let assembled = code::assemble(
+            instructions,
+            &mut self.class.constant_pool,
+            method_name,
+            &context.descriptor,
+            context.is_static,
+            &mut bootstraps,
+        )?;
+        bootstraps.commit(&mut self.class.constant_pool)?;
+        Ok(assembled)
+    }
+
+    /// Returns ordered zero-based instruction anchor positions in `code` where
+    /// an insertion should be placed.
+    ///
+    /// Anchors range in `0..=code.len()`: `index` inserts immediately before
+    /// `code[index]`, and `code.len()` appends after the last instruction.
     fn anchors(&self, code: &[Instruction], point: &InsertPoint) -> Result<Vec<usize>, BuildError> {
-        let anchors = match point {
-            InsertPoint::Head => vec![0],
+        match point {
+            InsertPoint::Head => Ok(vec![0]),
             InsertPoint::Index { index, after } => {
                 if *index >= code.len() {
                     return Err(BuildError::InstructionIndex {
@@ -198,60 +224,57 @@ impl ClassPatcher {
                         count: code.len(),
                     });
                 }
-                vec![if *after { index + 1 } else { *index }]
+                Ok(vec![if *after { index + 1 } else { *index }])
             }
-            InsertPoint::Return => code
+            InsertPoint::Return => Ok(code
                 .iter()
                 .enumerate()
                 .filter_map(|(index, instruction)| is_return(instruction).then_some(index))
-                .collect(),
+                .collect()),
             InsertPoint::Invoke {
                 owner,
                 name,
                 descriptor,
-            }
-            | InsertPoint::AfterInvoke {
+            } => self.invoke_anchors(code, owner.as_deref(), name, descriptor.as_deref(), false),
+            InsertPoint::AfterInvoke {
                 owner,
                 name,
                 descriptor,
-            } => {
-                let mut anchors = Vec::new();
-                for (index, instruction) in code.iter().enumerate() {
-                    let Some((actual_owner, actual_name, actual_descriptor)) =
-                        invoke_target(&self.class.constant_pool, instruction)
-                    else {
-                        continue;
-                    };
-                    if owner.as_ref().is_some_and(|owner| owner != &actual_owner) {
-                        continue;
-                    }
-                    if name != &actual_name {
-                        continue;
-                    }
-                    if descriptor
-                        .as_ref()
-                        .is_some_and(|descriptor| descriptor != &actual_descriptor)
-                    {
-                        continue;
-                    }
-                    anchors.push(if matches!(point, InsertPoint::AfterInvoke { .. }) {
-                        index + 1
-                    } else {
-                        index
-                    });
-                }
-                if anchors.is_empty() {
-                    let target = format!(
-                        "{}{}{}",
-                        owner.as_deref().unwrap_or(""),
-                        name,
-                        descriptor.as_deref().unwrap_or("")
-                    );
-                    return Err(BuildError::InvokeNotFound(target));
-                }
-                anchors
+            } => self.invoke_anchors(code, owner.as_deref(), name, descriptor.as_deref(), true),
+        }
+    }
+
+    fn invoke_anchors(
+        &self,
+        code: &[Instruction],
+        owner: Option<&str>,
+        name: &str,
+        descriptor: Option<&str>,
+        after: bool,
+    ) -> Result<Vec<usize>, BuildError> {
+        let mut anchors = Vec::new();
+        for (index, instruction) in code.iter().enumerate() {
+            let Some((actual_owner, actual_name, actual_descriptor)) =
+                invoke_target(&self.class.constant_pool, instruction)
+            else {
+                continue;
+            };
+            let matches_owner = owner.is_none_or(|expected| expected == actual_owner);
+            let matches_descriptor =
+                descriptor.is_none_or(|expected| expected == actual_descriptor);
+            if matches_owner && actual_name == name && matches_descriptor {
+                anchors.push(if after { index + 1 } else { index });
             }
-        };
+        }
+        if anchors.is_empty() {
+            let target = format!(
+                "{}{}{}",
+                owner.unwrap_or(""),
+                name,
+                descriptor.unwrap_or("")
+            );
+            return Err(BuildError::InvokeNotFound(target));
+        }
         Ok(anchors)
     }
 
@@ -278,16 +301,16 @@ impl ClassPatcher {
         &self,
         method_name: &str,
         descriptor: &str,
-    ) -> Result<(usize, String, bool, Vec<Instruction>), BuildError> {
-        let index = self.method_index(method_name, descriptor)?;
-        let method = &self.class.methods[index];
+    ) -> Result<MethodEditContext, BuildError> {
+        let method_index = self.method_index(method_name, descriptor)?;
+        let method = &self.class.methods[method_index];
         if method
             .access_flags
             .intersects(MethodAccessFlags::ABSTRACT | MethodAccessFlags::NATIVE)
         {
             return Err(BuildError::AbstractOrNative(method_name.to_string()));
         }
-        let method_descriptor = self
+        let descriptor = self
             .class
             .constant_pool
             .try_get_utf8(method.descriptor_index)?
@@ -299,18 +322,23 @@ impl ClassPatcher {
         if old_code.is_empty() {
             return Err(BuildError::EmptyCode(method_name.to_string()));
         }
-        Ok((index, method_descriptor, is_static, old_code))
+        Ok(MethodEditContext {
+            method_index,
+            descriptor,
+            is_static,
+            old_code,
+        })
     }
 
     fn commit_code(
         &mut self,
-        index: usize,
+        method_index: usize,
         method_name: &str,
         old_code: &[Instruction],
-        spliced: Spliced,
-        changes_stack_map: bool,
+        spliced: SplicedCode,
+        recompute_stack_map: bool,
     ) -> Result<(), BuildError> {
-        let Spliced {
+        let SplicedCode {
             mut code,
             old_to_new,
             new_offsets,
@@ -330,16 +358,16 @@ impl ClassPatcher {
             if replaced[old_index] || instruction.branch_offsets().next().is_none() {
                 continue;
             }
-            let target = old_to_new[old_index];
-            code[target] = relocate_instruction(
+            let new_index = old_to_new[old_index];
+            code[new_index] = relocate_instruction(
                 instruction,
                 old_offsets[old_index],
-                new_offsets[target],
+                new_offsets[new_index],
                 &relocation,
             )?;
         }
 
-        let method = &mut self.class.methods[index];
+        let method = &mut self.class.methods[method_index];
         let attribute = method
             .attributes
             .iter_mut()
@@ -365,15 +393,19 @@ impl ClassPatcher {
             .max_stack_with_exception_table(pool, exception_table)
             .map_err(BuildError::from)?;
         *max_locals = (*max_locals).max(max_used_local(code_slot)?);
-        if changes_stack_map {
-            self.recompute_stack_map(index)?;
+        if recompute_stack_map {
+            self.recompute_stack_map(method_index)?;
         }
         Ok(())
     }
 }
 
-struct Spliced {
+/// Output of splicing insertions and replacements into an existing instruction list.
+struct SplicedCode {
     code: Vec<Instruction>,
+    /// Maps each original instruction index `i` to the spliced index of original
+    /// instruction `i` (or the start of its replacement). Insertions keyed at `i`
+    /// are placed immediately *before* `old_to_new[i]`.
     old_to_new: Vec<usize>,
     new_offsets: Vec<usize>,
     old_code_len: usize,
@@ -381,11 +413,13 @@ struct Spliced {
     replaced: Vec<bool>,
 }
 
+/// Splices `insertions` (placed before position `p` in `0..=old_code.len()`) and
+/// `replacements` (replacing `old_code[p]`) into a new instruction vector.
 fn splice(
     old_code: &[Instruction],
     insertions: BTreeMap<usize, &[Instruction]>,
     replacements: BTreeMap<usize, &[Instruction]>,
-) -> Result<Spliced, BuildError> {
+) -> Result<SplicedCode, BuildError> {
     let old_code_len = code_length(old_code);
     let mut code = Vec::with_capacity(
         old_code.len() + insertions.values().map(|extra| extra.len()).sum::<usize>(),
@@ -411,7 +445,7 @@ fn splice(
     if new_code_len > u16::MAX as usize {
         return Err(BuildError::CodeTooLarge(new_code_len));
     }
-    Ok(Spliced {
+    Ok(SplicedCode {
         code,
         old_to_new,
         new_offsets,
@@ -453,16 +487,23 @@ fn is_local_store(instruction: &Instruction) -> bool {
     )
 }
 
+/// Returns `true` when inserting `instructions` requires full `StackMapTable`
+/// recomputation rather than offset-only frame relocation.
+///
+/// Recomputation is required if the snippet:
+/// 1. introduces internal control flow (any branch instruction),
+/// 2. mutates any local-variable slot (`*store*` or `iinc`), or
+/// 3. leaves a non-zero net operand-stack delta.
 fn changes_stack_map(
     instructions: &[Instruction],
     pool: &ristretto_classfile::ConstantPool<'_>,
 ) -> Result<bool, BuildError> {
-    let mut delta = 0i32;
+    let mut net_stack_delta = 0i32;
     for instruction in instructions {
         if instruction.branch_offsets().next().is_some() || is_local_store(instruction) {
             return Ok(true);
         }
-        delta += i32::from(instruction.stack_delta(pool)?);
+        net_stack_delta += i32::from(instruction.stack_delta(pool)?);
     }
-    Ok(delta != 0)
+    Ok(net_stack_delta != 0)
 }
