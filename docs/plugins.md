@@ -235,6 +235,64 @@ cargo build -p mocha-example-plugin
 
 Then pass the resulting library through `--plugin`.
 
+## Plugin Template
+
+`examples/plugin-template` is the starting point for a distributable plugin.
+It demonstrates the three plugin extension points together:
+
+- safe native handlers through `mocha-plugin-sdk`
+- the `template` engine provider
+- the `template/info` module provider
+
+The template's `build.rs` generates the provisioned bridge class, the patch
+manifest, the engine entry file, the sample harness classes, and a
+`plugin.json` package manifest.
+
+`build.rs` cannot reliably copy the final plugin library because Cargo runs it
+before linking the `cdylib`. Keep asset generation in `build.rs` and copy the
+library in your release job. Set `MOCHA_PLUGIN_TEMPLATE_OUT` when you want the
+generated assets in a stable directory:
+
+```powershell
+$env:MOCHA_PLUGIN_TEMPLATE_OUT = '.\target\plugin-template-package'
+cargo build -p mocha-plugin-template
+```
+
+The generated layout is:
+
+```text
+target/plugin-template-package/
+  plugin.json
+  patch/
+    mocha.json
+    provision.json
+    template.json
+    classes/mocha/generated/TemplateBridge.chocolate
+  sample/classes/
+    mocha/template/Host.class
+    mocha/template/Harness.class
+```
+
+The patch contains two stages. The generated `provision` stage defines
+`mocha/generated/TemplateBridge` and binds its native methods. The `template`
+stage prints a line from the plugin engine before `mocha.template.Host.message`
+runs.
+
+After building, copy the platform library from `target/debug` next to the
+generated package and run the sample:
+
+```powershell
+.\target\debug\mocha.exe `
+  --agent-lib .\target\debug\mocha_agent.dll `
+  --plugin .\target\debug\mocha_plugin_template.dll `
+  launch --patch .\target\plugin-template-package\patch -- `
+  -cp .\target\plugin-template-package\sample\classes mocha.template.Harness
+```
+
+When copying the template into a new project, rename the package, plugin ID,
+engine/module IDs, generated class, and patch ID together. The IDs are part of
+the descriptor, manifest, and native registration keys.
+
 ## ASM Plugin
 
 `plugins/asm` demonstrates a real engine plugin. It provides the `asm` engine,

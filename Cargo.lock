@@ -493,6 +493,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mocha-plugin-template"
+version = "0.1.0"
+dependencies = [
+ "mocha-bytecode",
+ "mocha-plugin-abi",
+ "mocha-plugin-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

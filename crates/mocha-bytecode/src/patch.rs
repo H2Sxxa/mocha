@@ -19,6 +19,10 @@ pub enum PatchError {
     Empty,
     #[error("class `{0}` was added more than once")]
     DuplicateClass(String),
+    #[error("stage `{0}` was added more than once")]
+    DuplicateStage(String),
+    #[error("invalid stage: {0}")]
+    InvalidStage(String),
     #[error("failed to build class `{name}`: {source}")]
     Build {
         name: String,
@@ -57,6 +61,7 @@ pub enum PatchError {
 pub struct PatchBuilder {
     id: String,
     classes: Vec<ProvisionEntry>,
+    stages: Vec<PatchStage>,
 }
 
 #[derive(Debug, Clone)]
@@ -73,11 +78,98 @@ struct BuiltClass {
     natives: Vec<(String, String)>,
 }
 
+/// Additional engine stage written into the patch manifest.
+///
+/// Provision stages are generated automatically by [`PatchBuilder::provision`]
+/// and [`PatchBuilder::provision_bootstrap`]. Use this type for runtime engine
+/// stages that consume an entry file from the patch package.
+#[derive(Debug, Clone)]
+pub struct PatchStage {
+    id: String,
+    order: i32,
+    engine: String,
+    entry: Option<PathBuf>,
+    mode: PatchStageMode,
+    targets: Vec<String>,
+    imports: std::collections::BTreeMap<String, String>,
+    options: Value,
+}
+
+/// Execution mode recorded for a [`PatchStage`].
+#[derive(Debug, Clone, Copy, Default)]
+pub enum PatchStageMode {
+    #[default]
+    Runtime,
+    Precompiled,
+    Provision,
+}
+
+impl PatchStageMode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Runtime => "runtime",
+            Self::Precompiled => "precompiled",
+            Self::Provision => "provision",
+        }
+    }
+}
+
+impl PatchStage {
+    pub fn new(id: impl Into<String>, engine: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            order: 0,
+            engine: engine.into(),
+            entry: None,
+            mode: PatchStageMode::Runtime,
+            targets: Vec::new(),
+            imports: std::collections::BTreeMap::new(),
+            options: Value::Null,
+        }
+    }
+
+    pub fn order(mut self, order: i32) -> Self {
+        self.order = order;
+        self
+    }
+
+    pub fn entry(mut self, entry: impl Into<PathBuf>) -> Self {
+        self.entry = Some(entry.into());
+        self
+    }
+
+    pub fn mode(mut self, mode: PatchStageMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    pub fn target(mut self, target: impl Into<String>) -> Self {
+        self.targets.push(target.into());
+        self
+    }
+
+    pub fn targets(mut self, targets: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.targets.extend(targets.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn import(mut self, module: impl Into<String>, binding: impl Into<String>) -> Self {
+        self.imports.insert(module.into(), binding.into());
+        self
+    }
+
+    pub fn options(mut self, options: Value) -> Self {
+        self.options = options;
+        self
+    }
+}
+
 impl PatchBuilder {
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             classes: Vec::new(),
+            stages: Vec::new(),
         }
     }
 
@@ -96,10 +188,29 @@ impl PatchBuilder {
         self
     }
 
+    /// Adds a runtime engine stage after the generated provision stage.
+    pub fn stage(mut self, stage: PatchStage) -> Self {
+        self.stages.push(stage);
+        self
+    }
+
     /// Writes `mocha.json`, `provision.json`, and every generated `.chocolate` asset.
     pub fn write(self, dir: impl AsRef<Path>) -> Result<(), PatchError> {
         if self.classes.is_empty() {
             return Err(PatchError::Empty);
+        }
+
+        let mut stage_ids = BTreeSet::new();
+        stage_ids.insert("provision".to_string());
+        for stage in &self.stages {
+            if stage.id.trim().is_empty() {
+                return Err(PatchError::InvalidStage(
+                    "stage id must not be empty".to_string(),
+                ));
+            }
+            if !stage_ids.insert(stage.id.clone()) {
+                return Err(PatchError::DuplicateStage(stage.id.clone()));
+            }
         }
 
         let dir = dir.as_ref();
@@ -130,15 +241,33 @@ impl PatchBuilder {
             });
         }
 
-        let manifest = json!({
-            "schema": SCHEMA,
-            "id": self.id,
-            "stages": [{
+        let mut stages = vec![json!({
                 "id": "provision",
                 "engine": "provision",
                 "mode": "provision",
                 "entry": PROVISION_SPEC,
-            }],
+        })];
+        for stage in &self.stages {
+            let mut entry = json!({
+                "id": &stage.id,
+                "order": stage.order,
+                "engine": &stage.engine,
+                "mode": stage.mode.as_str(),
+                "targets": &stage.targets,
+                "imports": &stage.imports,
+            });
+            if let Some(path) = &stage.entry {
+                entry["entry"] = json!(path.to_string_lossy().replace('\\', "/"));
+            }
+            if !stage.options.is_null() {
+                entry["options"] = stage.options.clone();
+            }
+            stages.push(entry);
+        }
+        let manifest = json!({
+            "schema": SCHEMA,
+            "id": self.id,
+            "stages": stages,
         });
         let spec = provision_spec(&classes);
 

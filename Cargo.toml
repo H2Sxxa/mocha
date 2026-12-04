@@ -9,6 +9,7 @@ members = [
     "crates/mocha-plugin-sdk",
     "examples/bridge-plugin",
     "examples/plugin",
+    "examples/plugin-template",
     "plugins/asm",
 ]
 resolver = "3"
@@ -20,6 +21,7 @@ license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
 mocha-core = { path = "crates/mocha-core" }
+mocha-bytecode = { path = "crates/mocha-bytecode" }
 mocha-plugin-abi = { path = "crates/mocha-plugin-abi" }
 mocha-plugin-macros = { path = "crates/mocha-plugin-macros" }
 mocha-plugin-sdk = { path = "crates/mocha-plugin-sdk" }

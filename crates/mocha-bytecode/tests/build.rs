@@ -1,7 +1,7 @@
 use mocha_bytecode::{
     Attribute, BootstrapArgument, BootstrapSpec, BranchOp, ClassBuilder, CodeBuilder,
     FieldAccessFlags, FieldSpec, Instruction, JAVA_5, JAVA_8, MethodAccessFlags, MethodHandleKind,
-    MethodHandleSpec, MethodSig, MethodSpec, PatchBuilder, Type,
+    MethodHandleSpec, MethodSig, MethodSpec, PatchBuilder, PatchStage, Type,
 };
 
 fn code_attributes<'a>(
@@ -516,4 +516,48 @@ fn patch_builder_emits_native_metadata() {
             .iter()
             .all(|method| method.access_flags.contains(MethodAccessFlags::NATIVE))
     );
+}
+
+#[test]
+fn patch_builder_emits_additional_stages() {
+    let bridge = ClassBuilder::new("mocha/generated/StagedBridge").method(
+        MethodSpec::public_static(
+            "hello",
+            MethodSig::new([], Type::object("java/lang/String")),
+        )
+        .code({
+            let mut code = CodeBuilder::new();
+            code.string("hello").return_object();
+            code
+        }),
+    );
+
+    let directory = tempfile::tempdir().expect("temp directory should be created");
+    PatchBuilder::new("staged-patch")
+        .provision_bootstrap(bridge)
+        .stage(
+            PatchStage::new("template", "template")
+                .order(100)
+                .entry("template.json")
+                .target("mocha/template/Host")
+                .options(serde_json::json!({"message": "hello"})),
+        )
+        .write(directory.path())
+        .expect("patch should be written");
+
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(directory.path().join("mocha.json")).expect("manifest should exist"),
+    )
+    .expect("manifest should be JSON");
+    let stages = manifest["stages"]
+        .as_array()
+        .expect("stages should be an array");
+    assert_eq!(stages.len(), 2);
+    assert_eq!(stages[0]["engine"], "provision");
+    assert_eq!(stages[1]["id"], "template");
+    assert_eq!(stages[1]["engine"], "template");
+    assert_eq!(stages[1]["order"], 100);
+    assert_eq!(stages[1]["entry"], "template.json");
+    assert_eq!(stages[1]["targets"][0], "mocha/template/Host");
+    assert_eq!(stages[1]["options"]["message"], "hello");
 }

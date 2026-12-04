@@ -28,7 +28,7 @@ pub use class::{ClassBuilder, FieldSpec, MethodSpec};
 pub use code::{BranchOp, CodeBuilder, FieldOp, Insn, InvokeOp, Label};
 pub use error::BuildError;
 pub use hierarchy::ClassHierarchy;
-pub use patch::{PatchBuilder, PatchError};
+pub use patch::{PatchBuilder, PatchError, PatchStage, PatchStageMode};
 pub use patcher::{ClassPatcher, FieldInfo, InsertPoint, MethodInfo, SiteSelection};
 pub use ristretto_classfile::{
     ClassAccessFlags, FieldAccessFlags, JAVA_5, JAVA_8, MethodAccessFlags, Version,

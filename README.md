@@ -39,6 +39,9 @@ such plugin.
 - **Extends behavior through plugins.** External engines can implement custom
   bytecode transformations or language runtimes, and external module providers
   can expose `require`-style APIs to other plugins.
+- **Starts from a complete plugin template.** `examples/plugin-template`
+  packages safe native handlers, an engine, a module, a generated patch, and a
+  sample harness through `build.rs`.
 - **Keeps wire contracts versioned.** Patch schemas, the agent control channel,
   and the plugin ABI have explicit versioned entry points.
 

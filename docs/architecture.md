@@ -51,6 +51,8 @@ external plugin
 - `plugins/asm`: the ASM engine packaged as an external plugin.
 - `examples/plugin`: a Rust `cdylib` demonstrating an engine and a module
   provider.
+- `examples/plugin-template`: a distributable plugin template with a build
+  script that generates patch assets and a sample harness.
 
 ## Apply Path
 

@@ -660,10 +660,10 @@ fn layout(slots: &mut [Slot]) -> Result<(Vec<Instruction>, Vec<usize>), BuildErr
         let mut cursor = 0usize;
         for slot in slots.iter() {
             offsets.push(cursor);
-            if let Slot::Label(label) = slot {
-                if label_offsets.insert(*label, cursor).is_some() {
-                    return Err(BuildError::DuplicateLabel(label.0));
-                }
+            if let Slot::Label(label) = slot
+                && label_offsets.insert(*label, cursor).is_some()
+            {
+                return Err(BuildError::DuplicateLabel(label.0));
             }
             cursor += slot_len(slot, cursor);
         }

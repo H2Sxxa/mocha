@@ -281,7 +281,7 @@ fn has_branch(method: &Method) -> bool {
         matches!(
             attribute,
             Attribute::Code { code, .. }
-                if code.iter().any(|instruction| has_branch_offsets(instruction))
+                if code.iter().any(has_branch_offsets)
         )
     })
 }

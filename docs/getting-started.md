@@ -31,6 +31,20 @@ The debug build produces:
 The CLI looks for the agent library next to its own executable. If the agent
 is stored elsewhere, pass `--agent-lib <path>` or set `MOCHA_AGENT_LIB`.
 
+## Start from the Plugin Template
+
+`examples/plugin-template` is a complete plugin project with a `build.rs` that
+generates the patch, sample harness, and package metadata:
+
+```powershell
+cargo build -p mocha-plugin-template
+```
+
+The generated assets are under the package's `OUT_DIR` by default. Set
+`MOCHA_PLUGIN_TEMPLATE_OUT` to choose a stable output directory. The final
+plugin `cdylib` still has to be copied by your release job because `build.rs`
+runs before linking. See [Plugins](plugins.md#plugin-template) for the layout.
+
 ## Discover Running JVMs
 
 ```sh
