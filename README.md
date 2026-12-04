@@ -25,6 +25,9 @@ such plugin.
 - **Bridges Java and Rust.** Generated classes can declare native methods that
   are bound through `RegisterNatives` to plugin-provided Rust handlers. This
   completes the Java→Rust direction alongside existing Rust→Java JNI access.
+- **Keeps plugin handlers safe.** `mocha-plugin-sdk` derives JVM descriptors,
+  generates JNI thunks, and maps panics and `Result::Err` to Java exceptions, so
+  normal handlers do not name raw JNI types.
 - **Packages changes reproducibly.** A patch directory can contain class
   overlays, ordered transform stages, engine entry files, and a manifest. Its
   deterministic content hash is used to detect and reuse already-applied

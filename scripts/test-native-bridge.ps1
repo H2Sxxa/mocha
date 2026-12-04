@@ -1,11 +1,24 @@
 param(
     [string[]]$Jdks = @(),
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [string]$TargetDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+$target = if ($TargetDir) {
+    $TargetDir
+} elseif ($env:CARGO_TARGET_DIR) {
+    $env:CARGO_TARGET_DIR
+} else {
+    'target'
+}
+if (-not [System.IO.Path]::IsPathRooted($target)) {
+    $target = Join-Path $root $target
+}
+$target = [System.IO.Path]::GetFullPath($target)
+$env:CARGO_TARGET_DIR = $target
 
 if ($Jdks.Count -eq 0) {
     if (-not $env:JAVA_HOME) {
@@ -40,7 +53,7 @@ function Assert-Contains {
 foreach ($jdk in $Jdks) {
     $jdk = (Resolve-Path $jdk).Path
     $name = Split-Path -Leaf $jdk
-    $classes = Join-Path $root "target/bridge-harness-$name"
+    $classes = Join-Path $target "bridge-harness-$name"
     New-Item -ItemType Directory -Force $classes | Out-Null
 
     & (Join-Path $jdk 'bin/javac.exe') -d $classes (Join-Path $root 'examples/bridge/src/BridgeHarness.java')
@@ -48,10 +61,10 @@ foreach ($jdk in $Jdks) {
         throw "javac failed for $jdk"
     }
 
-    $launch = & (Join-Path $root 'target/debug/mocha.exe') `
+    $launch = & (Join-Path $target 'debug/mocha.exe') `
         --java (Join-Path $jdk 'bin/java.exe') `
-        --agent-lib (Join-Path $root 'target/debug/mocha_agent.dll') `
-        --plugin (Join-Path $root 'target/debug/mocha_bridge_plugin.dll') `
+        --agent-lib (Join-Path $target 'debug/mocha_agent.dll') `
+        --plugin (Join-Path $target 'debug/mocha_bridge_plugin.dll') `
         launch --patch (Join-Path $root 'examples/bridge') -- `
         -cp $classes BridgeHarness 2>&1
     if ($LASTEXITCODE -ne 0) {
@@ -61,14 +74,14 @@ foreach ($jdk in $Jdks) {
     Assert-Contains $launchText 'hello from rust' "JDK $name launch"
     Assert-Contains $launchText '42' "JDK $name launch"
     Assert-Contains $launchText 'rust:mocha' "JDK $name launch"
-    Assert-Contains $launchText '3 bound native method(s)' "JDK $name launch"
+    Assert-Contains $launchText '6 bound native method(s)' "JDK $name launch"
 
     & (Join-Path $jdk 'bin/javac.exe') -d $classes (Join-Path $root 'examples/bridge/src/BridgeAttachHarness.java')
     if ($LASTEXITCODE -ne 0) {
         throw "javac attach harness failed for $jdk"
     }
-    $stdout = Join-Path $root "target/bridge-attach-$name.out"
-    $stderr = Join-Path $root "target/bridge-attach-$name.err"
+    $stdout = Join-Path $target "bridge-attach-$name.out"
+    $stderr = Join-Path $target "bridge-attach-$name.err"
     Remove-Item $stdout, $stderr -ErrorAction SilentlyContinue
     $process = Start-Process `
         -FilePath (Join-Path $jdk 'bin/java.exe') `
@@ -78,11 +91,11 @@ foreach ($jdk in $Jdks) {
         -RedirectStandardError $stderr
     Start-Sleep -Milliseconds 1200
 
-    $apply = & (Join-Path $root 'target/debug/mocha.exe') `
+    $apply = & (Join-Path $target 'debug/mocha.exe') `
         --jcmd (Join-Path $jdk 'bin/jcmd.exe') `
         --java (Join-Path $jdk 'bin/java.exe') `
-        --agent-lib (Join-Path $root 'target/debug/mocha_agent.dll') `
-        --plugin (Join-Path $root 'target/debug/mocha_bridge_plugin.dll') `
+        --agent-lib (Join-Path $target 'debug/mocha_agent.dll') `
+        --plugin (Join-Path $target 'debug/mocha_bridge_plugin.dll') `
         apply --pid $process.Id --patch (Join-Path $root 'examples/bridge') `
         --backend native-agent --timeout-ms 10000 2>&1
     if ($LASTEXITCODE -ne 0) {
@@ -94,7 +107,8 @@ foreach ($jdk in $Jdks) {
     Assert-Contains $attachText 'hello from rust' "JDK $name attach"
     Assert-Contains $attachText '42' "JDK $name attach"
     Assert-Contains $attachText 'rust:attach' "JDK $name attach"
-    Assert-Contains ($apply -join "`n") '3 bound native method(s)' "JDK $name attach"
+    Assert-Contains $attachText 'context:attach' "JDK $name attach"
+    Assert-Contains ($apply -join "`n") '6 bound native method(s)' "JDK $name attach"
 
     Write-Host "JDK $name native bridge ok"
 }

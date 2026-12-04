@@ -22,6 +22,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 [Type::object("java/lang/String")],
                 Type::object("java/lang/String"),
             ),
+        ))
+        .method(MethodSpec::public_static_native(
+            "context_echo",
+            MethodSig::new(
+                [Type::object("java/lang/String")],
+                Type::object("java/lang/String"),
+            ),
+        ))
+        .method(MethodSpec::public_static_native(
+            "fail",
+            MethodSig::new([], Type::object("java/lang/String")),
+        ))
+        .method(MethodSpec::public_static_native(
+            "boom",
+            MethodSig::new([], Type::Void),
         ));
 
     PatchBuilder::new("native-bridge-example")

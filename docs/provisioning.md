@@ -138,9 +138,10 @@ The resulting `provision.json` contains:
 
 At apply time the agent defines the class, keeps a global reference to its
 `jclass`, and calls `RegisterNatives`. The function pointers come from plugins:
-each plugin registers them from its `mocha_plugin_init_v1` entry point, usually
-through the `register_natives!` macro. If a declared native has no registered
-handler, the apply fails before the class hook is enabled.
+each plugin registers them through `mocha-plugin-sdk`, which derives the
+descriptor from the Rust function signature and generates the JNI thunk. If a
+declared native has no registered handler, the apply fails before the class hook
+is enabled.
 
 `examples/bridge` and `examples/bridge-plugin` demonstrate the complete path.
 The same package works in both launch and attach mode on JDK 8+.

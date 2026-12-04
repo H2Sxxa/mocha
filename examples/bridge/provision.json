@@ -15,6 +15,18 @@
         {
           "descriptor": "(Ljava/lang/String;)Ljava/lang/String;",
           "name": "echo"
+        },
+        {
+          "descriptor": "(Ljava/lang/String;)Ljava/lang/String;",
+          "name": "context_echo"
+        },
+        {
+          "descriptor": "()Ljava/lang/String;",
+          "name": "fail"
+        },
+        {
+          "descriptor": "()V",
+          "name": "boom"
         }
       ]
     }

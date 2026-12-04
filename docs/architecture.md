@@ -97,15 +97,22 @@ call its JVM host class.
 ## Native Bridge Path
 
 ```text
+plugin author
+  -> safe Rust handler
+  -> mocha-plugin-sdk
+  -> generated extern "system" thunk
+  -> mocha-plugin-abi
+  -> host.register_native
+
 provision stage
   -> ClassBuilder declares native methods
   -> PatchBuilder writes `natives` metadata
   -> agent DefineClass
   -> agent retains a GlobalRef to the jclass
-  -> plugin calls host.register_native
   -> agent RegisterNatives
   -> Java invokes the native method
-  -> Rust handler runs with the JNIEnv supplied by the JVM
+  -> generated thunk converts arguments
+  -> safe Rust handler runs
 ```
 
 The classfile carries standard `ACC_NATIVE` methods; the `natives` list in
@@ -115,6 +122,11 @@ rebind handlers without defining the class again. Native registration is
 idempotent per `(class, method, descriptor)`: registering the same key again
 replaces the function pointer, which is how patch re-application updates a
 handler without unloading the plugin library.
+
+`mocha-plugin-sdk` is the authoring layer: it maps Rust argument and return
+types to JVM descriptors, catches panics, converts `Result::Err` into Java
+exceptions, and hides `JNIEnv` unless a handler asks for `NativeContext`. The
+raw ABI stays available for engine plugins and unusual JNI signatures.
 
 ## State
 

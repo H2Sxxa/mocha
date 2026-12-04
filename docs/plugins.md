@@ -78,33 +78,67 @@ call those modules through the same API.
 
 ## Native Handlers
 
-A plugin can bind a generated native method to a Rust function during
-initialization:
+Use `mocha-plugin-sdk` for the normal native-bridge path. Handlers are safe
+Rust functions; the macros generate the JNI thunk, descriptor, panic boundary,
+Java exception conversion, and plugin exports.
 
 ```rust
-unsafe extern "system" fn hello(
-    _env: *mut jni::sys::JNIEnv,
-    _class: jni::sys::jclass,
-) -> jni::sys::jstring {
-    // Return a Java string or null.
+use mocha_plugin_sdk::{
+    NativeError, PluginContext, mocha_native, mocha_plugin, register_natives,
+};
+
+#[mocha_plugin(id = "mocha.example")]
+fn init(context: &PluginContext<'_>) -> Result<(), NativeError> {
+    register_natives!(context, hello, add, echo)?;
+    Ok(())
 }
 
-let status = mocha_plugin_abi::register_natives!(host, "mocha/generated/Bridge" => {
-    "hello" => "()Ljava/lang/String;" => hello,
-});
+#[mocha_native(class = "mocha/generated/Bridge")]
+fn hello() -> String {
+    "hello from rust".to_string()
+}
+
+#[mocha_native(class = "mocha/generated/Bridge")]
+fn add(left: i32, right: i32) -> i32 {
+    left + right
+}
+
+#[mocha_native(class = "mocha/generated/Bridge")]
+fn echo(value: String) -> String {
+    format!("rust:{value}")
+}
 ```
 
-Registration is keyed by internal class name, method name, and descriptor.
-Re-registering the same key replaces the function pointer, so a re-applied
-patch can update a handler without unloading the plugin. The plugin library
-must stay loaded for as long as the JVM may call the function pointer; the
-agent keeps loaded plugin libraries alive for its lifetime.
+The macro derives descriptors from the Rust types:
+
+- `()` → `V`
+- `bool` → `Z`
+- `i8` / `i16` / `i32` / `i64` → `B` / `S` / `I` / `J`
+- `u16` → `C`
+- `f32` / `f64` → `F` / `D`
+- `String` → `Ljava/lang/String;`
+
+Use `descriptor = "..."` when a custom type needs an explicit JVM descriptor.
+Advanced handlers can take `&mut NativeContext`; it is not a Java parameter and
+provides access to `JNIEnv` only when needed.
+
+Returning `Result<T, E>` where `E: Into<NativeError>` throws a Java exception on
+`Err`. Panics are caught and converted to `java/lang/RuntimeException`. The
+`#[mocha_plugin]` macro generates `mocha_plugin_descriptor_v1`,
+`mocha_plugin_init_v1`, and `mocha_plugin_shutdown_v1`.
+
+The raw `mocha-plugin-abi` API remains available for engine plugins, custom
+language runtimes, and native signatures that need direct control. Registration
+is keyed by internal class name, method name, and descriptor; re-registering the
+same key replaces the function pointer. The plugin library must stay loaded for
+as long as the JVM may call the function pointer, and the agent keeps loaded
+plugin libraries alive for its lifetime.
 
 Native handlers run on a JVM thread with the `JNIEnv` supplied by the JVM. They
-must not unwind across the FFI boundary; use `catch_unwind` and convert errors
-to Java exceptions or sentinel return values. The workspace release profile
-uses `panic = "unwind"` so a guarded handler can recover instead of aborting
-the target JVM.
+must not unwind across the FFI boundary. The SDK macros enforce that boundary;
+raw ABI users must use `catch_unwind` themselves. The workspace release profile
+uses `panic = "unwind"` so a guarded handler can recover instead of aborting the
+target JVM.
 
 ## Built-in Query Module
 

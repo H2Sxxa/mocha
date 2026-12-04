@@ -12,5 +12,7 @@ public final class BridgeAttachHarness {
         System.out.println(bridge.getMethod("add", int.class, int.class).invoke(null, 20, 22));
         System.out.println(
             bridge.getMethod("echo", String.class).invoke(null, "attach"));
+        System.out.println(
+            bridge.getMethod("context_echo", String.class).invoke(null, "attach"));
     }
 }
