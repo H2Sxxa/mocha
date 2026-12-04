@@ -135,11 +135,19 @@ unsafe fn transform_in_hook(
         .into_owned();
     let original = unsafe { std::slice::from_raw_parts(class_data, class_data_len as usize) };
     let loader_id = loader as usize as u64;
-    crate::query::record(
-        &class_name,
-        loader_id,
-        mocha_core::classfile::parse_class_file(original).ok(),
-    );
+    if crate::plugin::has_loaded_plugins() {
+        crate::query::record(
+            &class_name,
+            loader_id,
+            mocha_core::classfile::parse_class_file(original).ok(),
+        );
+    } else {
+        crate::query::record_hierarchy(
+            &class_name,
+            loader_id,
+            mocha_core::classfile::parse_class_hierarchy(original).ok(),
+        );
+    }
     let pipeline = pipeline_slot()
         .read()
         .map_err(|_| "pipeline lock was poisoned".to_string())?

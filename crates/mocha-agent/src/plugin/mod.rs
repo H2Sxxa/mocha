@@ -9,6 +9,10 @@ use std::path::PathBuf;
 
 pub use host::{registry, set_java_vm};
 
+pub fn has_loaded_plugins() -> bool {
+    host::loaded_host().is_some()
+}
+
 pub fn set_search_paths(paths: &[PathBuf]) -> Result<(), String> {
     if paths.is_empty() {
         return Ok(());

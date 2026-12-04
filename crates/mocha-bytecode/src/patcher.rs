@@ -273,6 +273,34 @@ impl ClassPatcher {
         })
     }
 
+    /// Returns the current `max_locals` of a non-abstract, non-native method.
+    pub fn method_max_locals(&self, name: &str, descriptor: &str) -> Result<u16, BuildError> {
+        let index = self.method_index(name, descriptor)?;
+        let method = &self.class.methods[index];
+        code_attribute(method)
+            .map(|(max_locals, _)| max_locals)
+            .ok_or_else(|| BuildError::MissingCode(name.to_string()))
+    }
+
+    /// Returns whether the matched method declaration is `static`.
+    pub fn method_is_static(&self, name: &str, descriptor: &str) -> Result<bool, BuildError> {
+        let index = self.method_index(name, descriptor)?;
+        Ok(self.class.methods[index]
+            .access_flags
+            .contains(MethodAccessFlags::STATIC))
+    }
+
+    /// Returns the resolved JVM descriptor of the matched method declaration.
+    pub fn method_descriptor(&self, name: &str, descriptor: &str) -> Result<String, BuildError> {
+        let index = self.method_index(name, descriptor)?;
+        let method = &self.class.methods[index];
+        Ok(self
+            .class
+            .constant_pool
+            .try_get_utf8(method.descriptor_index)?
+            .to_string())
+    }
+
     /// Add a method with a newly assembled body.
     ///
     /// The method is appended to the class and its `StackMapTable` is computed

@@ -7,7 +7,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use mocha_bytecode::{ClassPatcher, CodeBuilder, InsertPoint};
+use mocha_bytecode::{ClassPatcher, CodeBuilder, InsertPoint, MethodSig};
 use mocha_plugin_abi::versions::v1::{
     ABI_VERSION, MochaAsset, MochaBuffer, MochaEngineProvider, MochaHostApi, MochaModuleContext,
     MochaSlice, MochaTransformRequest, STATUS_ERROR, STATUS_OK, buffer_from_string,
@@ -323,7 +323,7 @@ fn apply_inject_hook(
     class_name: &str,
     hook: &InjectHook,
 ) -> Result<(), String> {
-    let (label, code) = match &hook.action {
+    let (label, code, is_bytecode_hook) = match &hook.action {
         InjectAction::NativeBridge {
             bridge_class,
             bridge_method,
@@ -332,18 +332,35 @@ fn apply_inject_hook(
             ..
         } => {
             let mut code = CodeBuilder::new();
-            if !hook.replace {
-                for index in 0..*arg_count {
-                    code.load_arg(index);
+            if !hook.replace && *arg_count > 0 {
+                let target_is_static = patcher
+                    .method_is_static(&hook.target_method, &hook.target_descriptor)
+                    .map_err(|error| error.to_string())?;
+                let resolved_desc = patcher
+                    .method_descriptor(&hook.target_method, &hook.target_descriptor)
+                    .map_err(|error| error.to_string())?;
+                let target_param_count = MethodSig::parse(&resolved_desc)
+                    .map_err(|error| error.to_string())?
+                    .parameters()
+                    .len();
+                if !target_is_static && *arg_count == target_param_count + 1 {
+                    code.load_this();
+                    for index in 0..target_param_count {
+                        code.load_arg(index);
+                    }
+                } else {
+                    for index in 0..*arg_count {
+                        code.load_arg(index);
+                    }
                 }
             }
             code.invoke_static(bridge_class, bridge_method, bridge_descriptor);
-            (format!("{bridge_class}.{bridge_method}"), code)
+            (format!("{bridge_class}.{bridge_method}"), code, false)
         }
         InjectAction::Bytecode {
             hook_name,
             build_code,
-        } => ((*hook_name).to_string(), build_code()),
+        } => ((*hook_name).to_string(), build_code(), true),
     };
 
     if matches!(hook.point, InjectPoint::Overwrite) {
@@ -356,6 +373,25 @@ fn apply_inject_hook(
                 )
             });
     }
+
+    let code = if is_bytecode_hook {
+        let base = patcher
+            .method_max_locals(&hook.target_method, &hook.target_descriptor)
+            .map_err(|error| {
+                format!(
+                    "inject hook `{label}` failed to read max_locals on `{class_name}.{}{}`: {error}",
+                    hook.target_method, hook.target_descriptor
+                )
+            })?;
+        code.offset_locals(base).map_err(|error| {
+            format!(
+                "inject hook `{label}` local slot overflow on `{class_name}.{}{}`: {error}",
+                hook.target_method, hook.target_descriptor
+            )
+        })?
+    } else {
+        code
+    };
 
     let point = hook
         .point

@@ -4,7 +4,7 @@ use std::{
 };
 
 use mocha_bytecode::ClassHierarchy;
-use mocha_core::classfile::ClassFileInfo;
+use mocha_core::classfile::{ClassFileInfo, ClassHierarchyInfo};
 
 #[derive(Debug, Clone)]
 pub(super) struct ClassRecord {
@@ -80,6 +80,18 @@ pub(crate) fn observed_hierarchy() -> Arc<RwLock<ClassHierarchy>> {
 
 pub fn record(name: &str, loader_id: u64, info: Option<ClassFileInfo>) {
     index().record(name, loader_id, info);
+}
+
+/// Fast-path recording for non-queried class loads: updates the superclass /
+/// interface hierarchy used by stack-map recomputation without parsing fields,
+/// methods, or attributes.
+pub fn record_hierarchy(name: &str, loader_id: u64, info: Option<ClassHierarchyInfo>) {
+    if let Some(info) = info
+        && let Ok(mut hierarchy) = observed_hierarchy().write()
+    {
+        hierarchy.insert_parts(info.internal_name, info.super_class_name, info.interfaces);
+    }
+    index().record(name, loader_id, None);
 }
 
 pub fn record_loaded_signature(signature: &str) {

@@ -10,8 +10,6 @@ use crate::{
     NativeArgs, expand_native, expression_string, is_native_context, result_value_type, return_type,
 };
 
-const DEFAULT_BRIDGE_CLASS: &str = "mocha/generated/InjectBridge";
-
 pub(crate) struct InjectArgs {
     class: LitStr,
     method: LitStr,
@@ -22,7 +20,7 @@ pub(crate) struct InjectArgs {
     invoke_descriptor: Option<LitStr>,
     replace: bool,
     jvm: bool,
-    bridge: LitStr,
+    bridge: Option<LitStr>,
 }
 
 impl Parse for InjectArgs {
@@ -79,7 +77,6 @@ impl Parse for InjectArgs {
         })?;
         let descriptor = descriptor.unwrap_or_else(|| LitStr::new("", Span::call_site()));
         let at = at.unwrap_or_else(|| LitStr::new("head", Span::call_site()));
-        let bridge = bridge.unwrap_or_else(|| LitStr::new(DEFAULT_BRIDGE_CLASS, Span::call_site()));
 
         Ok(Self {
             class,
@@ -184,17 +181,24 @@ pub(crate) fn expand_inject(args: InjectArgs, function: ItemFn) -> syn::Result<T
     let value_ty = result_value_type(&return_ty).unwrap_or(&return_ty).clone();
 
     let bridge_method = LitStr::new(&ident_text, ident.span());
+    let bridge_class = args.bridge.unwrap_or_else(|| {
+        let pkg = std::env::var("CARGO_PKG_NAME")
+            .unwrap_or_else(|_| "plugin".to_string())
+            .replace('-', "_");
+        LitStr::new(
+            &format!("mocha/generated/{pkg}_InjectBridge"),
+            Span::call_site(),
+        )
+    });
 
     let native_tokens = expand_native(
         NativeArgs {
-            class: args.bridge.clone(),
+            class: bridge_class.clone(),
             name: Some(bridge_method.clone()),
             descriptor: None,
         },
         function,
     )?;
-
-    let bridge_class = &args.bridge;
 
     Ok(quote! {
         #native_tokens

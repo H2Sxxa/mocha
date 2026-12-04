@@ -48,13 +48,15 @@ pub(crate) unsafe fn apply_package(
 
     // SAFETY: `jvmti` is a valid live JVMTI environment on the current thread.
     let loaded = unsafe { jvmti::get_loaded_classes(jvmti) }?;
+    let mut cached_index: Option<HashMap<String, Option<JClass>>> = None;
+
     let defined = if provisions.is_empty() {
         Vec::new()
     } else {
         // SAFETY: `jvmti` and `loaded` are valid for the current call.
-        let index = unsafe { loaded_class_index(jvmti, &loaded) }?;
+        let index = unsafe { get_or_build_loaded_index(jvmti, &loaded, &mut cached_index) }?;
         // SAFETY: `vm` is valid and `index` holds live local `jclass` references from `loaded`.
-        unsafe { provision::define_classes(vm, &index, &provisions) }?
+        unsafe { provision::define_classes(vm, index, &provisions) }?
     };
     let defined_count = defined.iter().filter(|class| class.newly_defined).count();
     // SAFETY: `vm` is valid and `defined` holds live provisioned class references.
@@ -66,6 +68,7 @@ pub(crate) unsafe fn apply_package(
         resolve_retransform_targets(
             jvmti,
             &loaded,
+            &mut cached_index,
             &target_names,
             pipeline.open_targets(),
             allow_missing,
@@ -127,6 +130,7 @@ pub(crate) unsafe fn apply_package(
 unsafe fn resolve_retransform_targets(
     jvmti: JvmtiEnv,
     loaded: &jvmti::LoadedClasses,
+    cached_index: &mut Option<HashMap<String, Option<JClass>>>,
     target_names: &BTreeSet<String>,
     current_open: bool,
     allow_missing: bool,
@@ -148,7 +152,7 @@ unsafe fn resolve_retransform_targets(
     }
 
     // SAFETY: `jvmti` and `loaded` are valid for the current call.
-    let loaded_index = unsafe { loaded_class_index(jvmti, loaded) }?;
+    let loaded_index = unsafe { get_or_build_loaded_index(jvmti, loaded, cached_index) }?;
     let mut retransform = Vec::new();
     for name in &retransform_names {
         match loaded_index.get(&format!("L{name};")) {
@@ -198,6 +202,23 @@ fn format_apply_message(
             package.classes.len(),
         )
     }
+}
+
+/// Lazily builds `loaded_class_index` at most once per `apply_package` call.
+///
+/// # Safety
+///
+/// `jvmti` must be valid and `loaded` must contain live `jclass` references.
+unsafe fn get_or_build_loaded_index<'a>(
+    jvmti: JvmtiEnv,
+    loaded: &jvmti::LoadedClasses,
+    cache: &'a mut Option<HashMap<String, Option<JClass>>>,
+) -> Result<&'a HashMap<String, Option<JClass>>, String> {
+    if cache.is_none() {
+        // SAFETY: Caller guarantees `jvmti` and `loaded` are live and valid.
+        *cache = Some(unsafe { loaded_class_index(jvmti, loaded) }?);
+    }
+    Ok(cache.as_ref().expect("loaded class index was populated"))
 }
 
 /// Indexes every loaded class by its JVM signature (`Lpkg/Class;`).

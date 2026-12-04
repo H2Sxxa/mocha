@@ -412,6 +412,24 @@ impl CodeBuilder {
         }
     }
 
+    /// Shifts every symbolic `Load`/`Store` local-variable slot by `offset`.
+    ///
+    /// Useful when splicing a generated snippet into an existing method so the
+    /// snippet's local variables never collide with the target method's locals.
+    pub fn offset_locals(mut self, offset: u16) -> Result<Self, BuildError> {
+        if offset == 0 {
+            return Ok(self);
+        }
+        for node in &mut self.nodes {
+            if let Node::Insn(Insn::Load { slot, .. } | Insn::Store { slot, .. }) = node {
+                *slot = slot
+                    .checked_add(offset)
+                    .ok_or(BuildError::LocalIndex(u16::MAX))?;
+            }
+        }
+        Ok(self)
+    }
+
     pub(crate) fn resolve(
         &self,
         pool: &mut ConstantPool<'_>,

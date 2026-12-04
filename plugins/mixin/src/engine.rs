@@ -4,7 +4,11 @@
 //! zero JNI) and weaves `@Inject`, `@Redirect`, `@ModifyReturnValue`, and
 //! `@Overwrite` hooks into matching target classes via `mocha_bytecode::ClassPatcher`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::{
+    collections::{BTreeSet, HashSet},
+    mem::ManuallyDrop,
+    sync::{Mutex, OnceLock},
+};
 
 use jni::objects::JObject;
 use mocha_bytecode::{ClassPatcher, CodeBuilder, InsertPoint, MethodSig, Type};
@@ -20,11 +24,17 @@ struct MixinConfig {
     mixins: Vec<String>,
 }
 
+/// Process-wide cache of `(mixin_class, loader_id)` pairs already defined into
+/// the target JVM, keeping repeated `apply` calls idempotent across engine instances.
+fn defined_helpers() -> &'static Mutex<HashSet<(String, u64)>> {
+    static DEFINED: OnceLock<Mutex<HashSet<(String, u64)>>> = OnceLock::new();
+    DEFINED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
 pub struct MixinEngine {
     stage_id: String,
     mixins: Vec<ParsedMixin>,
     targets: Vec<String>,
-    defined_helpers: HashSet<String>,
 }
 
 impl Engine for MixinEngine {
@@ -66,7 +76,6 @@ impl Engine for MixinEngine {
             stage_id: stage.id.clone(),
             mixins,
             targets: target_set.into_iter().collect(),
-            defined_helpers: HashSet::new(),
         })
     }
 
@@ -89,19 +98,38 @@ impl Engine for MixinEngine {
             return Ok(None);
         }
 
-        // Define each pure-Java Mixin helper class into the target JVM once before
-        // returning bytecode that references it.
+        // Define each pure-Java Mixin helper class into the target class's own
+        // ClassLoader (falling back to bootstrap when `loader_id == 0`) so the
+        // Mixin can resolve application classes, cached process-wide for idempotency.
         if let Some(mut native_ctx) = request.native_context() {
             let mut env = native_ctx.env()?;
+            let loader_id = request.loader_id();
+            // SAFETY: When non-zero, `loader_id` is the JVM-owned `jobject` ClassLoader
+            // from `ClassFileLoadHook`. Wrapping in `ManuallyDrop` ensures we never call
+            // `DeleteLocalRef` on a reference owned by the JVM.
+            let loader = ManuallyDrop::new(if loader_id == 0 {
+                JObject::null()
+            } else {
+                unsafe { JObject::from_raw(loader_id as jni::sys::jobject) }
+            });
             for &idx in &matching_indices {
                 let mixin = &self.mixins[idx];
-                if self.defined_helpers.contains(&mixin.mixin_class) {
+                let key = (mixin.mixin_class.clone(), loader_id);
+                let already_defined = defined_helpers()
+                    .lock()
+                    .map_err(|_| PluginError::new("mixin helper registry lock was poisoned"))?
+                    .contains(&key);
+                if already_defined {
                     continue;
                 }
-                let loader = JObject::null();
                 match env.define_class(&mixin.mixin_class, &loader, &mixin.bytes) {
                     Ok(_) => {
-                        self.defined_helpers.insert(mixin.mixin_class.clone());
+                        defined_helpers()
+                            .lock()
+                            .map_err(|_| {
+                                PluginError::new("mixin helper registry lock was poisoned")
+                            })?
+                            .insert(key);
                     }
                     Err(error) => {
                         let _ = env.exception_clear();
@@ -164,9 +192,13 @@ fn apply_hook(
     match &hook.kind {
         MixinHookKind::Inject { point } => {
             let mut code = CodeBuilder::new();
-            for index in 0..sig.parameters().len() {
-                code.load_arg(index);
-            }
+            emit_forwarded_args(
+                &mut code,
+                patcher,
+                &hook.target_method,
+                &hook.target_descriptor,
+                sig.parameters().len(),
+            )?;
             code.invoke_static(mixin_class, &hook.mixin_method, &hook.mixin_descriptor);
             patcher
                 .insert(
@@ -227,9 +259,13 @@ fn apply_hook(
         }
         MixinHookKind::Overwrite => {
             let mut code = CodeBuilder::new();
-            for index in 0..sig.parameters().len() {
-                code.load_arg(index);
-            }
+            emit_forwarded_args(
+                &mut code,
+                patcher,
+                &hook.target_method,
+                &hook.target_descriptor,
+                sig.parameters().len(),
+            )?;
             code.invoke_static(mixin_class, &hook.mixin_method, &hook.mixin_descriptor);
             emit_return(&mut code, sig.returns());
             patcher
@@ -240,6 +276,44 @@ fn apply_hook(
                         hook.mixin_method, hook.target_method, hook.target_descriptor
                     ))
                 })?;
+        }
+    }
+    Ok(())
+}
+
+/// Loads target method arguments onto the operand stack for a static mixin hook.
+///
+/// For instance target methods, if the mixin method takes `target_params + 1`
+/// parameters, `this` is automatically forwarded as the first argument followed
+/// by all explicit target parameters.
+fn emit_forwarded_args(
+    code: &mut CodeBuilder,
+    patcher: &ClassPatcher,
+    target_method: &str,
+    target_descriptor: &str,
+    hook_param_count: usize,
+) -> Result<(), PluginError> {
+    if hook_param_count == 0 {
+        return Ok(());
+    }
+    let target_is_static = patcher
+        .method_is_static(target_method, target_descriptor)
+        .map_err(|error| PluginError::new(error.to_string()))?;
+    let resolved_desc = patcher
+        .method_descriptor(target_method, target_descriptor)
+        .map_err(|error| PluginError::new(error.to_string()))?;
+    let target_sig =
+        MethodSig::parse(&resolved_desc).map_err(|error| PluginError::new(error.to_string()))?;
+    let target_param_count = target_sig.parameters().len();
+
+    if !target_is_static && hook_param_count == target_param_count + 1 {
+        code.load_this();
+        for index in 0..target_param_count {
+            code.load_arg(index);
+        }
+    } else {
+        for index in 0..hook_param_count {
+            code.load_arg(index);
         }
     }
     Ok(())

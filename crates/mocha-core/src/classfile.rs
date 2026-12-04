@@ -93,15 +93,32 @@ impl fmt::Display for ClassFileInfo {
     }
 }
 
+/// Lightweight superclass/interface metadata parsed without scanning fields,
+/// methods, or attributes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassHierarchyInfo {
+    pub internal_name: String,
+    pub super_class_name: Option<String>,
+    pub interfaces: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 enum CpEntry {
     Utf8(String),
     Class(u16),
 }
 
-pub fn parse_class_file(bytes: &[u8]) -> Result<ClassFileInfo, String> {
-    let mut reader = Reader::new(bytes);
+struct ParsedHeader {
+    major_version: u16,
+    minor_version: u16,
+    access_flags: u16,
+    constant_pool: Vec<Option<CpEntry>>,
+    internal_name: String,
+    super_class_name: Option<String>,
+    interfaces: Vec<String>,
+}
 
+fn parse_header(reader: &mut Reader<'_>) -> Result<ParsedHeader, String> {
     if reader.u4()? != MAGIC {
         return Err("missing 0xCAFEBABE magic".to_string());
     }
@@ -159,8 +176,35 @@ pub fn parse_class_file(bytes: &[u8]) -> Result<ClassFileInfo, String> {
         interfaces.push(constant_pool_class_name(&constant_pool, index)?);
     }
 
-    let fields = parse_members(&mut reader, &constant_pool)?;
-    let methods = parse_members(&mut reader, &constant_pool)?;
+    Ok(ParsedHeader {
+        major_version,
+        minor_version,
+        access_flags,
+        constant_pool,
+        internal_name,
+        super_class_name,
+        interfaces,
+    })
+}
+
+/// Parses only the classfile header (`internal_name`, `super_class_name`,
+/// `interfaces`), skipping all fields, methods, and attributes.
+pub fn parse_class_hierarchy(bytes: &[u8]) -> Result<ClassHierarchyInfo, String> {
+    let mut reader = Reader::new(bytes);
+    let header = parse_header(&mut reader)?;
+    Ok(ClassHierarchyInfo {
+        internal_name: header.internal_name,
+        super_class_name: header.super_class_name,
+        interfaces: header.interfaces,
+    })
+}
+
+pub fn parse_class_file(bytes: &[u8]) -> Result<ClassFileInfo, String> {
+    let mut reader = Reader::new(bytes);
+    let header = parse_header(&mut reader)?;
+
+    let fields = parse_members(&mut reader, &header.constant_pool)?;
+    let methods = parse_members(&mut reader, &header.constant_pool)?;
     skip_attributes(&mut reader)?;
 
     if !reader.is_empty() {
@@ -171,14 +215,14 @@ pub fn parse_class_file(bytes: &[u8]) -> Result<ClassFileInfo, String> {
     }
 
     Ok(ClassFileInfo {
-        internal_name,
-        major_version,
-        minor_version,
-        access_flags,
-        super_class_name,
+        internal_name: header.internal_name,
+        major_version: header.major_version,
+        minor_version: header.minor_version,
+        access_flags: header.access_flags,
+        super_class_name: header.super_class_name,
         field_count: fields.len(),
         method_count: methods.len(),
-        interfaces,
+        interfaces: header.interfaces,
         fields,
         methods,
     })
