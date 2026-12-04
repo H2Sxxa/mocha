@@ -6,6 +6,7 @@ mod hook;
 mod java;
 mod jvmti;
 mod module;
+mod native;
 mod pipeline;
 mod plugin;
 mod provision;
@@ -206,7 +207,8 @@ unsafe fn apply_package(
         let index = unsafe { loaded_class_index(jvmti, &loaded)? };
         unsafe { provision::define_classes(vm, &index, pipeline.provisions()) }?
     };
-    let defined_count = defined.len();
+    let defined_count = defined.iter().filter(|class| class.newly_defined).count();
+    let bound = unsafe { native::bind_provisioned(vm, &defined, pipeline.provisions()) }?;
 
     hook::configure(Some(pipeline.clone()))?;
 
@@ -275,29 +277,34 @@ unsafe fn apply_package(
         *targets = target_names.clone();
     }
     LAST_OPEN_TARGETS.store(current_open, Ordering::SeqCst);
-    let mut applied = defined;
+    let mut applied = defined
+        .iter()
+        .map(|class| class.name.clone())
+        .collect::<Vec<_>>();
     applied.extend(target_names);
     let stages = pipeline.stage_count();
     let stage_ids = pipeline.stage_ids().collect::<Vec<_>>().join(",");
     let engines = pipeline.engine_ids().collect::<Vec<_>>().join(",");
     let message = if persistent {
         format!(
-            "persistent ClassFileLoadHook registered for {} stage(s) [{}] with engines [{}], {} class replacement(s) and {} defined class(es); retransformed {} already-loaded class(es)",
+            "persistent ClassFileLoadHook registered for {} stage(s) [{}] with engines [{}], {} class replacement(s), {} defined class(es), {} bound native method(s); retransformed {} already-loaded class(es)",
             stages,
             stage_ids,
             engines,
             package.classes.len(),
             defined_count,
+            bound,
             retransform.len()
         )
     } else {
         format!(
-            "applied {} stage(s) [{}] with engines [{}], {} class replacement(s) and {} defined class(es); retransformed {} loaded class(es)",
+            "applied {} stage(s) [{}] with engines [{}], {} class replacement(s), {} defined class(es), {} bound native method(s); retransformed {} loaded class(es)",
             stages,
             stage_ids,
             engines,
             package.classes.len(),
             defined_count,
+            bound,
             retransform.len()
         )
     };

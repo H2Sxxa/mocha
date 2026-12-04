@@ -36,6 +36,7 @@ impl ProvisionFactory for ProvisionEngineFactory {
                 name: class.name,
                 host: class.host,
                 bytes: class.bytes,
+                natives: class.natives,
             })
             .collect())
     }

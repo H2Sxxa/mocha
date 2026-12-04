@@ -118,6 +118,35 @@ pub(super) unsafe extern "C" fn register_engine(
     STATUS_OK
 }
 
+pub(super) unsafe extern "C" fn register_native(
+    host_data: *mut c_void,
+    class: MochaSlice,
+    name: MochaSlice,
+    descriptor: MochaSlice,
+    function: *mut c_void,
+) -> i32 {
+    if host_data.is_null() {
+        return STATUS_ERROR;
+    }
+    let state = unsafe { &*(host_data as *const PluginHostState) };
+    let (Ok(class), Ok(name), Ok(descriptor)) = (
+        unsafe { class.as_str() },
+        unsafe { name.as_str() },
+        unsafe { descriptor.as_str() },
+    ) else {
+        state.set_error("native registration strings are not UTF-8");
+        return STATUS_ERROR;
+    };
+
+    match crate::native::register(class, name, descriptor, function) {
+        Ok(()) => STATUS_OK,
+        Err(error) => {
+            state.set_error(error);
+            STATUS_ERROR
+        }
+    }
+}
+
 pub(super) unsafe extern "C" fn resolve_module(
     host_data: *mut c_void,
     id: MochaSlice,

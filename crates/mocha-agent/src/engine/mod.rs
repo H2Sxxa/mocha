@@ -6,7 +6,10 @@ use std::{
     sync::Arc,
 };
 
-use mocha_core::model::{PatchPackage, StageSpec};
+use mocha_core::{
+    model::{PatchPackage, StageSpec},
+    provision::NativeMethodSpec,
+};
 
 use crate::ffi::{JavaVm, JniEnv};
 
@@ -19,6 +22,7 @@ pub struct ProvisionedClass {
     pub name: String,
     pub host: Option<String>,
     pub bytes: Arc<[u8]>,
+    pub natives: Vec<NativeMethodSpec>,
 }
 
 pub trait ProvisionFactory: Send + Sync {

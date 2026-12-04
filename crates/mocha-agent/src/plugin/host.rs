@@ -147,6 +147,7 @@ impl PluginHost {
             jni_env: Some(api::jni_env),
             register_module: Some(api::register_module),
             register_engine: Some(api::register_engine),
+            register_native: Some(api::register_native),
             resolve_module: Some(api::resolve_module),
             call_module: Some(api::call_module),
             release_value: Some(api::release_value),

@@ -1,4 +1,9 @@
-use jni::{JavaVM, objects::JValue};
+use std::borrow::Cow;
+
+use jni::{
+    JavaVM,
+    objects::{JString, JValue},
+};
 
 use crate::ffi::JavaVm as RawJavaVm;
 
@@ -47,4 +52,19 @@ fn jni_error(action: &'static str) -> impl FnOnce(jni::errors::Error) -> String 
         let detail = error.to_string();
         format!("{action}: {detail}")
     }
+}
+
+pub fn take_exception(env: &mut jni::JNIEnv<'_>) -> Option<String> {
+    if !env.exception_check().ok()? {
+        return None;
+    }
+    let throwable = env.exception_occurred().ok()?;
+    let _ = env.exception_clear();
+    let text = env
+        .call_method(&throwable, "toString", "()Ljava/lang/String;", &[])
+        .ok()?
+        .l()
+        .ok()?;
+    let text = env.get_string(<&JString>::from(&text)).ok()?;
+    Some(Cow::<str>::from(&text).into_owned())
 }

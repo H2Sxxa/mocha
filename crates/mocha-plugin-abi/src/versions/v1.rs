@@ -308,6 +308,9 @@ pub struct MochaHostApi {
         Option<unsafe extern "C" fn(*mut c_void, *const MochaModuleProvider) -> i32>,
     pub register_engine:
         Option<unsafe extern "C" fn(*mut c_void, *const MochaEngineProvider) -> i32>,
+    pub register_native: Option<
+        unsafe extern "C" fn(*mut c_void, MochaSlice, MochaSlice, MochaSlice, *mut c_void) -> i32,
+    >,
     pub resolve_module: Option<unsafe extern "C" fn(*mut c_void, MochaSlice, u32, *mut u64) -> i32>,
     pub call_module: Option<
         unsafe extern "C" fn(
@@ -350,3 +353,66 @@ fn default_abi() -> u32 {
 pub type PluginDescriptorFn = unsafe extern "C" fn() -> MochaSlice;
 pub type PluginInitFn = unsafe extern "C" fn(*const MochaHostApi) -> i32;
 pub type PluginShutdownFn = unsafe extern "C" fn();
+
+/// Registers a Rust native handler through the host API.
+///
+/// Returns [`STATUS_OK`] on success and [`STATUS_ERROR`] when the callback is
+/// unavailable or the host rejects the registration.
+pub unsafe fn register_native_handler(
+    host: &MochaHostApi,
+    class: &str,
+    name: &str,
+    descriptor: &str,
+    function: *mut c_void,
+) -> i32 {
+    let Some(register) = host.register_native else {
+        return STATUS_ERROR;
+    };
+    unsafe {
+        register(
+            host.host_data,
+            MochaSlice {
+                ptr: class.as_ptr(),
+                len: class.len(),
+            },
+            MochaSlice {
+                ptr: name.as_ptr(),
+                len: name.len(),
+            },
+            MochaSlice {
+                ptr: descriptor.as_ptr(),
+                len: descriptor.len(),
+            },
+            function,
+        )
+    }
+}
+
+/// Registers several native handlers with one call.
+///
+/// ```ignore
+/// let status = mocha_plugin_abi::register_natives!(host, "mocha/generated/Bridge" => {
+///     "hello" => "()Ljava/lang/String;" => hello,
+///     "add" => "(II)I" => add,
+/// });
+/// ```
+#[macro_export]
+macro_rules! register_natives {
+    ($host:expr, $class:expr => { $($name:literal => $descriptor:literal => $handler:expr),* $(,)? }) => {{
+        let mut status = $crate::versions::v1::STATUS_OK;
+        $(
+            if unsafe {
+                $crate::versions::v1::register_native_handler(
+                    $host,
+                    $class,
+                    $name,
+                    $descriptor,
+                    $handler as *mut ::std::ffi::c_void,
+                )
+            } != $crate::versions::v1::STATUS_OK {
+                status = $crate::versions::v1::STATUS_ERROR;
+            }
+        )*
+        status
+    }};
+}
