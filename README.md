@@ -1,90 +1,192 @@
-# Mocha (Mocaccino)
+# Mocha
 
-Mocha is a Rust-based JVM hot-patching toolchain. It discovers running JVMs,
-probes the mechanisms available for reaching them, and applies versioned patch
-packages to class loading and already-loaded classes.
+**A Rust-native JVM hot-patching and hybrid instrumentation toolchain for JDK 8–25.**
 
-The runtime is engine-driven. Mocha's native agent provides a JVMTI
-`ClassFileLoadHook`, a persistent transform pipeline, and a built-in native
-class patcher. External `cdylib` plugins can add transformation engines and
-module providers without rebuilding the agent; the ASM backend ships as one
-such plugin.
+Mocha discovers live JVMs, injects versioned patch packages at startup or into
+already-running processes, and lets you author JVM instrumentation across three
+seamless tiers—from **zero-JNI pure JVM bytecode** to **safe Rust native
+bridges**—without polluting the target JVM's classpath.
 
-## What It Does
+---
 
-- **Discovers live JVMs.** Enumerates Java processes, resolves the matching JDK
-  tools, and reports Java/JVM metadata, JDWP and JMX endpoints, Attach and
-  JVMTI support, Mocha agent state, and available backends.
-- **Applies hot patches without restarting the target.** Supports startup
-  injection with `-agentpath` and attach-time injection into an already-running
-  JVM.
-- **Transforms new and existing classes.** Registers a persistent JVMTI class
-  hook and retransforms matching classes that are already loaded.
-- **Generates new classes.** Synthesizes classfiles in Rust and defines them
-  into the loader of a live host class, replacing hand-written Java helpers.
-- **Bridges Java and Rust.** Generated classes can declare native methods that
-  are bound through `RegisterNatives` to plugin-provided Rust handlers. This
-  completes the Java→Rust direction alongside existing Rust→Java JNI access.
-- **Keeps plugin handlers safe.** `mocha-plugin-sdk` derives JVM descriptors,
-  generates JNI thunks, and maps panics and `Result::Err` to Java exceptions, so
-  normal handlers do not name raw JNI types.
-- **Packages changes reproducibly.** A patch directory can contain class
-  overlays, ordered transform stages, engine entry files, and a manifest. Its
-  deterministic content hash is used to detect and reuse already-applied
-  patches.
-- **Runs multiple transformation backends.** The native agent supports class
-  replacement and staged bytecode transforms. JDWP supports class redefinition
-  for targets with an existing debug endpoint. A mock backend supports local
-  workflow and integration checks.
-- **Extends behavior through plugins.** External engines can implement custom
-  bytecode transformations or language runtimes, and external module providers
-  can expose `require`-style APIs to other plugins.
-- **Starts from a complete plugin template.** `examples/plugin-template`
-  packages safe native handlers, an engine, a module, a generated patch, and a
-  sample harness through `build.rs`.
-- **Keeps wire contracts versioned.** Patch schemas, the agent control channel,
-  and the plugin ABI have explicit versioned entry points.
+## Why Mocha
 
-## Attach Capability
+Traditional JVM instrumentation forces an awkward trade-off: heavy Java-side
+frameworks (ASM/Mixin jars injected into the target app, startup-only,
+ClassLoader conflicts) or brittle hand-written JNI/JVMTI C code.
 
-Attach-time patching targets a JVM that is already running. It uses JVMTI
-`RetransformClasses`, so it can replace method bodies in loaded classes but
-cannot change their schema.
+Mocha replaces both with a single Rust-powered runtime:
 
-Supported:
+- **Zero classpath pollution.** Bytecode parsing, stack-map recomputation, and
+  weaving happen inside Mocha's native JVMTI agent and `cdylib` plugins—no
+  Guava, Gson, or ASM jars forced onto the target JVM.
+- **Launch *and* live Attach.** Works via `-agentpath` at startup and via
+  JVMTI `RetransformClasses` on already-running JVMs across **JDK 8, 17, 21,
+  and 25** on Windows, Linux, and macOS.
+- **Three-tier hybrid authoring.** Pick the exact performance and ergonomics
+  model per hook—zero-JNI JIT-inlined bytecode on hot paths, full Rust
+  ecosystem when you need native power.
+- **Dynamic native bridge synthesis.** Register `#[mocha_native]` handlers in
+  Rust and Mocha synthesizes and binds the Java bridge class in memory at
+  runtime—no hand-written Java stubs or `.chocolate` files required.
+- **Reproducible, idempotent packages.** Every patch package is content-hashed;
+  re-applying an active package is detected and reused automatically.
 
-- Method-body instructions: labels and branches, constants, argument and local
-  loads/stores, method invocations, field access, object and array creation,
-  casts, `instanceof`, numeric `raw` instructions, returns, `pop`, and `dup`.
-- `invoke-dynamic` and `lambda` with an existing `implementation` method handle.
-- Insert and replace operations at `head`, `return`, `invoke`, and `index`
-  sites.
-- `provision` stages, which define new helper classes with `DefineClass`.
+---
 
-Not supported on an already-loaded class:
+## Three Tiers of Instrumentation
 
-- Adding or removing methods or fields, or changing method descriptors, class
-  modifiers, superclasses, or interfaces.
-- Inline `lambda` bodies. They generate a synthetic method in the target class;
-  use `implementation`, or put the body in a provisioned helper class.
-- JDWP does not execute the instruction DSL at all; it only applies whole-class
-  overlays.
+### 1. Zero-JNI Rust → JVM Bytecode (`#[mocha_jvm]`, `#[mocha_jvm_class]`, `#[mocha_inject(..., jvm = true)]`)
 
-The current explicit-target attach path also requires the target class to be
-loaded already. Applying to a class that will be loaded later currently fails
-instead of pre-arming the hook. See [Backends](docs/backends.md) for the full
-matrix and [Patch Packages](docs/patch-packages.md) for the DSL reference.
+Write normal Rust control flow, math, `println!`, and Java calls—compiled at
+build time directly into verified JVM bytecode (**0 JNI**, HotSpot C2 JIT
+inlined):
 
-## Scope
+```rust
+use mocha_plugin_sdk::{mocha_inject, mocha_jvm_class};
 
-Mocha targets JDK 8 and newer on Windows, Linux, and macOS. Staged bytecode
-transformation requires the native-agent backend. Language runtimes are not
-embedded in Mocha; engines such as V8 or QuickJS are expected to be supplied as
-external plugins.
+#[mocha_jvm_class("acme/generated/MathHelper")]
+mod math {
+    pub fn double(x: i32) -> i32 { x * 2 }
 
-The project is under active development and has not been released.
+    pub fn sum_doubled(n: i32) -> i32 {
+        let mut acc = 0;
+        let mut i = 0;
+        while i < n {
+            acc += double(i);
+            i += 1;
+        }
+        acc
+    }
+}
+
+#[mocha_inject(
+    class = "com/example/Service",
+    method = "answer",
+    descriptor = "()I",
+    at = "overwrite",
+    jvm = true,
+)]
+fn fast_answer() -> i32 {
+    42
+}
+```
+
+### 2. Zero-JNI Pure-Java Mixin Engine (`plugins/mixin`)
+
+Author `@Mixin`, `@Inject`, `@Redirect`, `@ModifyReturnValue`, and `@Overwrite`
+in pure Java—parsed and woven in Rust, defined into the target class's own
+`ClassLoader`, with automatic instance `this` passthrough and **full Attach
+compatibility**:
+
+```java
+@Mixin("com/example/Counter")
+public final class CounterMixin {
+    @Inject(method = "add", descriptor = "(I)I", at = "head")
+    public static void beforeAdd(Counter self, int delta) {
+        System.out.println("adding " + delta + " to " + self.value);
+    }
+
+    @ModifyReturnValue(method = "label", descriptor = "()Ljava/lang/String;")
+    public static String decorate(String original) {
+        return "[patched] " + original;
+    }
+}
+```
+
+### 3. Safe Rust Native Handlers (`#[mocha_native]`, `#[mocha_inject]`)
+
+Need Rust crates, OS APIs, or native compute? `mocha-plugin-sdk` derives JVM
+descriptors, generates panic-safe `extern "system"` JNI thunks, maps
+`Result::Err` to Java exceptions, and dynamically synthesizes the Java bridge
+class at runtime:
+
+```rust
+use mocha_plugin_sdk::{NativeError, PluginContext, mocha_native, mocha_plugin, register_natives};
+
+#[mocha_plugin(id = "acme.bridge")]
+fn init(context: &PluginContext<'_>) -> Result<(), NativeError> {
+    register_natives!(context, hello, add)?;
+    Ok(())
+}
+
+#[mocha_native(class = "acme/generated/Bridge")]
+fn hello() -> String { "hello from rust".to_string() }
+
+#[mocha_native(class = "acme/generated/Bridge")]
+fn add(left: i32, right: i32) -> i32 { left + right }
+```
+
+---
+
+## Core Capabilities
+
+- **Live JVM Discovery (`mocha sniff`).** Enumerates running Java processes,
+  resolves JDK tools, inspects JDWP/JMX/Attach/JVMTI support, active Mocha
+  agent state, and available backends.
+- **Persistent Transform Pipeline.** Ordered multi-stage transformation across
+  built-in native patching, class overlays, and external `cdylib` engines
+  (including `plugins/mixin` and `plugins/asm`).
+- **Extensible Plugin Host (`Engine` & `Module`).** Safe traits in
+  `mocha-plugin-sdk` with panic isolation, RAII host value cleanup, and a
+  built-in `mocha/query` class metadata module.
+- **Versioned Contracts.** Patch manifests (`mocha.patch/v1`), control channel
+  (`mocha-control/v1`), and plugin C ABI (`ABI_VERSION = 1`) are explicitly
+  versioned and isolated.
+- **Complete Starter Template.** `examples/plugin-template` demonstrates
+  `#[mocha_native]`, `#[mocha_jvm]`, `Engine`, `Module`, and
+  `PluginPackageBuilder` end to end.
+
+---
+
+## Quick Start
+
+```powershell
+# Build CLI, JVMTI agent, and the starter plugin template
+$env:MOCHA_PLUGIN_TEMPLATE_OUT = '.\target\plugin-template-package'
+cargo build -p mocha-cli -p mocha-agent -p mocha-plugin-template
+
+# Validate the generated patch
+.\target\debug\mocha.exe check .\target\plugin-template-package\patch
+
+# Launch a JVM with the agent and plugin
+.\target\debug\mocha.exe `
+  --agent-lib .\target\debug\mocha_agent.dll `
+  --plugin .\target\debug\mocha_plugin_template.dll `
+  launch --patch .\target\plugin-template-package\patch -- `
+  -cp .\target\plugin-template-package\sample\classes mocha.template.Harness
+```
+
+---
+
+## Attach Capability Matrix
+
+Attach-time patching targets an already-running JVM via JVMTI
+`RetransformClasses`, so it can replace method bodies without altering class
+schemas.
+
+**Supported in both Launch and Attach:**
+- Method-body weaving (`head`, `return`, `invoke`, `after-invoke`, `index`, `replace`, `overwrite`) with automatic branch/exception/debug relocation and `StackMapTable` recomputation.
+- `plugins/mixin` (`@Inject`, `@Redirect`, `@ModifyReturnValue`, `@Overwrite`) defined into the target `ClassLoader`.
+- `#[mocha_jvm]`, `#[mocha_jvm_class]`, `#[mocha_native]`, `#[mocha_inject]`, and dynamic bridge class synthesis.
+- `provision` stages defining new helper classes via `DefineClass`.
+- `invoke-dynamic` and `lambda` referencing an existing `implementation` handle.
+
+**Launch / class-load time only:**
+- Schema-changing edits on an already-loaded class (adding/removing fields or methods, changing descriptors, superclasses, or interfaces).
+- Inline `lambda` `body` synthesis (generates a synthetic method on the target class; use `implementation` or a provisioned helper for Attach).
+
+See [Backends](docs/backends.md) for the full matrix and
+[Patch Packages](docs/patch-packages.md) for the DSL reference.
+
+---
 
 ## Documentation
 
-Instructions, package formats, backend behavior, and plugin contracts live in
-[`docs/`](docs/README.md).
+- [Getting Started](docs/getting-started.md) — build, discover JVMs, launch, and attach
+- [Plugin Authoring Guide](docs/plugin/README.md) — 5-step tutorial for `#[mocha_native]`, `#[mocha_inject]`, `#[mocha_jvm]`, `Engine`, `Module`, and `plugins/mixin`
+- [Architecture](docs/architecture.md) — workspace crates and execution flow
+- [Patch Packages](docs/patch-packages.md) — manifest schema and bytecode DSL
+- [Plugins](docs/plugins.md) — ABI, host API, and built-in `mocha/query` module
+- [Provisioning](docs/provisioning.md) — runtime class generation and native binding
+- [Versioning](docs/versioning.md) — frozen wire and ABI contracts
