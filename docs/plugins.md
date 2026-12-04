@@ -1,0 +1,189 @@
+# Plugins
+
+Mocha does not embed JavaScript, Python, or other language runtimes. Engines and
+language-facing modules are external `cdylib` plugins. A plugin can register
+transformation engines, module providers, or both.
+
+The host also registers one built-in module, `mocha/query`, which exposes the
+class and member index collected by the class-file hook. Plugins can resolve it
+through the host API to build loader-facing APIs.
+
+## Loading
+
+Plugins can be supplied in three ways:
+
+- `--plugin <path>` on the CLI, repeated as needed.
+- `MOCHA_PLUGIN_PATH`, using the platform path separator.
+- The agent option `plugin=<path>`, which the CLI generates from `--plugin`.
+
+A path may be a library file or a directory containing `dll`, `so`, or `dylib`
+files. Plugin directories are expanded deterministically and duplicate paths
+are removed.
+
+## Descriptor
+
+Every plugin exports:
+
+```text
+mocha_plugin_descriptor_v1
+```
+
+The function returns a JSON descriptor:
+
+```json
+{
+  "id": "mocha.example",
+  "abi": 1,
+  "requires": [],
+  "provides": {
+    "engines": ["example"],
+    "modules": ["loader/item"]
+  }
+}
+```
+
+The host validates the ABI, requires non-empty IDs, rejects duplicate plugin
+IDs, resolves `requires` dependencies, and rejects dependency cycles.
+
+The initialization export is:
+
+```text
+mocha_plugin_init_v1(const MochaHostApi *) -> i32
+```
+
+An optional shutdown export is:
+
+```text
+mocha_plugin_shutdown_v1()
+```
+
+## Host API
+
+During initialization the host provides callbacks for:
+
+- obtaining the `JavaVM`
+- obtaining the current thread's `JNIEnv`
+- registering module providers
+- registering engine providers
+- resolving a module by ID and scope
+- calling a module function
+- releasing a returned module value
+- logging through the agent
+- reading the last host error
+
+The host API is the boundary for plugin-provided language runtimes. A runtime
+plugin can expose modules such as `loader/item`; other plugins can resolve and
+call those modules through the same API.
+
+## Built-in Query Module
+
+The host registers `mocha/query` in global scope. It exposes class metadata
+collected from loaded classes and from the class-file hook:
+
+- `classes`: returns every indexed class name and its loader IDs.
+- `class`: returns existence, loaders, superclass, interfaces, fields, and
+  methods for one class.
+- `method`: filters indexed methods by name and optional descriptor.
+- `field`: filters indexed fields by name and optional descriptor.
+
+The per-class functions take a JSON request:
+
+```json
+{
+  "query": "method",
+  "arguments": {
+    "class": "com.example.Service",
+    "method": "value",
+    "descriptor": "()I"
+  }
+}
+```
+
+Set `query` to `class`, `method`, or `field`. `class` and `name` are accepted as
+the class name. `loader_id` is optional and uses a decimal string in responses.
+Metadata is available for classes observed by the hook; classes indexed only
+from the loaded-class list report `metadata_available: false`.
+
+The same observed superclass and interface metadata feeds the built-in native
+engine's stack-map hierarchy, so plugin-visible class information and native
+frame recomputation stay consistent.
+
+## Engine Provider
+
+An engine provider supplies:
+
+- `abi_version`
+- `id`
+- `version`
+- `create`
+- `targets`
+- `transform`
+- optional `destroy`
+- optional `last_error`
+
+At patch preparation, the host passes:
+
+- the stage description as JSON
+- every package file as a path/bytes asset
+- a module context containing the host API, `JavaVM`, and current `JNIEnv`
+
+The engine returns its target class set and, for each matching class, either new
+class bytes or no change. Returned buffers use the ABI release callback and must
+not be freed by the host.
+
+## Module Provider
+
+A module provider supplies:
+
+- `abi_version`
+- `id`
+- `version`
+- `scope`
+- `create`
+- `call`
+- optional `destroy`
+- optional `last_error`
+- optional `release_value`
+
+Modules are resolved by `(id, scope)`, with global scope as a fallback. Values
+can carry null, boolean, integer, float, bytes, JSON, or an opaque handle. The
+host copies returned byte and JSON values before releasing them.
+
+## Example Plugin
+
+`examples/plugin` is a complete Rust plugin. It registers:
+
+- engine `example`
+- module `loader/item`
+
+The engine demonstrates a direct classfile edit of `com.example.Service`, and
+the module exposes `echo` and `class`; `class` forwards to `mocha/query`. The
+plugin deliberately pins
+`mocha_plugin_abi::versions::v1` so its ABI layout cannot drift with a future
+latest re-export.
+
+Build it with:
+
+```sh
+cargo build -p mocha-example-plugin
+```
+
+Then pass the resulting library through `--plugin`.
+
+## ASM Plugin
+
+`plugins/asm` demonstrates a real engine plugin. It provides the `asm` engine,
+loads its Java host class and ASM jars in the target JVM, and implements the
+same JSON transform specification and instruction set as the built-in native
+engine. Build it with `cargo build -p mocha-asm-plugin` and pass the resulting
+library through `--plugin`.
+
+## Threading and Ownership
+
+- The host passes the `JNIEnv` for the thread that invokes plugin code.
+- The current plugin engine host serializes transform calls per engine instance.
+- Module byte and JSON values are copied by the host at the call boundary.
+- Plugins own the buffers they return until the registered release callback is
+  invoked by the host.
+- Plugin loading and dependency ordering happen inside the target JVM process,
+  so library ABI and architecture must match the target JVM.
