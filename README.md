@@ -1,5 +1,7 @@
 # Mocha
 
+English | [简体中文](README.zh.md)
+
 **A Rust-native JVM hot-patching and hybrid instrumentation toolchain for JDK 8–25.**
 
 Mocha discovers live JVMs, injects versioned patch packages at startup or into
