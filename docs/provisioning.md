@@ -43,7 +43,7 @@ ignore `targets`.
   "classes": [
     {
       "name": "mocha/generated/Items",
-      "asset": "classes/Items.mclass"
+      "asset": "classes/Items.chocolate"
     }
   ]
 }
@@ -52,7 +52,7 @@ ignore `targets`.
 - `host`: internal name of an already-loaded class. The generated class is
   defined into that class's loader. Omit it to use the bootstrap loader.
 - `classes[].name`: internal class name. It must match the asset.
-- `classes[].asset`: package-relative classfile bytes. Use the `.mclass`
+- `classes[].asset`: package-relative classfile bytes. Use the `.chocolate`
   extension; `.class` files are indexed as class overlays.
 - `classes[].host`: per-class override of the top-level `host`.
 
@@ -83,14 +83,14 @@ PatchBuilder::new("my-patch")
     .write("patch/my-patch")?;
 ```
 
-`write` emits the manifest, provision spec, and every `.mclass` asset in one
+`write` emits the manifest, provision spec, and every `.chocolate` asset in one
 call. The files are laid out as:
 
 ```text
 patch/my-patch/
   mocha.json
   provision.json
-  classes/mocha/generated/Bridge.mclass
+  classes/mocha/generated/Bridge.chocolate
 ```
 
 Use `provision_bootstrap` instead of `provision` to define a class into the

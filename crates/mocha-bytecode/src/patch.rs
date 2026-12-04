@@ -88,7 +88,7 @@ impl PatchBuilder {
         self
     }
 
-    /// Writes `mocha.json`, `provision.json`, and every generated `.mclass` asset.
+    /// Writes `mocha.json`, `provision.json`, and every generated `.chocolate` asset.
     pub fn write(self, dir: impl AsRef<Path>) -> Result<(), PatchError> {
         if self.classes.is_empty() {
             return Err(PatchError::Empty);
@@ -107,7 +107,7 @@ impl PatchBuilder {
                 name: name.clone(),
                 source,
             })?;
-            let asset = PathBuf::from("classes").join(format!("{name}.mclass"));
+            let asset = PathBuf::from("classes").join(format!("{name}.chocolate"));
             classes.push((name, entry.host.clone(), asset, bytes));
         }
 

@@ -65,7 +65,7 @@ Unknown manifest fields are rejected.
 Every `.class` file in the package is parsed and indexed by its internal class
 name. Class overlays replace the class bytes before stages run.
 
-Generated classfiles for provision stages must use the `.mclass` extension so
+Generated classfiles for provision stages must use the `.chocolate` extension so
 they are not indexed as overlays.
 
 - Duplicate internal class names anywhere in the package are an error.

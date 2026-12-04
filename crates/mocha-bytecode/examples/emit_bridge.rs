@@ -7,7 +7,7 @@ use mocha_bytecode::{
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output = env::args()
         .nth(1)
-        .ok_or("usage: emit_bridge <output.mclass>")?;
+        .ok_or("usage: emit_bridge <output.chocolate>")?;
 
     let mut hello = CodeBuilder::new();
     hello.string("hello from generated").return_object();

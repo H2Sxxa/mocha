@@ -25,7 +25,7 @@ pub struct ProvisionSpec {
 #[serde(deny_unknown_fields)]
 pub struct ProvisionClass {
     pub name: String,
-    /// Package-relative classfile bytes. Generated assets use the `.mclass` extension.
+    /// Package-relative classfile bytes. Generated assets use the `.chocolate` extension.
     pub asset: PathBuf,
     #[serde(default)]
     pub host: Option<String>,
@@ -139,9 +139,9 @@ fn validate_asset(asset: &Path, stage: &str) -> Result<(), MochaError> {
             asset.display()
         )));
     }
-    if asset.extension().and_then(|value| value.to_str()) != Some("mclass") {
+    if asset.extension().and_then(|value| value.to_str()) != Some("chocolate") {
         return Err(MochaError::Patch(format!(
-            "provision stage `{stage}` asset `{}` must use the `.mclass` extension",
+            "provision stage `{stage}` asset `{}` must use the `.chocolate` extension",
             asset.display()
         )));
     }
