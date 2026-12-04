@@ -1,0 +1,10 @@
+[package]
+name = "mocha-plugin-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+jni.workspace = true
+mocha-plugin-abi.workspace = true
+mocha-plugin-macros.workspace = true

@@ -46,6 +46,10 @@ impl MochaSlice {
         }
     }
 
+    /// # Safety
+    ///
+    /// If `len` is non-zero, `ptr` must point to `len` initialized bytes that
+    /// remain valid for the returned slice's lifetime.
     pub unsafe fn as_bytes(&self) -> &[u8] {
         if self.ptr.is_null() || self.len == 0 {
             &[]
@@ -54,6 +58,10 @@ impl MochaSlice {
         }
     }
 
+    /// # Safety
+    ///
+    /// The slice must satisfy the requirements of [`MochaSlice::as_bytes`] and
+    /// contain valid UTF-8.
     pub unsafe fn as_str(&self) -> Result<&str, Utf8Error> {
         str::from_utf8(unsafe { self.as_bytes() })
     }
@@ -78,6 +86,10 @@ impl MochaBuffer {
         }
     }
 
+    /// # Safety
+    ///
+    /// If `len` is non-zero, `ptr` must point to `len` initialized bytes that
+    /// remain valid for the returned slice's lifetime.
     pub unsafe fn as_bytes(&self) -> &[u8] {
         if self.ptr.is_null() || self.len == 0 {
             &[]
@@ -115,6 +127,10 @@ pub fn buffer_from_string(value: String) -> MochaBuffer {
     buffer_from_vec(value.into_bytes())
 }
 
+/// # Safety
+///
+/// `buffer` must be an unreleased buffer created by Mocha's allocation helpers,
+/// and it must not be released again after this call.
 pub unsafe extern "C" fn release_buffer(buffer: MochaBuffer) {
     if buffer.ptr.is_null() {
         return;
@@ -212,6 +228,10 @@ impl MochaValue {
         }
     }
 
+    /// # Safety
+    ///
+    /// When this value carries bytes or JSON, its payload must satisfy the
+    /// requirements of [`MochaSlice::as_bytes`].
     pub unsafe fn as_bytes(&self) -> Option<&[u8]> {
         match self.kind {
             VALUE_BYTES | VALUE_JSON => Some(unsafe { self.data.bytes.as_bytes() }),
@@ -358,6 +378,11 @@ pub type PluginShutdownFn = unsafe extern "C" fn();
 ///
 /// Returns [`STATUS_OK`] on success and [`STATUS_ERROR`] when the callback is
 /// unavailable or the host rejects the registration.
+///
+/// # Safety
+///
+/// `function` must remain valid for the lifetime of the target JVM and must use
+/// the exact JNI signature named by `class`, `name`, and `descriptor`.
 pub unsafe fn register_native_handler(
     host: &MochaHostApi,
     class: &str,

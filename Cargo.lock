@@ -421,8 +421,7 @@ dependencies = [
 name = "mocha-bridge-plugin"
 version = "0.1.0"
 dependencies = [
- "jni",
- "mocha-plugin-abi",
+ "mocha-plugin-sdk",
 ]
 
 [[package]]
@@ -472,6 +471,25 @@ name = "mocha-plugin-abi"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "mocha-plugin-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "mocha-plugin-sdk"
+version = "0.1.0"
+dependencies = [
+ "jni",
+ "mocha-plugin-abi",
+ "mocha-plugin-macros",
 ]
 
 [[package]]
