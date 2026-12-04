@@ -1,0 +1,146 @@
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
+
+use mocha_core::model::{PatchPackage, StageMode};
+
+use crate::{
+    engine::{Engine, EngineRegistry, ProvisionedClass, TargetFilter, TransformContext},
+    ffi::{JavaVm, JniEnv},
+};
+
+pub struct Pipeline {
+    stages: Vec<PreparedStage>,
+    provisions: Vec<ProvisionedClass>,
+    replacements: HashMap<String, Arc<[u8]>>,
+    target_names: BTreeSet<String>,
+    open_targets: bool,
+}
+
+struct PreparedStage {
+    id: String,
+    engine: Arc<dyn Engine>,
+    targets: TargetFilter,
+}
+
+impl Pipeline {
+    pub fn prepare(
+        vm: *mut JavaVm,
+        package: &PatchPackage,
+        registry: &EngineRegistry,
+    ) -> Result<Self, String> {
+        let mut manifest_stages = package.manifest.stages.iter().collect::<Vec<_>>();
+        manifest_stages.sort_by(|left, right| {
+            left.order
+                .cmp(&right.order)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+
+        let mut stages = Vec::with_capacity(manifest_stages.len());
+        let mut provisions = Vec::new();
+        let mut target_names = BTreeSet::new();
+        let mut open_targets = false;
+
+        for stage in manifest_stages {
+            if stage.mode == StageMode::Provision {
+                provisions.extend(registry.prepare_provision(package, stage)?);
+                continue;
+            }
+            let engine = registry.prepare(vm, package, stage)?;
+            let targets = engine.targets();
+            if targets.is_open() {
+                open_targets = true;
+            } else {
+                target_names.extend(targets.names().into_iter().map(str::to_string));
+            }
+            stages.push(PreparedStage {
+                id: stage.id.clone(),
+                engine,
+                targets,
+            });
+        }
+
+        let replacements = package
+            .classes
+            .iter()
+            .map(|class| (class.internal_name.clone(), Arc::clone(&class.bytes)))
+            .collect::<HashMap<_, _>>();
+        target_names.extend(replacements.keys().cloned());
+
+        Ok(Self {
+            stages,
+            provisions,
+            replacements,
+            target_names,
+            open_targets,
+        })
+    }
+
+    pub fn matches(&self, class_name: &str) -> bool {
+        self.replacements.contains_key(class_name)
+            || self
+                .stages
+                .iter()
+                .any(|stage| stage.targets.matches(class_name))
+    }
+
+    pub fn transform(
+        &self,
+        class_name: &str,
+        loader_id: u64,
+        jni_env: JniEnv,
+        original: &[u8],
+    ) -> Result<Option<Vec<u8>>, String> {
+        let replacement = self
+            .replacements
+            .get(class_name)
+            .map(|bytes| bytes.as_ref());
+        let mut current: Option<Vec<u8>> = None;
+
+        for stage in &self.stages {
+            if !stage.targets.matches(class_name) {
+                continue;
+            }
+            let input = current.as_deref().or(replacement).unwrap_or(original);
+            let output = stage.engine.transform(&TransformContext {
+                class_name,
+                loader_id,
+                jni_env,
+                bytes: input,
+            })?;
+            if let Some(output) = output {
+                current = Some(output);
+            }
+        }
+
+        match current.as_deref().or(replacement) {
+            Some(output) if output != original => Ok(Some(output.to_vec())),
+            _ => Ok(None),
+        }
+    }
+
+    pub fn target_names(&self) -> &BTreeSet<String> {
+        &self.target_names
+    }
+
+    pub fn open_targets(&self) -> bool {
+        self.open_targets
+    }
+
+    pub fn provisions(&self) -> &[ProvisionedClass] {
+        &self.provisions
+    }
+
+    pub fn stage_count(&self) -> usize {
+        self.stages.len()
+    }
+
+    pub fn stage_ids(&self) -> impl Iterator<Item = &str> {
+        self.stages.iter().map(|stage| stage.id.as_str())
+    }
+
+    pub fn engine_ids(&self) -> impl Iterator<Item = &str> {
+        self.stages.iter().map(|stage| stage.engine.id())
+    }
+}
