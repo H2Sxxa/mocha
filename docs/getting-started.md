@@ -25,6 +25,8 @@ The debug build produces:
   plugin.
 - `target/debug/mocha_example_plugin.dll` / `.so` / `.dylib`: the example
   external plugin.
+- `target/debug/mocha_bridge_plugin.dll` / `.so` / `.dylib`: the native bridge
+  example plugin.
 
 The CLI looks for the agent library next to its own executable. If the agent
 is stored elsewhere, pass `--agent-lib <path>` or set `MOCHA_AGENT_LIB`.
@@ -87,6 +89,21 @@ On Windows:
 
 The example patch targets `com.example.Service`; use a patch that matches your
 application when launching a different program.
+
+## Run the Native Bridge Example
+
+```sh
+cargo run -p mocha-bytecode --example build_bridge_patch -- examples/bridge
+javac -d target/bridge-harness examples/bridge/src/BridgeHarness.java
+mocha --agent-lib target/debug/mocha_agent.dll \
+  --plugin target/debug/mocha_bridge_plugin.dll \
+  launch --patch examples/bridge -- \
+  -cp target/bridge-harness BridgeHarness
+```
+
+The harness prints `hello from rust`, `42`, and `rust:mocha`, proving that Java
+invoked three Rust native handlers. See [Provisioning](provisioning.md) and
+[Plugins](plugins.md) for the package and ABI details.
 
 ## Load an External Plugin
 

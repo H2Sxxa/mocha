@@ -65,6 +65,7 @@ During initialization the host provides callbacks for:
 - obtaining the current thread's `JNIEnv`
 - registering module providers
 - registering engine providers
+- registering native method handlers
 - resolving a module by ID and scope
 - calling a module function
 - releasing a returned module value
@@ -74,6 +75,36 @@ During initialization the host provides callbacks for:
 The host API is the boundary for plugin-provided language runtimes. A runtime
 plugin can expose modules such as `loader/item`; other plugins can resolve and
 call those modules through the same API.
+
+## Native Handlers
+
+A plugin can bind a generated native method to a Rust function during
+initialization:
+
+```rust
+unsafe extern "system" fn hello(
+    _env: *mut jni::sys::JNIEnv,
+    _class: jni::sys::jclass,
+) -> jni::sys::jstring {
+    // Return a Java string or null.
+}
+
+let status = mocha_plugin_abi::register_natives!(host, "mocha/generated/Bridge" => {
+    "hello" => "()Ljava/lang/String;" => hello,
+});
+```
+
+Registration is keyed by internal class name, method name, and descriptor.
+Re-registering the same key replaces the function pointer, so a re-applied
+patch can update a handler without unloading the plugin. The plugin library
+must stay loaded for as long as the JVM may call the function pointer; the
+agent keeps loaded plugin libraries alive for its lifetime.
+
+Native handlers run on a JVM thread with the `JNIEnv` supplied by the JVM. They
+must not unwind across the FFI boundary; use `catch_unwind` and convert errors
+to Java exceptions or sentinel return values. The workspace release profile
+uses `panic = "unwind"` so a guarded handler can recover instead of aborting
+the target JVM.
 
 ## Built-in Query Module
 

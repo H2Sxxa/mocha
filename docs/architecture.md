@@ -68,6 +68,7 @@ agent
   load plugins
   prepare stages in order
   define generated classes
+  bind declared native methods
   register/update ClassFileLoadHook
   retransform loaded target classes
   publish agent state
@@ -92,6 +93,28 @@ ClassFileLoadHook
 The built-in native engine edits class bytes in Rust. Plugin engines receive
 class bytes plus the current `JNIEnv`; the ASM plugin uses that environment to
 call its JVM host class.
+
+## Native Bridge Path
+
+```text
+provision stage
+  -> ClassBuilder declares native methods
+  -> PatchBuilder writes `natives` metadata
+  -> agent DefineClass
+  -> agent retains a GlobalRef to the jclass
+  -> plugin calls host.register_native
+  -> agent RegisterNatives
+  -> Java invokes the native method
+  -> Rust handler runs with the JNIEnv supplied by the JVM
+```
+
+The classfile carries standard `ACC_NATIVE` methods; the `natives` list in
+`provision.json` tells the agent which methods to bind. The agent keeps
+provisioned classes alive through global references so repeated applies can
+rebind handlers without defining the class again. Native registration is
+idempotent per `(class, method, descriptor)`: registering the same key again
+replaces the function pointer, which is how patch re-application updates a
+handler without unloading the plugin library.
 
 ## State
 

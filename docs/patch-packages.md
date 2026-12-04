@@ -68,6 +68,11 @@ name. Class overlays replace the class bytes before stages run.
 Generated classfiles for provision stages must use the `.chocolate` extension so
 they are not indexed as overlays.
 
+Provisioned classes may declare native methods in `provision.json`. The agent
+binds them to plugin-provided Rust handlers with `RegisterNatives`; see
+[Provisioning](provisioning.md#native-methods) and
+[Plugins](plugins.md#native-handlers).
+
 - Duplicate internal class names anywhere in the package are an error.
 - The class file major version and member counts are available through
   `mocha check`.

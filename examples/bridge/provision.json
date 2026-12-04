@@ -1,0 +1,23 @@
+{
+  "classes": [
+    {
+      "asset": "classes/mocha/generated/Bridge.chocolate",
+      "name": "mocha/generated/Bridge",
+      "natives": [
+        {
+          "descriptor": "()Ljava/lang/String;",
+          "name": "hello"
+        },
+        {
+          "descriptor": "(II)I",
+          "name": "add"
+        },
+        {
+          "descriptor": "(Ljava/lang/String;)Ljava/lang/String;",
+          "name": "echo"
+        }
+      ]
+    }
+  ],
+  "host": "java/lang/Object"
+}

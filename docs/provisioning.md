@@ -55,6 +55,9 @@ ignore `targets`.
 - `classes[].asset`: package-relative classfile bytes. Use the `.chocolate`
   extension; `.class` files are indexed as class overlays.
 - `classes[].host`: per-class override of the top-level `host`.
+- `classes[].natives`: native methods declared by the class. Every
+  `ACC_NATIVE` method in the classfile must be listed here. Each entry has a
+  `name` and a JVM `descriptor`.
 
 Repeated applies skip classes this agent has already defined, so the same
 package can be applied again safely.
@@ -96,6 +99,51 @@ patch/my-patch/
 Use `provision_bootstrap` instead of `provision` to define a class into the
 bootstrap loader. `mocha check` parses the spec and validates that each asset
 exists, is a classfile, and declares the expected class name.
+
+### Native methods
+
+`ClassBuilder` emits `natives` metadata automatically for methods declared with
+`MethodSpec::public_static_native` or
+`MethodSpec::public_instance_native`. A generated class can therefore expose a
+typed bridge to Rust without a hand-written Java helper:
+
+```rust
+let bridge = ClassBuilder::new("mocha/generated/Bridge")
+    .method(MethodSpec::public_static_native(
+        "hello",
+        MethodSig::new([], Type::object("java/lang/String")),
+    ));
+
+PatchBuilder::new("native-bridge")
+    .provision("java/lang/Object", bridge)
+    .write("patch/native-bridge")?;
+```
+
+The resulting `provision.json` contains:
+
+```json
+{
+  "host": "java/lang/Object",
+  "classes": [
+    {
+      "name": "mocha/generated/Bridge",
+      "asset": "classes/mocha/generated/Bridge.chocolate",
+      "natives": [
+        {"name": "hello", "descriptor": "()Ljava/lang/String;"}
+      ]
+    }
+  ]
+}
+```
+
+At apply time the agent defines the class, keeps a global reference to its
+`jclass`, and calls `RegisterNatives`. The function pointers come from plugins:
+each plugin registers them from its `mocha_plugin_init_v1` entry point, usually
+through the `register_natives!` macro. If a declared native has no registered
+handler, the apply fails before the class hook is enabled.
+
+`examples/bridge` and `examples/bridge-plugin` demonstrate the complete path.
+The same package works in both launch and attach mode on JDK 8+.
 
 `examples/provision` is a runnable patch. Regenerate it with
 `cargo run -p mocha-bytecode --example build_patch -- examples/provision`.
@@ -139,3 +187,5 @@ pick.load_arg(0)
   `BootstrapSpec`; frames are computed for branches and switches without
   handlers.
 - The host class must already be loaded when the patch is applied.
+- Native handlers must match the JNI ABI exactly and must not unwind across the
+  FFI boundary. Wrap fallible handler bodies in `catch_unwind`.
