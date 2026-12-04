@@ -457,6 +457,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mocha-mixin-plugin"
+version = "0.1.0"
+dependencies = [
+ "jni",
+ "mocha-bytecode",
+ "mocha-plugin-sdk",
+ "ristretto_classfile",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mocha-patch-schema"
 version = "0.1.0"
 dependencies = [
@@ -486,6 +498,7 @@ name = "mocha-plugin-sdk"
 version = "0.1.0"
 dependencies = [
  "jni",
+ "mocha-bytecode",
  "mocha-plugin-abi",
  "mocha-plugin-macros",
  "serde",

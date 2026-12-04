@@ -13,6 +13,7 @@ mod context;
 mod engine;
 mod error;
 mod host;
+mod inject;
 mod jvm;
 mod module;
 mod plugin;
@@ -23,12 +24,16 @@ pub use engine::{
 };
 pub use error::{NativeError, PluginError};
 pub use host::{HostClient, ModuleHandle, ModuleScope, ModuleValue, ModuleValueRef};
+pub use inject::{InjectAction, InjectHook, InjectPoint};
 pub use jvm::JvmType;
 pub use module::{Module, ModuleContext, module_provider};
 pub use plugin::PluginContext;
 
 pub use jni;
-pub use mocha_plugin_macros::{mocha_native, mocha_plugin, register_natives};
+pub use mocha_plugin_macros::{
+    mocha_inject, mocha_jvm, mocha_jvm_class, mocha_native, mocha_plugin, register_injects,
+    register_natives,
+};
 
 /// Builds a [`ModuleValue::Json`] from a `serde_json::json!` literal without
 /// hand-writing raw JSON byte strings.

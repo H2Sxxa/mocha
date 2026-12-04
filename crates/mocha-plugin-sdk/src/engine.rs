@@ -59,13 +59,14 @@ pub struct StageAssets<'a> {
 }
 
 impl<'a> StageAssets<'a> {
-    /// Looks up a package-relative asset by path.
+    /// Looks up a package-relative asset by path (normalizing `\` to `/`).
     pub fn find(&self, path: &str) -> Option<&'a [u8]> {
+        let normalized = path.replace('\\', "/");
         self.assets.iter().find_map(|asset| {
             // SAFETY: Each `MochaAsset` slice is provided by the host for the duration of `create`.
             let candidate = unsafe { asset.path.as_str() }.ok()?;
             // SAFETY: `asset.bytes` is valid for `'a`, the lifetime of the `create` callback.
-            (candidate == path).then(|| unsafe { asset.bytes.as_bytes() })
+            (candidate.replace('\\', "/") == normalized).then(|| unsafe { asset.bytes.as_bytes() })
         })
     }
 

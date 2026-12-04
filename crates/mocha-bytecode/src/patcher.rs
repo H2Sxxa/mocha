@@ -338,6 +338,64 @@ impl ClassPatcher {
         Ok(index)
     }
 
+    /// Replaces the entire bytecode body of an existing non-abstract, non-native
+    /// method with `code`, clearing obsolete exception/debug tables and
+    /// recomputing `StackMapTable` for classfile version 50+.
+    pub fn replace_method_body(
+        &mut self,
+        name: &str,
+        descriptor: &str,
+        code: &CodeBuilder,
+    ) -> Result<(), BuildError> {
+        let index = self.method_index(name, descriptor)?;
+        let method = &self.class.methods[index];
+        if method
+            .access_flags
+            .intersects(MethodAccessFlags::ABSTRACT | MethodAccessFlags::NATIVE)
+        {
+            return Err(BuildError::AbstractOrNative(name.to_string()));
+        }
+        let is_static = method.access_flags.contains(MethodAccessFlags::STATIC);
+        let method_descriptor = self
+            .class
+            .constant_pool
+            .try_get_utf8(method.descriptor_index)?
+            .to_string();
+
+        let mut bootstraps = BootstrapTable::new(&mut self.class.attributes, self.class.version);
+        let resolved = code.resolve(
+            &mut self.class.constant_pool,
+            name,
+            &method_descriptor,
+            is_static,
+            &mut bootstraps,
+        )?;
+        bootstraps.commit(&mut self.class.constant_pool)?;
+
+        let method = &mut self.class.methods[index];
+        let Some(Attribute::Code {
+            max_stack,
+            max_locals,
+            code: code_slot,
+            exception_table,
+            attributes,
+            ..
+        }) = method
+            .attributes
+            .iter_mut()
+            .find(|attribute| matches!(attribute, Attribute::Code { .. }))
+        else {
+            return Err(BuildError::MissingCode(name.to_string()));
+        };
+        *max_stack = resolved.max_stack;
+        *max_locals = resolved.max_locals;
+        *code_slot = resolved.instructions;
+        exception_table.clear();
+        attributes.clear();
+        self.recompute_stack_map(index)?;
+        Ok(())
+    }
+
     pub fn finish(self) -> Result<Vec<u8>, BuildError> {
         self.class.verify_format()?;
         let mut bytes = Vec::new();

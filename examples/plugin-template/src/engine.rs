@@ -4,9 +4,9 @@
 //! and injects a `System.out.println(...)` call at the start of the configured
 //! target method (`mocha/template/Host.message()`).
 
-use mocha_bytecode::{ClassPatcher, CodeBuilder};
+use mocha_bytecode::ClassPatcher;
 use mocha_plugin_sdk::{
-    Engine, EngineContext, PluginError, StageAssets, StageInfo, TransformRequest,
+    Engine, EngineContext, PluginError, StageAssets, StageInfo, TransformRequest, mocha_jvm,
 };
 use serde::Deserialize;
 
@@ -74,10 +74,7 @@ impl Engine for TemplateEngine {
             return Ok(None);
         }
 
-        let mut code = CodeBuilder::new();
-        code.get_static("java/lang/System", "out", "Ljava/io/PrintStream;")
-            .string(self.config.message.clone())
-            .invoke_virtual("java/io/PrintStream", "println", "(Ljava/lang/String;)V");
+        let code = log_message(self.config.message.as_str());
 
         let inserted = patcher
             .insert_head(
@@ -112,6 +109,11 @@ impl Engine for TemplateEngine {
         })?;
         Ok(Some(bytes))
     }
+}
+
+#[mocha_jvm]
+fn log_message(#[rust] message: &str) {
+    println!(message);
 }
 
 fn matches_target(targets: &[String], class_name: &str) -> bool {
