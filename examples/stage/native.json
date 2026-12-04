@@ -1,0 +1,28 @@
+{
+  "transforms": [
+    {
+      "class": "com.example.Service",
+      "method": "value",
+      "descriptor": "()I",
+      "at": "head",
+      "instructions": [
+        {
+          "op": "get-static",
+          "owner": "java/lang/System",
+          "name": "out",
+          "descriptor": "Ljava/io/PrintStream;"
+        },
+        {
+          "op": "ldc-string",
+          "value": "Service.value() called"
+        },
+        {
+          "op": "invoke-virtual",
+          "owner": "java/io/PrintStream",
+          "name": "println",
+          "descriptor": "(Ljava/lang/String;)V"
+        }
+      ]
+    }
+  ]
+}

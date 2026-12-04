@@ -1,0 +1,12 @@
+{
+  "id": "provision-example",
+  "schema": "mocha.patch/v1",
+  "stages": [
+    {
+      "engine": "provision",
+      "entry": "provision.json",
+      "id": "provision",
+      "mode": "provision"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "classes": [
+    {
+      "asset": "classes/mocha/generated/Bridge.mclass",
+      "name": "mocha/generated/Bridge"
+    }
+  ],
+  "host": "java/lang/Object"
+}

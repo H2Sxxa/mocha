@@ -1,0 +1,43 @@
+mod classfile;
+mod engine;
+mod module;
+
+use mocha_plugin_abi::versions::v1::{MochaHostApi, MochaSlice, STATUS_ERROR, STATUS_OK};
+
+const DESCRIPTOR: &[u8] = br#"{
+  "id": "mocha.example",
+  "abi": 1,
+  "provides": {
+    "engines": ["example"],
+    "modules": ["loader/item"]
+  }
+}"#;
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mocha_plugin_descriptor_v1() -> MochaSlice {
+    MochaSlice::from_static(DESCRIPTOR)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mocha_plugin_init_v1(host: *const MochaHostApi) -> i32 {
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return STATUS_ERROR;
+    };
+    let Some(register_module) = host.register_module else {
+        return STATUS_ERROR;
+    };
+    let Some(register_engine) = host.register_engine else {
+        return STATUS_ERROR;
+    };
+
+    if unsafe { register_module(host.host_data, &module::provider()) } != STATUS_OK {
+        return STATUS_ERROR;
+    }
+    if unsafe { register_engine(host.host_data, &engine::provider()) } != STATUS_OK {
+        return STATUS_ERROR;
+    }
+    STATUS_OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mocha_plugin_shutdown_v1() {}

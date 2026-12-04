@@ -1,0 +1,12 @@
+[package]
+name = "mocha-example-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+mocha-plugin-abi.workspace = true
+serde_json.workspace = true

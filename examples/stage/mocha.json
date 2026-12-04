@@ -1,0 +1,14 @@
+{
+  "schema": "mocha.patch/v1",
+  "id": "stage-example",
+  "stages": [
+    {
+      "id": "native",
+      "order": 100,
+      "engine": "native",
+      "entry": "native.json",
+      "mode": "runtime",
+      "targets": ["com.example.Service"]
+    }
+  ]
+}
