@@ -9,12 +9,25 @@ use mocha_bytecode::{
 };
 
 /// Returns the internal JVM class name of the generated native loader for `lib_name`.
+///
+/// Each library gets its own subpackage (`mocha/generated/<lib>/NativeLoader`)
+/// so multiple Mocha JARs loaded in the same JPMS `ModuleLayer` (such as
+/// NeoForge / Forge) never collide on a split package.
 pub fn native_loader_class_name(lib_name: &str) -> String {
-    let sanitized: String = lib_name
+    let mut sanitized: String = lib_name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
         .collect();
-    format!("mocha/generated/{sanitized}_NativeLoader")
+    if sanitized.is_empty() || sanitized.starts_with(|c: char| c.is_ascii_digit()) {
+        sanitized.insert(0, '_');
+    }
+    format!("mocha/generated/{sanitized}/NativeLoader")
 }
 
 /// Emits a call to the generated `NativeLoader.load()` inside `<clinit>`.
