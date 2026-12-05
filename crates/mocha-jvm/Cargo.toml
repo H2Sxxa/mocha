@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-description = "Standalone Rust-JVM dialect, zero-JNI bytecode compiler, safe JNI bindings, and self-contained JAR builder"
+description = "Standalone Rust-JVM hybrid authoring, zero-JNI bytecode compiler, safe JNI bindings, and self-contained JAR builder"
 keywords = ["jvm", "jni", "bytecode", "jar", "mocha"]
 categories = ["api-bindings", "compilers", "development-tools"]
 

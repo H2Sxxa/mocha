@@ -1,6 +1,6 @@
 # `mocha-jvm`
 
-**Standalone Rust ↔ JVM dialect, zero-JNI bytecode compiler, safe JNI bindings, and self-contained `.jar` toolkit — with zero dependency on `mocha-agent`.**
+**Standalone Rust ↔ JVM hybrid authoring, zero-JNI bytecode compilation, safe JNI bindings, and self-contained `.jar` toolkit — with zero dependency on `mocha-agent`.**
 
 Use `mocha-jvm` + `mocha pack` to build:
 - **Zero-`javac` hybrid `.jar`s & mods** (NeoForge / Forge / Bukkit / desktop Java) with `#[mocha_jvm_class]` (`extends`, `implements`, `pub fn new()`, `&self`), typed `#[mocha_annotation]` + `#[jvm(...)]`, lock-free `#[mocha_shared]` off-heap state, and `#[mocha_native]` Rust functions.

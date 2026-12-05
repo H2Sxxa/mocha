@@ -1,7 +1,7 @@
 # Step 2: Zero-JNI Bytecode, `#[mocha_annotation]` & `#[mocha_shared]`
 
 Hot paths belong inside the JVM where HotSpot's C2 JIT can inline them.
-`mocha-jvm` compiles a Rust dialect directly into verified JVM `.class` files
+`mocha-jvm` compiles a Rust subset directly into verified JVM `.class` files
 with `StackMapTable` frames.
 
 ## 1. Declare Java API Bindings (`#[mocha_java]`)

@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh.md)
 
-**A Rust-native JVM dialect, standalone `.jar` hybrid builder, and hot-patching toolchain for JDK 8–25.**
+**Write JVM bytecode and native Rust in one file — ship as a standalone `.jar` or hot-patch live JVMs (JDK 8–25).**
 
 Mocha lets you author **zero-JNI JVM bytecode** and **safe native Rust** in the
 same `.rs` file—and ship it either as a **standalone, self-contained `.jar`**
@@ -26,7 +26,7 @@ logic rewrites when moving between standalone `.jar` and live `mocha-agent`.
 
 ## Why Mocha
 
-- **Embedded Rust ↔ JVM dialect.** Write normal Rust (`mod`, `fn`, `if`/`while`,
+- **Compile-time Rust → JVM bytecode.** Write normal Rust (`mod`, `fn`, `if`/`while`,
   `pub fn new()`, `&self`, `extends`, `implements`, `#[mocha_annotation]`,
   `#[mocha_java]`) compiled directly into verified JVM `.class` bytecode
   (**0 JNI**, HotSpot C2 JIT inlined).

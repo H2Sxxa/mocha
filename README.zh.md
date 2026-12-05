@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-**面向 JVM（JDK 8–25）的嵌入式 Rust 方言、独立 `.jar` 混编打包器与运行时热补丁工具链。**
+**基于 Rust 的 JVM 字节码混编、独立 `.jar` 打包与运行时热补丁工具链（JDK 8–25）。**
 
 Mocha 让你在同一个 `.rs` 文件里同时编写 **零 JNI 纯 JVM 字节码** 与 **安全原生 Rust**——既可以通过 `mocha-jvm` + `mocha pack` 直接打包成**独立自包含的单文件 `.jar`**（零 `javac`、零 Agent），也可以通过 `mocha-agent` + `mocha-plugin-sdk` 在**启动期或运行时热 Attach 织入**（零 classpath 污染）。
 
@@ -21,7 +21,7 @@ Mocha 让你在同一个 `.rs` 文件里同时编写 **零 JNI 纯 JVM 字节码
 
 ## 核心亮点
 
-- **面向 JVM 的嵌入式 Rust 方言**：直接用标准 Rust 语法（`mod`、`fn`、`if`/`while`、`pub fn new()`、`&self`、`extends`、`implements`、`#[mocha_annotation]`、`#[mocha_java]`）在编译期生成带 `StackMapTable` 的 `.class` 字节码（**0 JNI**，HotSpot C2 JIT 原生内联）。
+- **编译期 Rust → JVM 字节码**：直接用标准 Rust 语法（`mod`、`fn`、`if`/`while`、`pub fn new()`、`&self`、`extends`、`implements`、`#[mocha_annotation]`、`#[mocha_java]`）在编译期生成带 `StackMapTable` 的 `.class` 字节码（**0 JNI**，HotSpot C2 JIT 原生内联）。
 - **一行切回完整 Rust + 零 JNI 共享内存**：冷路径用内联 `native!(...)` 或 `#[mocha_native]` 调用完整 Rust 生态；高频状态共享用 `#[mocha_shared]`（堆外 `DirectByteBuffer` + 原子操作，**0 JNI / 0 GC**）。
 - **零样板一键出包（`mocha pack`）**：`lib.rs` 放一行 `mocha_jvm::export!()`、`Cargo.toml` 配 `[package.metadata.mocha]`，自动发现全项目所有类、共享状态与原生方法，内置自解压 `NativeLoader` 支持单 JAR 开箱加载（也支持 `--native` 多平台 Fat JAR；纯 JVM 项目自动跳过原生库）。
 - **Launch 与运行时 Attach 零 Classpath 污染**：`mocha-agent` 在原生 JVMTI 内完成字节码解析、栈映射重算、动态桥接类合成与织入，覆盖 Windows / Linux / macOS 上的 **JDK 8、17、21、25**。
