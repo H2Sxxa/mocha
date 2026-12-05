@@ -14,6 +14,7 @@ mod code;
 mod insert;
 mod relocation;
 mod stack_map;
+mod widen;
 
 /// A method declaration read from an existing classfile.
 #[derive(Debug, Clone)]

@@ -29,6 +29,9 @@ pub use class::{ClassBuilder, FieldSpec, MethodSpec};
 pub use code::{BranchOp, CodeBuilder, FieldOp, Insn, InvokeOp, Label};
 pub use error::BuildError;
 pub use hierarchy::ClassHierarchy;
+pub use mocha_patch_schema::transform::{
+    ClassAccessWiden, ClassWiden, FieldAccessWiden, FieldWiden, MethodAccessWiden, MethodWiden,
+};
 pub use package::{PackageBuildError, PluginPackageBuilder};
 pub use patch::{PatchBuilder, PatchError, PatchStage, PatchStageMode};
 pub use patcher::{ClassPatcher, FieldInfo, InsertPoint, MethodInfo, SiteSelection};

@@ -1,0 +1,385 @@
+use proc_macro2::TokenStream as TokenStream2;
+use quote::{format_ident, quote};
+use syn::{
+    Fields, ItemStruct, LitStr, Meta, Token, Type,
+    parse::{Parse, ParseStream},
+    punctuated::Punctuated,
+};
+
+pub(crate) struct SharedArgs {
+    class: LitStr,
+}
+
+impl Parse for SharedArgs {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let mut class = None;
+        let items = Punctuated::<Meta, Token![,]>::parse_terminated(input)?;
+        for meta in items {
+            let Meta::NameValue(nv) = meta else {
+                return Err(syn::Error::new_spanned(
+                    meta,
+                    "expected `class = \"pkg/ClassName\"`",
+                ));
+            };
+            if nv.path.is_ident("class") {
+                if let syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(lit),
+                    ..
+                }) = nv.value
+                {
+                    class = Some(lit);
+                } else {
+                    return Err(syn::Error::new_spanned(
+                        nv.value,
+                        "`class` must be a string literal",
+                    ));
+                }
+            } else {
+                return Err(syn::Error::new_spanned(
+                    nv.path,
+                    "unsupported #[mocha_shared] argument; expected `class`",
+                ));
+            }
+        }
+        let class = class.ok_or_else(|| {
+            syn::Error::new(
+                input.span(),
+                "#[mocha_shared] requires `class = \"pkg/ClassName\"`",
+            )
+        })?;
+        Ok(Self { class })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FieldKind {
+    Bool,
+    I32,
+    F32,
+    I64,
+    F64,
+}
+
+impl FieldKind {
+    fn parse(ty: &Type) -> syn::Result<Self> {
+        let Type::Path(path) = ty else {
+            return Err(syn::Error::new_spanned(
+                ty,
+                "#[mocha_shared] fields must be one of: bool, i32, f32, i64, f64",
+            ));
+        };
+        let Some(ident) = path.path.get_ident() else {
+            return Err(syn::Error::new_spanned(
+                ty,
+                "#[mocha_shared] fields must be one of: bool, i32, f32, i64, f64",
+            ));
+        };
+        match ident.to_string().as_str() {
+            "bool" => Ok(Self::Bool),
+            "i32" => Ok(Self::I32),
+            "f32" => Ok(Self::F32),
+            "i64" => Ok(Self::I64),
+            "f64" => Ok(Self::F64),
+            _ => Err(syn::Error::new_spanned(
+                ty,
+                "#[mocha_shared] fields must be one of: bool, i32, f32, i64, f64",
+            )),
+        }
+    }
+
+    fn size_align(self) -> (usize, usize) {
+        match self {
+            Self::Bool => (1, 1),
+            Self::I32 | Self::F32 => (4, 4),
+            Self::I64 | Self::F64 => (8, 8),
+        }
+    }
+
+    fn rust_type(self) -> TokenStream2 {
+        match self {
+            Self::Bool => quote!(bool),
+            Self::I32 => quote!(i32),
+            Self::F32 => quote!(f32),
+            Self::I64 => quote!(i64),
+            Self::F64 => quote!(f64),
+        }
+    }
+
+    fn state_getter(self) -> TokenStream2 {
+        match self {
+            Self::Bool => quote!(get_bool),
+            Self::I32 => quote!(get_i32),
+            Self::F32 => quote!(get_f32),
+            Self::I64 => quote!(get_i64),
+            Self::F64 => quote!(get_f64),
+        }
+    }
+
+    fn state_setter(self) -> TokenStream2 {
+        match self {
+            Self::Bool => quote!(set_bool),
+            Self::I32 => quote!(set_i32),
+            Self::F32 => quote!(set_f32),
+            Self::I64 => quote!(set_i64),
+            Self::F64 => quote!(set_f64),
+        }
+    }
+
+    fn jvm_getter_descriptor(self) -> &'static str {
+        match self {
+            Self::Bool => "()Z",
+            Self::I32 => "()I",
+            Self::F32 => "()F",
+            Self::I64 => "()J",
+            Self::F64 => "()D",
+        }
+    }
+
+    fn jvm_setter_descriptor(self) -> &'static str {
+        match self {
+            Self::Bool => "(Z)V",
+            Self::I32 => "(I)V",
+            Self::F32 => "(F)V",
+            Self::I64 => "(J)V",
+            Self::F64 => "(D)V",
+        }
+    }
+
+    fn emit_jvm_getter(self, class_name: &str, offset: i32) -> TokenStream2 {
+        match self {
+            Self::Bool => quote! {
+                let mut code = ::mocha_bytecode::CodeBuilder::new();
+                code.get_static(#class_name, "BUF", "Ljava/nio/ByteBuffer;")
+                    .int(#offset)
+                    .invoke_virtual("java/nio/ByteBuffer", "get", "(I)B")
+                    .if_else(
+                        ::mocha_bytecode::BranchOp::Eq,
+                        |then_branch| { then_branch.int(1); },
+                        |else_branch| { else_branch.int(0); },
+                    )
+                    .return_int();
+                code
+            },
+            Self::I32 => quote! {
+                let mut code = ::mocha_bytecode::CodeBuilder::new();
+                code.get_static(#class_name, "BUF", "Ljava/nio/ByteBuffer;")
+                    .int(#offset)
+                    .invoke_virtual("java/nio/ByteBuffer", "getInt", "(I)I")
+                    .return_int();
+                code
+            },
+            Self::F32 => quote! {
+                let mut code = ::mocha_bytecode::CodeBuilder::new();
+                code.get_static(#class_name, "BUF", "Ljava/nio/ByteBuffer;")
+                    .int(#offset)
+                    .invoke_virtual("java/nio/ByteBuffer", "getFloat", "(I)F")
+                    .return_float();
+                code
+            },
+            Self::I64 => quote! {
+                let mut code = ::mocha_bytecode::CodeBuilder::new();
+                code.get_static(#class_name, "BUF", "Ljava/nio/ByteBuffer;")
+                    .int(#offset)
+                    .invoke_virtual("java/nio/ByteBuffer", "getLong", "(I)J")
+                    .return_long();
+                code
+            },
+            Self::F64 => quote! {
+                let mut code = ::mocha_bytecode::CodeBuilder::new();
+                code.get_static(#class_name, "BUF", "Ljava/nio/ByteBuffer;")
+                    .int(#offset)
+                    .invoke_virtual("java/nio/ByteBuffer", "getDouble", "(I)D")
+                    .return_double();
+                code
+            },
+        }
+    }
+
+    fn emit_jvm_setter(self, class_name: &str, offset: i32) -> TokenStream2 {
+        let (method, descriptor) = match self {
+            Self::Bool => ("put", "(IB)Ljava/nio/ByteBuffer;"),
+            Self::I32 => ("putInt", "(II)Ljava/nio/ByteBuffer;"),
+            Self::F32 => ("putFloat", "(IF)Ljava/nio/ByteBuffer;"),
+            Self::I64 => ("putLong", "(IJ)Ljava/nio/ByteBuffer;"),
+            Self::F64 => ("putDouble", "(ID)Ljava/nio/ByteBuffer;"),
+        };
+        quote! {
+            let mut code = ::mocha_bytecode::CodeBuilder::new();
+            code.get_static(#class_name, "BUF", "Ljava/nio/ByteBuffer;")
+                .int(#offset)
+                .load_arg(0)
+                .invoke_virtual("java/nio/ByteBuffer", #method, #descriptor)
+                .pop()
+                .return_void();
+            code
+        }
+    }
+}
+
+pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<TokenStream2> {
+    let class_name = args.class.value().trim().replace('.', "/");
+    if class_name.is_empty() {
+        return Err(syn::Error::new_spanned(
+            args.class,
+            "`class` must not be empty",
+        ));
+    }
+    if !item.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            item.generics,
+            "#[mocha_shared] structs cannot have generic parameters",
+        ));
+    }
+
+    let Fields::Named(fields) = &item.fields else {
+        return Err(syn::Error::new_spanned(
+            &item.fields,
+            "#[mocha_shared] requires a struct with named fields",
+        ));
+    };
+
+    let vis = &item.vis;
+    let struct_ident = &item.ident;
+    let attrs = &item.attrs;
+
+    let mut cursor = 0usize;
+    let mut rust_accessors = Vec::new();
+    let mut jvm_methods = Vec::new();
+
+    for field in &fields.named {
+        let field_ident = field
+            .ident
+            .as_ref()
+            .expect("named struct field must have an ident");
+        let kind = FieldKind::parse(&field.ty)?;
+        let (size, align) = kind.size_align();
+        let offset = (cursor + align - 1) & !(align - 1);
+        cursor = offset + size;
+
+        let rust_ty = kind.rust_type();
+        let get_fn = kind.state_getter();
+        let set_fn = kind.state_setter();
+        let setter_ident = format_ident!("set_{}", field_ident);
+
+        rust_accessors.push(quote! {
+            pub fn #field_ident() -> #rust_ty {
+                Self::state().#get_fn(#offset)
+            }
+
+            pub fn #setter_ident(value: #rust_ty) {
+                Self::state().#set_fn(#offset, value);
+            }
+        });
+
+        let field_name = field_ident.to_string();
+        let setter_name = format!("set_{field_name}");
+        let getter_desc = kind.jvm_getter_descriptor();
+        let setter_desc = kind.jvm_setter_descriptor();
+        let offset_i32 = i32::try_from(offset)
+            .map_err(|_| syn::Error::new_spanned(field, "shared state offset exceeds i32::MAX"))?;
+        let getter_code = kind.emit_jvm_getter(&class_name, offset_i32);
+        let setter_code = kind.emit_jvm_setter(&class_name, offset_i32);
+
+        jvm_methods.push(quote! {
+            builder = builder
+                .method(
+                    ::mocha_bytecode::MethodSpec::public_static(#field_name, #getter_desc)
+                        .code({ #getter_code }),
+                )
+                .method(
+                    ::mocha_bytecode::MethodSpec::public_static(#setter_name, #setter_desc)
+                        .code({ #setter_code }),
+                );
+        });
+    }
+
+    let total_bytes = cursor.max(8).div_ceil(8) * 8;
+    let bind_thunk_ident = format_ident!("__mocha_shared_bind_{}", struct_ident);
+
+    Ok(quote! {
+        #(#attrs)*
+        #vis struct #struct_ident;
+
+        #[allow(non_snake_case)]
+        unsafe extern "system" fn #bind_thunk_ident(
+            env: *mut ::mocha_plugin_sdk::__private::RawJniEnv,
+            _class: ::mocha_plugin_sdk::__private::jobject,
+        ) -> ::mocha_plugin_sdk::__private::jobject {
+            // SAFETY: Called by the JVM from `<clinit>` with a live `JNIEnv`.
+            unsafe {
+                ::mocha_plugin_sdk::__private::bind_shared_state_thunk(env, #struct_ident::state())
+            }
+        }
+
+        impl #struct_ident {
+            pub const CLASS_NAME: &'static str = #class_name;
+            pub const BYTE_LEN: usize = #total_bytes;
+            pub const BIND_METHOD: &'static str = "__mocha_bind";
+
+            /// Returns the process-lifetime [`SharedState`](::mocha_plugin_sdk::SharedState)
+            /// backing this struct.
+            pub fn state() -> ::mocha_plugin_sdk::SharedState {
+                static STATE: ::std::sync::OnceLock<::mocha_plugin_sdk::SharedState> =
+                    ::std::sync::OnceLock::new();
+                *STATE.get_or_init(|| ::mocha_plugin_sdk::SharedState::new(Self::BYTE_LEN))
+            }
+
+            /// Registers the one-time `<clinit>` native buffer binder with the host.
+            pub fn register(
+                ctx: &::mocha_plugin_sdk::PluginContext<'_>,
+            ) -> ::std::result::Result<(), ::mocha_plugin_sdk::NativeError> {
+                // SAFETY: `#bind_thunk_ident` has the exact JNI signature
+                // `()Ljava/nio/ByteBuffer;` and lives for the process lifetime.
+                unsafe {
+                    ctx.register_native_raw(
+                        Self::CLASS_NAME,
+                        Self::BIND_METHOD,
+                        "()Ljava/nio/ByteBuffer;",
+                        #bind_thunk_ident as *mut ::std::ffi::c_void,
+                    )
+                }
+            }
+
+            /// Builds the companion JVM class (`BUF` + `<clinit>` + zero-JNI
+            /// typed getters and setters) for provisioning via `PatchBuilder`.
+            pub fn class_builder() -> ::mocha_bytecode::ClassBuilder {
+                let mut clinit = ::mocha_bytecode::CodeBuilder::new();
+                clinit
+                    .invoke_static(Self::CLASS_NAME, Self::BIND_METHOD, "()Ljava/nio/ByteBuffer;")
+                    .put_static(Self::CLASS_NAME, "BUF", "Ljava/nio/ByteBuffer;")
+                    .return_void();
+
+                let mut builder = ::mocha_bytecode::ClassBuilder::new(Self::CLASS_NAME)
+                    .field(::mocha_bytecode::FieldSpec::new(
+                        "BUF",
+                        "Ljava/nio/ByteBuffer;",
+                        ::mocha_bytecode::FieldAccessFlags::PUBLIC
+                            | ::mocha_bytecode::FieldAccessFlags::STATIC
+                            | ::mocha_bytecode::FieldAccessFlags::FINAL,
+                    ))
+                    .method(::mocha_bytecode::MethodSpec::public_static_native(
+                        Self::BIND_METHOD,
+                        "()Ljava/nio/ByteBuffer;",
+                    ))
+                    .method(
+                        ::mocha_bytecode::MethodSpec::new(
+                            "<clinit>",
+                            "()V",
+                            ::mocha_bytecode::MethodAccessFlags::STATIC,
+                        )
+                        .code(clinit),
+                    );
+                #(#jvm_methods)*
+                builder
+            }
+
+            /// Assembles the companion JVM classfile bytes.
+            pub fn class_bytes(
+            ) -> ::std::result::Result<::std::vec::Vec<u8>, ::mocha_bytecode::BuildError> {
+                Self::class_builder().build()
+            }
+
+            #(#rust_accessors)*
+        }
+    })
+}

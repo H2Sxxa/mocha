@@ -1,6 +1,7 @@
 mod inject;
 mod java;
 mod jvm;
+mod shared;
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
@@ -86,6 +87,19 @@ pub fn mocha_inject(attribute: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attribute as inject::InjectArgs);
     let function = parse_macro_input!(item as ItemFn);
     match inject::expand_inject(args, function) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Declares a zero-JNI shared state struct backed by aligned off-heap memory
+/// (`SharedState`) and generates a companion JVM class with typed static
+/// getters and setters.
+#[proc_macro_attribute]
+pub fn mocha_shared(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attribute as shared::SharedArgs);
+    let item = parse_macro_input!(item as syn::ItemStruct);
+    match shared::expand_shared(args, item) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }

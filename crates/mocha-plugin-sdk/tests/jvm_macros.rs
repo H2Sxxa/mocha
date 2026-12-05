@@ -111,3 +111,112 @@ fn mocha_java_cross_module_bindings_build_valid_bytecode() {
     assert_eq!(JMath::CLASS_NAME, "java/lang/Math");
     assert_eq!(JString::CLASS_NAME, "java/lang/String");
 }
+
+#[mocha_plugin_sdk::mocha_shared(class = "mocha/generated/SharedTickState")]
+struct SharedTickState {
+    enabled: bool,
+    count: i32,
+    speed: f32,
+    ticks: i64,
+    gravity: f64,
+}
+
+#[test]
+fn mocha_shared_state_reads_writes_and_builds_jvm_class() {
+    assert_eq!(SharedTickState::CLASS_NAME, "mocha/generated/SharedTickState");
+    assert!(!SharedTickState::enabled());
+
+    SharedTickState::set_enabled(true);
+    SharedTickState::set_count(42);
+    SharedTickState::set_speed(2.5);
+    SharedTickState::set_ticks(999_999_999);
+    SharedTickState::set_gravity(9.81);
+
+    assert!(SharedTickState::enabled());
+    assert_eq!(SharedTickState::count(), 42);
+    assert!((SharedTickState::speed() - 2.5).abs() < f32::EPSILON);
+    assert_eq!(SharedTickState::ticks(), 999_999_999);
+    assert!((SharedTickState::gravity() - 9.81).abs() < f64::EPSILON);
+
+    let bytes = SharedTickState::class_bytes().expect("shared state class should assemble");
+    assert!(!bytes.is_empty());
+}
+
+#[mocha_plugin_sdk::mocha_java("mocha/generated/SecretTarget", widen = "extendable")]
+trait JSecretTarget {
+    #[java(name = "secretStep", widen = "accessible")]
+    fn secret_step(&self, delta: i32) -> i32;
+
+    #[java(field = "fps", widen = "mutable")]
+    fn fps(&self) -> i32;
+
+    #[java(field = "fps", setter)]
+    fn set_fps(&self, value: i32);
+}
+
+#[mocha_jvm]
+fn boost_fps(target: Object, delta: i32) -> i32 {
+    let cur: i32 = JSecretTarget::fps(target);
+    let next: i32 = JSecretTarget::secret_step(target, delta);
+    JSecretTarget::set_fps(target, cur + next);
+    cur + next
+}
+
+#[test]
+fn mocha_java_widen_and_field_bindings_apply_to_class_patcher() {
+    use mocha_bytecode::{
+        ClassAccessFlags, ClassPatcher, CodeBuilder, FieldAccessFlags, FieldSpec,
+        MethodAccessFlags,
+    };
+
+    let mut secret_body = CodeBuilder::new();
+    secret_body.load_arg(0).return_int();
+
+    let original = ClassBuilder::new("mocha/generated/SecretTarget")
+        .access(ClassAccessFlags::FINAL | ClassAccessFlags::SUPER)
+        .field(FieldSpec::new(
+            "fps",
+            "I",
+            FieldAccessFlags::PRIVATE | FieldAccessFlags::FINAL,
+        ))
+        .method(
+            MethodSpec::new(
+                "secretStep",
+                "(I)I",
+                MethodAccessFlags::PRIVATE | MethodAccessFlags::FINAL,
+            )
+            .code(secret_body),
+        )
+        .build()
+        .expect("target class should build");
+
+    let spec = JSecretTarget::widen_spec();
+    let mut patcher = ClassPatcher::parse(&original).expect("target class should parse");
+    assert!(patcher.apply_widen(&spec).expect("widen should succeed"));
+    let widened_bytes = patcher.finish().expect("widened class should assemble");
+
+    let inspected = ClassPatcher::parse(&widened_bytes).expect("widened class should re-parse");
+    let fields = inspected.fields().expect("fields should decode");
+    assert!(fields[0].access.contains(FieldAccessFlags::PUBLIC));
+    assert!(!fields[0].access.contains(FieldAccessFlags::PRIVATE));
+    assert!(!fields[0].access.contains(FieldAccessFlags::FINAL));
+
+    let methods = inspected.methods().expect("methods should decode");
+    assert!(methods[0].access.contains(MethodAccessFlags::PUBLIC));
+    assert!(!methods[0].access.contains(MethodAccessFlags::PRIVATE));
+
+    let caller = ClassBuilder::new("mocha/generated/SecretCaller")
+        .method(
+            MethodSpec::public_static(
+                "boost",
+                MethodSig::new(
+                    [Type::object("mocha/generated/SecretTarget"), Type::Int],
+                    Type::Int,
+                ),
+            )
+            .code(boost_fps()),
+        )
+        .build()
+        .expect("caller bytecode using #[mocha_java] field/method bindings should assemble");
+    assert!(!caller.is_empty());
+}

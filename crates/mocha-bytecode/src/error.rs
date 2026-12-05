@@ -66,6 +66,16 @@ pub enum BuildError {
         method: String,
         descriptor: String,
     },
+    FieldNotFound {
+        class: String,
+        field: String,
+        descriptor: String,
+    },
+    AmbiguousField {
+        class: String,
+        field: String,
+        descriptor: String,
+    },
 }
 
 impl fmt::Display for BuildError {
@@ -189,6 +199,19 @@ impl fmt::Display for BuildError {
             } => write!(
                 f,
                 "method `{class}.{method}{descriptor}` already exists in the class"
+            ),
+            Self::FieldNotFound {
+                class,
+                field,
+                descriptor,
+            } => write!(f, "field `{class}.{field} {descriptor}` was not found"),
+            Self::AmbiguousField {
+                class,
+                field,
+                descriptor,
+            } => write!(
+                f,
+                "field `{class}.{field} {descriptor}` matched multiple declarations"
             ),
         }
     }

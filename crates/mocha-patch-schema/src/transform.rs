@@ -4,29 +4,92 @@
 use serde::{Deserialize, Serialize};
 
 /// Top-level JSON transform specification (`native.json` / `asm.json`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TransformSpec {
+    #[serde(default)]
     pub transforms: Vec<MethodTransform>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widen: Vec<ClassAccessWiden>,
 }
 
 impl TransformSpec {
-    /// Parses a JSON transform specification and rejects empty transform lists.
+    /// Parses a JSON transform specification and rejects empty specifications.
     pub fn parse_json(bytes: &[u8], label: &str) -> Result<Self, String> {
         let spec: Self = serde_json::from_slice(bytes)
             .map_err(|error| format!("failed to parse `{label}`: {error}"))?;
-        if spec.transforms.is_empty() {
-            return Err(format!("`{label}` does not contain any transforms"));
+        if spec.transforms.is_empty() && spec.widen.is_empty() {
+            return Err(format!(
+                "`{label}` does not contain any transforms or access widen rules"
+            ));
         }
         Ok(spec)
     }
 
-    /// Iterates over every declared target class name.
+    /// Iterates over every declared target class name across transforms and widen rules.
     pub fn class_names(&self) -> impl Iterator<Item = &str> {
         self.transforms
             .iter()
             .map(|transform| transform.class.as_str())
+            .chain(self.widen.iter().map(|rule| rule.class.as_str()))
     }
+}
+
+/// Access widening mode for a JVM class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClassWiden {
+    Accessible,
+    Extendable,
+}
+
+/// Access widening mode for a JVM method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MethodWiden {
+    Accessible,
+    Extendable,
+}
+
+/// Access widening mode for a JVM field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FieldWiden {
+    Accessible,
+    Mutable,
+}
+
+/// Access widening rules targeting one JVM class and its members.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClassAccessWiden {
+    pub class: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<ClassWiden>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<MethodAccessWiden>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldAccessWiden>,
+}
+
+/// Access widening rule for a single method.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MethodAccessWiden {
+    pub name: String,
+    #[serde(default)]
+    pub descriptor: String,
+    pub access: MethodWiden,
+}
+
+/// Access widening rule for a single field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldAccessWiden {
+    pub name: String,
+    #[serde(default)]
+    pub descriptor: String,
+    pub access: FieldWiden,
 }
 
 /// One method-body transformation entry inside [`TransformSpec`].

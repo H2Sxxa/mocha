@@ -39,9 +39,8 @@ impl EngineFactory for NativeEngineFactory {
         })?;
         let spec = NativeSpec::parse_json(bytes, &entry.display().to_string())?;
         let targets = if stage.targets.is_empty() {
-            spec.transforms
-                .iter()
-                .map(|transform| normalize_class_name(&transform.class))
+            spec.class_names()
+                .map(normalize_class_name)
                 .collect::<HashSet<_>>()
         } else {
             stage
@@ -95,13 +94,19 @@ impl Engine for NativeEngine {
 
     fn transform(&self, context: &TransformContext<'_>) -> Result<Option<Vec<u8>>, String> {
         let class_name = normalize_class_name(context.class_name);
+        let widens = self
+            .spec
+            .widen
+            .iter()
+            .filter(|rule| normalize_class_name(&rule.class) == class_name)
+            .collect::<Vec<_>>();
         let transforms = self
             .spec
             .transforms
             .iter()
             .filter(|transform| normalize_class_name(&transform.class) == class_name)
             .collect::<Vec<_>>();
-        if transforms.is_empty() {
+        if widens.is_empty() && transforms.is_empty() {
             return Ok(None);
         }
 
@@ -109,6 +114,11 @@ impl Engine for NativeEngine {
             ClassPatcher::parse_with_shared_hierarchy(context.bytes, Arc::clone(&self.hierarchy))
                 .map_err(|error| format!("failed to parse `{}`: {error}", context.class_name))?;
         let mut changed = false;
+        for rule in widens {
+            changed |= patcher
+                .apply_widen(rule)
+                .map_err(|error| error.to_string())?;
+        }
         let mut next_lambda = 0usize;
         for transform in transforms {
             let index = patcher

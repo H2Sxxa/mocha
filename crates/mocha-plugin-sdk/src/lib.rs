@@ -18,6 +18,7 @@ mod inject;
 mod jvm;
 mod module;
 mod plugin;
+mod shared;
 
 pub use builtins::{
     AgentInfo, ClassQueryRecord, ClassQueryResult, ClassesQueryResult, FieldQueryResult, JvmInfo,
@@ -34,10 +35,11 @@ pub use inject::{InjectAction, InjectHook, InjectPoint};
 pub use jvm::JvmType;
 pub use module::{Module, ModuleContext, module_provider};
 pub use plugin::PluginContext;
+pub use shared::SharedState;
 
 pub use jni;
 pub use mocha_plugin_macros::{
-    mocha_inject, mocha_java, mocha_jvm, mocha_jvm_class, mocha_native, mocha_plugin,
+    mocha_inject, mocha_java, mocha_jvm, mocha_jvm_class, mocha_native, mocha_plugin, mocha_shared,
     register_injects, register_natives,
 };
 
@@ -74,6 +76,7 @@ pub mod __private {
         ABI_VERSION, MochaHostApi, MochaSlice, PluginDescriptor, PluginDescriptorFn, PluginInitFn,
         PluginShutdownFn, STATUS_ERROR, STATUS_OK,
     };
+    pub use crate::shared::bind_shared_state_thunk;
     pub use serde_json;
 
     use crate::NativeError;
