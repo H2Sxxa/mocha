@@ -1,7 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     slice,
 };
 
@@ -48,8 +48,11 @@ pub(crate) fn run(
 ) -> Result<(), MochaError> {
     let manifest_path = resolve_manifest_path(&path)?;
     let meta = load_crate_metadata(&manifest_path, offline)?;
+    let profile = if release { "release" } else { "debug" };
+    eprintln!("==> building {} ({profile})...", meta.package_name);
     let cdylib_path = build_cdylib(&manifest_path, &meta.package_name, release, offline)?;
 
+    eprintln!("==> synthesizing JVM classes from {}...", cdylib_path.display());
     let (raw_jar, has_natives) = invoke_cdylib_pack(&cdylib_path, &meta.lib_name)?;
     let mut jar = JarBuilder::from_bytes(&raw_jar)
         .map_err(|error| MochaError::InvalidInput(format!("invalid JAR from mocha_pack!: {error}")))?;
@@ -64,6 +67,10 @@ pub(crate) fn run(
             )));
         }
         resource_count = add_dir_entries(&mut jar, &resources_dir, &resources_dir)?;
+        eprintln!(
+            "==> merged {resource_count} resource file(s) from {}",
+            resources_dir.display()
+        );
     }
 
     let mut bundled_natives = Vec::new();
@@ -133,8 +140,13 @@ pub(crate) fn run(
     jar.write(&out_path).map_err(|error| {
         MochaError::InvalidInput(format!("failed to write {}: {error}", out_path.display()))
     })?;
+    let jar_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
 
-    println!("packed {}", out_path.display());
+    println!(
+        "packed {} ({:.1} KiB)",
+        out_path.display(),
+        jar_size as f64 / 1024.0
+    );
     if has_natives {
         println!("  native library : {}", cdylib_path.display());
     } else {
@@ -270,7 +282,9 @@ fn build_cdylib(
     let mut cmd = Command::new("cargo");
     cmd.args(["build", "--manifest-path"])
         .arg(manifest_path)
-        .args(["--lib", "--message-format=json"]);
+        .args(["--lib", "--message-format=json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
     if release {
         cmd.arg("--release");
     }
@@ -279,10 +293,8 @@ fn build_cdylib(
     }
     let output = cmd.output()?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(MochaError::InvalidInput(format!(
-            "cargo build failed for `{package_name}`:\n{}",
-            stderr.trim()
+            "cargo build failed for `{package_name}`"
         )));
     }
 
