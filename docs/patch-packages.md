@@ -52,7 +52,7 @@ Each stage has:
 - `mode`: accepted as `runtime` or `precompiled` stage metadata. The current
   execution path uses the runtime transform pipeline for both values.
   `provision` marks a stage that defines generated classes instead of
-  transforming existing ones; see [Provisioning](provisioning.md).
+  transforming existing ones; see [Provision Stages](#provision-stages).
 - `options`: arbitrary JSON included in the stage description passed to plugin
   engines.
 - `imports`: reserved for module binding metadata. It is validated but not
@@ -70,8 +70,8 @@ they are not indexed as overlays.
 
 Provisioned classes may declare native methods in `provision.json`. The agent
 binds them to plugin-provided Rust handlers with `RegisterNatives`; see
-[Provisioning](provisioning.md#native-methods) and
-[Plugins](plugins.md#native-handlers).
+[Provision Stages](#provision-stages) and the
+[Plugin Authoring Guide](plugin/02-native-and-inject.md).
 
 - Duplicate internal class names anywhere in the package are an error.
 - The class file major version and member counts are available through
@@ -245,6 +245,52 @@ JVM already has a suitable ASM-based workflow. The native engine has no Java or
 ASM runtime dependency. The ASM engine computes stack-map frames with ASM and
 resolves common superclasses through the thread context class loader, falling
 back to `java/lang/Object` when a type cannot be loaded.
+
+## Provision Stages
+
+Provision stages define new helper classes at runtime via `JNIEnv::DefineClass`
+instead of transforming existing ones. Note that for pure `#[mocha_native]`
+bridge classes, `mocha-agent` synthesizes and binds them automatically in
+memory—you only need an explicit `provision` stage for custom generated classes
+(e.g., `#[mocha_jvm_class]` or `#[mocha_shared]`).
+
+```json
+{
+  "id": "bridge",
+  "order": 10,
+  "engine": "provision",
+  "mode": "provision",
+  "entry": "provision.json"
+}
+```
+
+Example `provision.json`:
+
+```json
+{
+  "host": "com/example/Main",
+  "classes": [
+    {
+      "name": "mocha/generated/Helper",
+      "asset": "classes/mocha/generated/Helper.chocolate",
+      "natives": [
+        { "name": "hello", "descriptor": "()Ljava/lang/String;" }
+      ]
+    }
+  ]
+}
+```
+
+- `host`: internal name of an already-loaded class whose `ClassLoader` receives
+  the defined class (omit for the bootstrap loader; may be overridden per class).
+- `classes[].asset`: package-relative path with `.chocolate` extension (so it
+  is not indexed as a `.class` overlay).
+- `classes[].natives`: every `ACC_NATIVE` method declared by the classfile;
+  bound via `RegisterNatives` against handlers registered by plugins.
+- Repeated applies skip classes already defined by this agent.
+
+In Rust, `mocha_bytecode::PatchBuilder::provision` + `ClassBuilder` emit
+`mocha.json`, `provision.json`, and `.chocolate` assets automatically.
 
 ## Stage Composition
 

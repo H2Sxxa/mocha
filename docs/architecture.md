@@ -1,153 +1,132 @@
 # Architecture
 
-Mocha is split into a CLI, a core library, a JVMTI agent, a plugin ABI crate,
-a bytecode crate, and external plugins.
+Mocha is organized as a Rust workspace split into CLI, core library, JVMTI
+agent, bytecode engine, plugin ABI/macros/SDK, and external plugins.
+
+## Workspace Crates
+
+| Crate | Role |
+| --- | --- |
+| `crates/mocha-cli` | CLI (`sniff`, `check`, `apply`, `launch`, `doctor`, `plugin`, `init`). |
+| `crates/mocha-core` | Process discovery, patch loading & SHA-256 hashing, control channel (`mocha-control/v1`), and backends (`native-agent`, `jdwp`, `mock`). |
+| `crates/mocha-patch-schema` | Shared `mocha.patch/v1` manifest and stage schema types. |
+| `crates/mocha-bytecode` | Fluent `ClassBuilder` / `CodeBuilder` synthesis, `ClassPatcher` native bytecode editor, and `PluginPackageBuilder`. |
+| `crates/mocha-agent` | Native JVMTI agent (`cdylib`) running inside the target JVM. |
+| `crates/mocha-plugin-abi` | Versioned C ABI (`ABI_VERSION = 1`) between agent and external plugins. |
+| `crates/mocha-plugin-macros` | Proc-macros (`#[mocha_plugin]`, `#[mocha_native]`, `#[mocha_inject]`, `#[mocha_jvm]`, `#[mocha_jvm_class]`, `#[mocha_jvm_inject]`, `#[mocha_shared]`, `#[mocha_java]`). |
+| `crates/mocha-plugin-sdk` | Safe Rust authoring layer wrapping `mocha-plugin-abi` and re-exporting `mocha-plugin-macros`. |
+| `plugins/mixin` | Pure-Java `@Mixin` / `@Inject` / `@Redirect` / `@ModifyReturnValue` / `@Overwrite` engine plugin. |
+| `plugins/asm` | External ASM engine plugin backed by a JVM host class. |
+| `examples/plugin-template` | Starter plugin demonstrating native handlers, custom engine, module, and `PluginPackageBuilder`. |
+
+## Agent Layered Architecture (`mocha-agent`)
+
+`mocha-agent` follows a strict acyclic module DAG:
 
 ```text
-mocha-cli
-  -> mocha-core
-       discovery
-       patch loading and hashing
-       control server
-       backends
-
-mocha-agent
-  -> mocha-core
-  -> mocha-plugin-abi
-  -> mocha-bytecode
-       JVMTI hooks
-       transform pipeline
-       built-in native engine
-       class/member query module
-       provisioning
-       plugin host
-
-mocha-bytecode
-  -> ristretto_classfile
-       classfile synthesis
-       native bytecode editing
-
-plugins/asm
-  -> mocha-plugin-abi
-       ASM engine backed by a JVM host class
-
-external plugin
-  -> mocha-plugin-abi
-       custom engines and module providers
+lifecycle/   (Agent_OnLoad, Agent_OnAttach, control handshake, apply orchestration)
+    │
+    ▼
+transform/   (ClassFileLoadHook, persistent pipeline, provisioning, dynamic native bridges)
+    │
+    ▼
+plugin/      (cdylib loader, dependency topo-sort, Engine & Module host adapters)
+    │
+    ├──► engine/    (built-in `native` bytecode engine)
+    ├──► builtins/  (shared ABI glue, `mocha/query` bounded index, `mocha/runtime`)
+    │
+    ▼
+jvm/         (JVMTI/JNI wrappers, agent global state, `mocha.agent.*` system properties)
 ```
 
-## Crates
+## Execution Paths
 
-- `mocha-cli`: command parsing, target discovery presentation, patch
-  validation, launch, and apply commands.
-- `mocha-patch-schema`: shared `mocha.patch/v1` manifest and stage schema types
-  consumed by both `mocha-core` and `mocha-bytecode`.
-- `mocha-core`: shared models, classfile parsing, patch package loading,
-  process discovery, control-channel framing, and backends.
-- `mocha-agent`: the JVMTI agent, startup and attach entry points (`startup.rs`,
-  `attach.rs`, `apply.rs`, `state.rs`), persistent class hook, transform
-  pipeline, built-in native engine, class/member query module, provisioning, and
-  plugin host.
-- `mocha-bytecode`: fluent classfile synthesis and the native class patcher
-  used to generate classes and splice instructions without compiling Java.
-- `mocha-plugin-abi`: the versioned C ABI used by external plugins.
-- `mocha-plugin-sdk`: safe Rust authoring layer for native handlers, engines,
-  and module providers.
-- `plugins/asm`: the ASM engine packaged as an external plugin.
-- `examples/plugin-template`: a distributable plugin template using
-  `mocha-plugin-sdk` with a build script that generates patch assets and a
-  sample harness.
-
-## Apply Path
+### Apply Path (Launch & Attach)
 
 ```text
 CLI
-  load patch directory
-  compute content hash
-  sniff target
-  select backend
-  open loopback control channel
-       |
-       v
-agent
-  read package frame
-  load plugins
-  prepare stages in order
-  define generated classes
-  bind declared native methods
-  register/update ClassFileLoadHook
-  retransform loaded target classes
-  publish agent state
-       |
-       v
+  load patch directory -> compute SHA-256 content hash
+  sniff target & select backend -> open loopback control channel
+       │
+       ▼ (mocha-control/v1)
+mocha-agent
+  receive package frame (or run plugin-only OnLoad)
+  load plugins & topologically sort `requires`
+  prepare stages in `order` sequence
+  define provisioned classes & synthesize missing native bridge classes
+  bind declared native methods via RegisterNatives
+  install/update persistent ClassFileLoadHook
+  retransform already-loaded target classes
+  publish `mocha.agent.*` JVM system properties
+       │
+       ▼
 CLI
   print apply report
 ```
 
-## Transform Path
+### Transform Path
 
 ```text
 ClassFileLoadHook
   -> current class bytes
-  -> optional class overlay
-  -> stage 1 engine
-  -> stage 2 engine
-  -> ...
-  -> replacement bytes or original bytes
+  -> optional class overlay (.class)
+  -> stage 1 engine -> stage 2 engine -> ...
+  -> replacement bytes (or unchanged)
 ```
 
-The built-in native engine edits class bytes in Rust. Plugin engines receive
-class bytes plus the current `JNIEnv`; the ASM plugin uses that environment to
-call its JVM host class.
-
-## Native Bridge Path
+### Native Bridge Path
 
 ```text
 plugin author
-  -> safe Rust handler
-  -> mocha-plugin-sdk
-  -> generated extern "system" thunk
-  -> mocha-plugin-abi
-  -> host.register_native
+  -> #[mocha_native] / #[mocha_inject] / #[mocha_shared]
+  -> mocha-plugin-sdk generates panic-safe extern "system" JNI thunk
+  -> host.register_native(class, method, descriptor, fn_ptr)
 
-provision stage
-  -> ClassBuilder declares native methods
-  -> PatchBuilder writes `natives` metadata
-  -> agent DefineClass
-  -> agent retains a GlobalRef to the jclass
-  -> agent RegisterNatives
-  -> Java invokes the native method
-  -> generated thunk converts arguments
-  -> safe Rust handler runs
+agent apply
+  -> DefineClass (explicit provision.json or auto-synthesized bridge class)
+  -> retain GlobalRef to jclass
+  -> RegisterNatives (idempotent per (class, method, descriptor))
 ```
 
-The classfile carries standard `ACC_NATIVE` methods; the `natives` list in
-`provision.json` tells the agent which methods to bind. The agent keeps
-provisioned classes alive through global references so repeated applies can
-rebind handlers without defining the class again. Native registration is
-idempotent per `(class, method, descriptor)`: registering the same key again
-replaces the function pointer, which is how patch re-application updates a
-handler without unloading the plugin library.
+## Published Agent State
 
-`mocha-plugin-sdk` is the authoring layer: it maps Rust argument and return
-types to JVM descriptors, catches panics, converts `Result::Err` into Java
-exceptions, and hides `JNIEnv` unless a handler asks for `NativeContext`. The
-raw ABI stays available for engine plugins and unusual JNI signatures.
+After a successful apply, the agent publishes JVM system properties via
+`crates/mocha-agent/src/jvm/state.rs`:
 
-## State
-
-After a successful apply, the agent publishes:
-
-- `mocha.agent.mode`
+- `mocha.agent.mode` (`startup` or `attach`)
 - `mocha.agent.persistent`
 - `mocha.agent.status`
 - `mocha.agent.patch_id`
 - `mocha.agent.patch_hash`
 - `mocha.agent.version`
 
-`publish_state()` and `publish_failure()` in `crates/mocha-agent/src/state.rs`
-write these properties through the JVM system properties API.
-`mocha.agent.patch_id` comes from `PatchPackage.id`; `mocha.agent.patch_hash`
-comes from `PatchPackage.content_hash`. A failed apply clears both values.
-Discovery reads these properties to show active state and to reuse an already
-applied package.
+A failed apply clears `patch_id` and `patch_hash`. `mocha sniff` and
+`mocha/runtime` read these properties to inspect active state and avoid
+redundant reapplies.
+
+## Versioned Contracts
+
+Mocha maintains three independently versioned contracts:
+
+| Contract | Marker | Source of Truth |
+| --- | --- | --- |
+| Patch package | `mocha.patch/v1` | `crates/mocha-patch-schema` |
+| Agent control channel | `mocha-control/v1` | `crates/mocha-core/src/control/versions/v1.rs` |
+| Plugin C ABI | `ABI_VERSION = 1` | `crates/mocha-plugin-abi/src/versions/v1.rs` |
+
+**Versioning Policy:**
+
+1. Published versions are frozen; breaking layout changes introduce `v2.rs` and
+   new exported symbols (e.g. `mocha_plugin_init_v2`).
+2. Crate roots re-export the latest version; callers needing a pinned layout
+   import `versions::v1` directly.
+3. Unknown protocol or ABI versions fail fast with an explicit error.
+
+### Control Channel Framing (`mocha-control/v1`)
+
+1. CLI listens on `tcp://127.0.0.1:<port>/<token>`.
+2. Agent connects and sends `mocha-control/v1 <token>`.
+3. CLI validates the token and streams the package frame: big-endian file count,
+   followed per file by big-endian path length, UTF-8 relative path, big-endian
+   byte length, and raw bytes (rejecting absolute or `..` paths).
+4. Agent replies with a big-endian JSON length + serialized `ControlResult`.

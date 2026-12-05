@@ -73,34 +73,32 @@ for a complete working example.
 > library (`target/release/<lib>.dll`/`.so`/`.dylib`) next to `plugin.json` in
 > your release workflow.
 
-## 3. Validate the Patch Package
+## 3. Validate the Patch & Inspect the Plugin
 
 ```sh
 mocha check path/to/package/patch
+mocha plugin target/debug/my_mocha_plugin.dll
 ```
 
 `mocha check` validates `mocha.json`, checks stage ordering and entries, and
-prints the deterministic package content hash.
+prints the deterministic package content hash. `mocha plugin` verifies the
+exported `mocha_plugin_descriptor_v1` offline without starting a JVM.
 
 ## 4. Verify Launch and Attach
 
 ### Launch mode (startup `-agentpath`)
 
 ```sh
-mocha \
-  --agent-lib target/debug/mocha_agent.dll \
-  --plugin target/debug/my_mocha_plugin.dll \
-  launch --patch path/to/package/patch -- \
+mocha -p target/debug/my_mocha_plugin.dll \
+  launch path/to/package/patch -- \
   -cp path/to/classes com.example.Main
 ```
 
 ### Attach mode (live JVM `RetransformClasses`)
 
 ```sh
-mocha \
-  --agent-lib target/debug/mocha_agent.dll \
-  --plugin target/debug/my_mocha_plugin.dll \
-  apply --pid <PID> --patch path/to/package/patch --backend native-agent
+mocha -p target/debug/my_mocha_plugin.dll \
+  apply <PID|keyword> path/to/package/patch --backend native-agent
 ```
 
 ## 5. Release Checklist

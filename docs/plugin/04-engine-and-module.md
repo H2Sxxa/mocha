@@ -112,7 +112,9 @@ impl Module for InfoModule {
 
 `HostClient::call_module` automatically copies and releases host-returned values
 via an RAII guard, and `ModuleScope` models JVM-level scopes (`Global`,
-`ClassLoader`, or `Custom(u32)`).
+`ClassLoader`, or `Custom(u32)`). In addition to `mocha/query`, the host also
+exposes `mocha/runtime` (`info`, `agent`, `process`, `jvm`, `property`, `env`)
+for inspecting agent state, OS launch environment, and JVM system properties.
 
 ## 3. Pure-Java Mixin Plugin (`plugins/mixin`)
 

@@ -32,17 +32,15 @@ The native agent is a JVMTI agent built as a Rust `cdylib`.
 `mocha launch` starts the JVM with:
 
 ```text
--agentpath:<agent> =control=<loopback-endpoint>,plugin=<path>,...
+-agentpath:<agent>=control=<loopback-endpoint>,plugin=<path>,...
 ```
 
-`Agent_OnLoad` validates the options, stores the control endpoint, and waits for
-`VM_INIT`. At VM initialization it connects back to the CLI, receives the patch
-package, prepares the transform pipeline, and registers a persistent
-`ClassFileLoadHook`.
+When no patch directory is passed (plugin-only startup), `control=` is omitted
+and `Agent_OnLoad` loads plugins and installs the persistent hook directly.
 
 ### Attach mode
 
-`mocha apply --backend native-agent` first prefers:
+`mocha apply <target> <patch> --backend native-agent` first prefers:
 
 ```text
 jcmd <pid> JVMTI.agent_load <agent> control:<endpoint>,plugin:<path>
@@ -108,10 +106,11 @@ use the full transform instruction set because they are loaded through the
 class-file hook rather than retransformed.
 
 Class metadata observed by the hook is also recorded in the built-in
-`mocha/query` module. Plugin modules and language runtimes can query class
+`mocha/query` module (alongside `mocha/runtime` for agent/process/JVM
+environment inspection). Plugin modules and language runtimes can query class
 existence, loaders, superclass/interfaces, and method or field signatures to
-implement APIs such as `require("loader/item")`. The ASM engine is an external
-plugin; the built-in `native` engine has no Java toolchain dependency.
+implement loader-facing APIs. The ASM engine is an external plugin; the
+built-in `native` engine has no Java toolchain dependency.
 
 ### Stack-map recomputation
 

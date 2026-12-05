@@ -2,13 +2,12 @@
 
 ## Requirements
 
-- A Rust toolchain that supports Rust 2024 edition.
-- JDK 8 or newer with `java`, `jps`, and `jcmd`.
-- `JAVA_HOME` set, or explicit paths passed through `--java`, `--jps`,
-  `--jcmd`, and `--agent-lib`.
+- Rust toolchain supporting Rust 2024 edition.
+- JDK 8 or newer with `java`, `jps`, and `jcmd` (`JAVA_HOME` set, or explicit
+  `--java` / `--jps` / `--jcmd`).
 
-Building the ASM plugin requires `javac` and `jar`, because it compiles a JVM
-host class. The native agent itself has no Java toolchain dependency.
+Building `plugins/asm` also requires `javac` and `jar` (for its JVM host
+class). `mocha-agent` and `plugins/mixin` have no Java build-time dependency.
 
 ## Build
 
@@ -16,127 +15,102 @@ host class. The native agent itself has no Java toolchain dependency.
 cargo build --workspace
 ```
 
-The debug build produces:
+Key outputs under `target/debug` (or `target/release`):
 
-- `target/debug/mocha` (`mocha.exe` on Windows): the CLI.
-- `target/debug/mocha_agent.dll` / `libmocha_agent.so` /
-  `libmocha_agent.dylib`: the native agent.
-- `target/debug/mocha_asm_plugin.dll` / `.so` / `.dylib`: the ASM engine
-  plugin.
-- `target/debug/mocha_plugin_template.dll` / `.so` / `.dylib`: the plugin
-  template `cdylib`.
+- `mocha` (`mocha.exe` on Windows) — CLI
+- `mocha_agent.dll` / `libmocha_agent.so` / `libmocha_agent.dylib` — JVMTI agent
+- `mocha_mixin_plugin.*` — pure-Java Mixin engine plugin
+- `mocha_asm_plugin.*` — ASM engine plugin
+- `mocha_plugin_template.*` — starter plugin template
 
-The CLI looks for the agent library next to its own executable. If the agent
-is stored elsewhere, pass `--agent-lib <path>` or set `MOCHA_AGENT_LIB`.
+The CLI resolves `mocha_agent` next to its own executable, or via `--agent-lib`
+/ `MOCHA_AGENT_LIB`.
 
-## Start from the Plugin Template
+## Environment Check
 
-`examples/plugin-template` is a complete plugin project with a `build.rs` that
-generates the patch, sample harness, and package metadata:
-
-```powershell
-cargo build -p mocha-plugin-template
+```sh
+mocha doctor
 ```
 
-The generated assets are under the package's `OUT_DIR` by default. Set
-`MOCHA_PLUGIN_TEMPLATE_OUT` to choose a stable output directory. The final
-plugin `cdylib` still has to be copied by your release job because `build.rs`
-runs before linking. See [Plugins](plugins.md#plugin-template) for the layout.
+Checks local `java`, `jps`, `jcmd`, the resolved `mocha_agent` library, and any
+plugins configured via `-p/--plugin` or `MOCHA_PLUGINS`.
 
 ## Discover Running JVMs
 
 ```sh
-mocha sniff
-```
-
-Inspect one process and emit machine-readable output:
-
-```sh
+mocha sniff                 # list all running JVMs
+mocha sniff minecraft       # case-insensitive filter by main class or args
 mocha sniff --pid 1234 --json
 ```
 
-The report includes the main class, Java version, JVM name and vendor, JDWP and
-JMX endpoints, Attach/JVMTI support, active Mocha agent state, and the backends
-that can be used for that process.
+The report includes the main class, Java version, JVM name/vendor, JDWP/JMX
+endpoints, Attach/JVMTI support, active Mocha agent state, and usable backends.
 
-## Validate a Patch
+## Validate a Patch & Inspect Plugins
 
 ```sh
-mocha check target/plugin-template-package/patch
+mocha check path/to/patch
+mocha plugin path/to/plugin.dll          # or a directory of plugins
+mocha plugin path/to/plugin.dll --json
 ```
 
-`check` parses `mocha.json`, validates class files, prints their metadata, and
-shows the ordered stages in the package.
+`check` validates `mocha.json`, class overlays, stages, and prints the
+deterministic SHA-256 content hash. `plugin` reads `mocha_plugin_descriptor_v1`
+offline without starting a JVM.
 
-## Apply a Patch to a Running JVM
+## Apply a Patch to a Running JVM (Attach)
+
+Target a JVM by PID or unique main-class keyword:
 
 ```sh
-mocha apply --pid 1234 --patch target/plugin-template-package/patch --backend auto
+mocha apply 1234 path/to/patch
+mocha apply MyServer path/to/patch
+mocha -p path/to/plugin.dll apply MyServer path/to/patch -f
 ```
 
-`auto` prefers the native agent and falls back to JDWP when possible. Patch
-stages require the native agent:
+- `--backend auto` (default) prefers `native-agent` and falls back to `jdwp`
+  for overlay-only packages.
+- If the target already has the same patch content hash active, Mocha reuses it
+  unless `-f/--force` is passed.
+- Explicit flags (`--pid <PID> --patch <DIR>`) remain supported.
+
+## Launch a JVM with the Agent (Startup)
 
 ```sh
-mocha apply --pid 1234 --patch target/plugin-template-package/patch --backend native-agent
-```
-
-If the same patch content hash is already active, Mocha reports that the
-loaded agent is being reused instead of applying the package again.
-
-## Launch a JVM with the Agent
-
-```sh
-mocha --plugin target/debug/mocha_plugin_template.dll \
-  launch --patch target/plugin-template-package/patch --java "$JAVA_HOME/bin/java" -- \
+# With a patch directory (and optional plugins)
+mocha -p target/debug/mocha_plugin_template.dll \
+  launch target/plugin-template-package/patch -- \
   -cp target/plugin-template-package/sample/classes mocha.template.Harness
+
+# Plugin-only startup (no patch directory required)
+mocha -p target/debug/my_plugin.dll launch -- -jar app.jar
 ```
 
-On Windows:
-
-```powershell
-.\target\debug\mocha.exe `
-  --agent-lib .\target\debug\mocha_agent.dll `
-  --plugin .\target\debug\mocha_plugin_template.dll `
-  launch --patch .\target\plugin-template-package\patch `
-  --java "$env:JAVA_HOME\bin\java.exe" -- `
-  -cp .\target\plugin-template-package\sample\classes mocha.template.Harness
-```
-
-The harness prints `template engine: patched Host.message()`, `hello=hello from template`,
-`add=42`, `echo=rust:mocha`, and `version=0.1.0`, exercising the provisioned native
-bridge and the custom engine together. See [Provisioning](provisioning.md) and
-[Plugins](plugins.md) for the package and ABI details.
-
-## Load an External Plugin
+## Scaffold a New Plugin
 
 ```sh
-mocha --plugin path/to/plugin.dll sniff
-mocha --plugin path/to/plugin.dll apply --pid 1234 --patch path/to/patch
+mocha init my-plugin --id acme.my-plugin
 ```
 
-The agent receives the same plugin paths through its `plugin=` option.
-`MOCHA_PLUGIN_PATH` may also be used; entries are joined with the platform path
-separator.
+Generates a minimal `cdylib` crate with `Cargo.toml` and `src/lib.rs` ready to
+build. For a full example including `build.rs` packaging, see
+`examples/plugin-template` and the [Plugin Authoring Guide](plugin/README.md).
 
-## Common Options
+## Global Options & Environment Variables
 
-- `--java <path>`: Java executable used for launching and Attach API helpers.
-- `--jps <path>`: explicit `jps` executable.
-- `--jcmd <path>`: explicit `jcmd` executable.
-- `--agent-lib <path>`: explicit native agent library.
-- `--plugin <path>`: plugin library or directory. May be repeated.
-- `--timeout-ms <milliseconds>`: JDWP connection timeout for `apply`.
-- `--wait-result-ms <milliseconds>`: time allowed for the startup agent control
-  channel during `launch`.
+| Option | Env Fallback | Purpose |
+| --- | --- | --- |
+| `--agent-lib <path>` | `MOCHA_AGENT_LIB` | Path to `mocha_agent` library |
+| `-p, --plugin <path>` | `MOCHA_PLUGINS` / `MOCHA_PLUGIN_PATH` | Plugin library or directory (repeatable; env uses OS path separator) |
+| `--java <path>` | `JAVA_HOME` | Java executable for `launch` and Attach helper |
+| `--jps <path>` | `JAVA_HOME` | `jps` executable |
+| `--jcmd <path>` | `JAVA_HOME` | `jcmd` executable |
 
 ## Attach Troubleshooting
 
-- `jcmd` must be able to see the target JVM. On Unix, the caller may need to
-  run as the same user as the target process.
-- JDK 8 attach uses `lib/tools.jar`. A later JDK uses the `jdk.attach` module
-  and normally does not need `tools.jar`.
-- If `JVMTI.agent_load` is not available, Mocha falls back to the embedded
-  Attach API helper.
-- The native agent's control channel binds to loopback and requires the
-  per-apply token generated by the CLI.
+- `jcmd` must be able to see the target JVM (on Unix, run as the same user).
+- JDK 8 attach uses `lib/tools.jar`; JDK 9+ uses the `jdk.attach` module.
+- If `JVMTI.agent_load` is unavailable, Mocha falls back to its embedded Attach
+  API helper.
+- The agent control channel binds to `127.0.0.1` and requires a per-invocation
+  random token.

@@ -2,9 +2,15 @@
 
 ## 1. Create a `cdylib` Crate
 
-Mocha loads external plugins as platform dynamic libraries (`.dll`, `.so`, or
-`.dylib`) inside the target JVM process. Configure your crate with
-`crate-type = ["cdylib"]`:
+You can scaffold a minimal plugin crate in one command:
+
+```sh
+mocha init my-mocha-plugin --id acme.my-plugin
+```
+
+Or create it manually. Mocha loads external plugins as platform dynamic
+libraries (`.dll`, `.so`, or `.dylib`) inside the target JVM process; configure
+your crate with `crate-type = ["cdylib"]`:
 
 ```toml
 [package]
@@ -76,13 +82,15 @@ fn init(context: &PluginContext<'_>) -> Result<(), NativeError> {
 > already-initialized plugins by calling their shutdown hooks, and surfaces the
 > error message back to the CLI.
 
-## 3. Build and Pass to Mocha
+## 3. Build, Inspect, and Pass to Mocha
 
 ```sh
 cargo build -p my-mocha-plugin
-mocha --plugin target/debug/my_mocha_plugin.dll sniff
+mocha plugin target/debug/my_mocha_plugin.dll
+mocha -p target/debug/my_mocha_plugin.dll sniff
 ```
 
-You can repeat `--plugin <path>` (file or directory) or set `MOCHA_PLUGIN_PATH`.
+You can repeat `-p` / `--plugin <path>` (file or directory) or set
+`MOCHA_PLUGINS` / `MOCHA_PLUGIN_PATH`.
 
 Next: [Step 2: Native Handlers & `#[mocha_inject]`](02-native-and-inject.md).
