@@ -22,7 +22,7 @@ pub(super) enum Binding {
 #[derive(Clone)]
 pub(super) struct SiblingMethod {
     pub(super) owner: String,
-    pub(super) descriptor: String,
+    pub(super) descriptor: TokenStream2,
     pub(super) return_type: JvmValType,
 }
 

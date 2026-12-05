@@ -86,7 +86,7 @@ pub fn on_milestone_tick(tick: i64) { eprintln!("milestone tick: {tick}"); }
 #[jvm(EventBusSubscriber { modid: "mocha_demo" })]
 pub mod mod_events {
     #[jvm(SubscribeEvent)]
-    pub fn on_server_tick(_event: Object) {
+    pub fn on_server_tick(_event: ServerTickEventPost) {
         if super::ModConfig::enabled() {
             let next: i64 = super::ModConfig::tick_count() + 1i64;
             super::ModConfig::set_tick_count(next);
@@ -127,6 +127,7 @@ mocha pack examples/neoforge-mod --release
 ## CLI Commands
 
 - **`mocha pack [DIR] [--release] [--native <os-arch>=<path>]`** — build a `mocha-jvm` `cdylib` and package a standalone `.jar` from `[package.metadata.mocha]`.
+- **`mocha bindgen <INPUTS>... [-o <DIR|FILE.rs>] [--crate-name <NAME>] [--filter <PREFIX>]`** — generate strongly-typed, proc-macro-free Rust bindings from one or more `.jar` / `.class` inputs.
 - **`mocha doctor`** — check local `java` / `jps` / `jcmd`, `mocha_agent`, and `MOCHA_PLUGINS`.
 - **`mocha sniff [FILTER]`** — discover running JVMs (supports keyword filter, `--pid`, `--json`).
 - **`mocha check <PATCH>`** — validate `mocha.json`, class overlays, stages, and SHA-256 hash.
@@ -161,6 +162,7 @@ cargo build -p mocha-cli -p mocha-agent
 - [Getting Started](docs/getting-started.md) — build, CLI commands, discovery, launch, and attach
 - [Architecture](docs/architecture.md) — workspace crates, layered agent DAG, execution paths, and versioned contracts
 - [Patch Packages Guide](docs/patch/README.md) — 3-step guide for `mocha.patch/v1`, `.chocolate` files, `PatchBuilder` / `PluginPackageBuilder`, and the `native` bytecode DSL
+- [Generated Java Bindings (`mocha bindgen`)](docs/bindgen.md) — generate strongly-typed, proc-macro-free Rust bindings and standalone binding crates from one or more `.jar` / `.class` inputs
 - [Cookbook](docs/cookbook/README.md) — focused recipes for Access Widening, `QueryClient` / `RuntimeClient`, and `plugins/mixin`
 - [Plugins & Host ABI](docs/plugins.md) — plugin loading, C ABI v1, and built-in `mocha/query` & `mocha/runtime` modules
 - [Backends](docs/backends.md) — discovery, native-agent startup/attach, stack-map recomputation, and JDWP

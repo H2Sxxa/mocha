@@ -87,29 +87,70 @@ pub(crate) fn parse_val_type(ty: &Type) -> syn::Result<JvmValType> {
     let Type::Path(path) = ty else {
         return Err(syn::Error::new_spanned(
             ty,
-            "expected one of (), bool, i32, i64, f32, f64, &str, String, or Object",
+            "expected a JVM primitive, String, Array<T>, or Java class type path",
         ));
     };
-    let Some(ident) = path.path.get_ident() else {
+    if let Some(ident) = path.path.get_ident() {
+        return match ident.to_string().as_str() {
+            "bool" | "i8" | "i16" | "u16" | "i32" => Ok(JvmValType::Int),
+            "i64" => Ok(JvmValType::Long),
+            "f32" => Ok(JvmValType::Float),
+            "f64" => Ok(JvmValType::Double),
+            "String" => Ok(JvmValType::StringRef),
+            _ => Ok(JvmValType::Ref),
+        };
+    }
+    Ok(JvmValType::Ref)
+}
+
+/// Emits a `String` expression representing the exact JVM field/parameter type
+/// descriptor for `ty` (e.g. `"Z"`, `"I"`, `"Ljava/lang/String;"`, `"[I"`, or
+/// `format!("L{};", Player::CLASS_NAME)`).
+pub(crate) fn type_descriptor_tokens(ty: &Type) -> syn::Result<TokenStream2> {
+    if let Type::Reference(reference) = ty
+        && let Type::Path(path) = reference.elem.as_ref()
+        && path.path.is_ident("str")
+    {
+        return Ok(quote!(::std::string::String::from("Ljava/lang/String;")));
+    }
+    if let Type::Tuple(tuple) = ty
+        && tuple.elems.is_empty()
+    {
+        return Ok(quote!(::std::string::String::from("V")));
+    }
+    let Type::Path(type_path) = ty else {
         return Err(syn::Error::new_spanned(
             ty,
-            "expected one of (), bool, i32, i64, f32, f64, &str, String, or Object",
+            "expected a JVM primitive, String, Array<T>, or Java class type path",
         ));
     };
-    match ident.to_string().as_str() {
-        "i32" | "bool" => Ok(JvmValType::Int),
-        "i64" => Ok(JvmValType::Long),
-        "f32" => Ok(JvmValType::Float),
-        "f64" => Ok(JvmValType::Double),
-        "String" => Ok(JvmValType::StringRef),
-        "Object" | "Ref" => Ok(JvmValType::Ref),
-        other => Err(syn::Error::new_spanned(
-            ty,
-            format!(
-                "unsupported #[mocha_jvm] type `{other}`; use (), bool, i32, i64, f32, f64, &str, String, or Object"
-            ),
-        )),
+    if let Some(ident) = type_path.path.get_ident() {
+        let lit = match ident.to_string().as_str() {
+            "bool" => Some("Z"),
+            "i8" => Some("B"),
+            "i16" => Some("S"),
+            "u16" => Some("C"),
+            "i32" => Some("I"),
+            "i64" => Some("J"),
+            "f32" => Some("F"),
+            "f64" => Some("D"),
+            "String" => Some("Ljava/lang/String;"),
+            "Object" | "Ref" => Some("Ljava/lang/Object;"),
+            _ => None,
+        };
+        if let Some(desc) = lit {
+            return Ok(quote!(::std::string::String::from(#desc)));
+        }
     }
+    if let Some(last) = type_path.path.segments.last()
+        && last.ident == "Array"
+        && let syn::PathArguments::AngleBracketed(args) = &last.arguments
+        && let Some(syn::GenericArgument::Type(elem_ty)) = args.args.first()
+    {
+        let elem_desc = type_descriptor_tokens(elem_ty)?;
+        return Ok(quote!(::std::format!("[{}", #elem_desc)));
+    }
+    Ok(quote!(::std::format!("L{};", #type_path::CLASS_NAME)))
 }
 
 pub(super) fn descriptor_type(expr: &Expr) -> syn::Result<JvmValType> {

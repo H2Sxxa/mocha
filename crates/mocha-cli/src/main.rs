@@ -81,11 +81,19 @@ fn run(cli: Cli) -> Result<(), MochaError> {
             offline,
         } => commands::pack::run(path, output, release, extra_natives, offline),
         Command::Bindgen {
-            input,
+            inputs,
             output,
             filters,
             crate_path,
             include_private,
-        } => commands::bindgen::run(input, output, filters, crate_path, include_private),
+            crate_name,
+        } => commands::bindgen::run(
+            inputs,
+            output,
+            filters,
+            crate_path,
+            include_private,
+            crate_name,
+        ),
     }
 }

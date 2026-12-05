@@ -43,6 +43,20 @@ pub use registry::{
 };
 pub use shared::SharedState;
 
+/// Zero-sized marker type representing `java.lang.Object` in `#[mocha_jvm]`
+/// and generated binding signatures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Object;
+
+impl Object {
+    pub const CLASS_NAME: &'static str = "java/lang/Object";
+}
+
+/// Zero-sized marker type representing a Java array (`T[]`) in `#[mocha_jvm]`
+/// and generated binding signatures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Array<T>(::core::marker::PhantomData<T>);
+
 pub use jni;
 pub use mocha_bytecode::{self, JarBuilder, JarError};
 pub use mocha_jvm_macros::{

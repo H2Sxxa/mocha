@@ -11,7 +11,7 @@ pub mod neoforge;
 
 use mocha_jvm::{mocha_jvm_class, mocha_native, mocha_shared};
 
-use crate::neoforge::{EventBusSubscriber, Mod, SubscribeEvent};
+use crate::neoforge::{EventBusSubscriber, Mod, ServerTickEventPost, SubscribeEvent};
 
 pub const MOD_ID: &str = "mocha_demo";
 
@@ -55,7 +55,7 @@ pub mod mod_events {
     /// Runs on every server tick inside the JVM (0 JNI on hot ticks; only dips
     /// into Rust every 1000 ticks).
     #[jvm(SubscribeEvent)]
-    pub fn on_server_tick(_event: Object) {
+    pub fn on_server_tick(_event: ServerTickEventPost) {
         if super::ModConfig::enabled() {
             let next: i64 = super::ModConfig::tick_count() + 1i64;
             super::ModConfig::set_tick_count(next);

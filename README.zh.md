@@ -68,7 +68,7 @@ pub fn on_milestone_tick(tick: i64) { eprintln!("milestone tick: {tick}"); }
 #[jvm(EventBusSubscriber { modid: "mocha_demo" })]
 pub mod mod_events {
     #[jvm(SubscribeEvent)]
-    pub fn on_server_tick(_event: Object) {
+    pub fn on_server_tick(_event: ServerTickEventPost) {
         if super::ModConfig::enabled() {
             let next: i64 = super::ModConfig::tick_count() + 1i64;
             super::ModConfig::set_tick_count(next);
@@ -102,6 +102,7 @@ mocha pack examples/neoforge-mod --release
 ## CLI 命令
 
 - **`mocha pack [DIR] [--release] [--native <os-arch>=<path>]`** — 编译 `mocha-jvm` `cdylib` 并按 `[package.metadata.mocha]` 打包单文件 `.jar`。
+- **`mocha bindgen <INPUTS>... [-o <DIR|FILE.rs>] [--crate-name <NAME>] [--filter <PREFIX>]`** — 从一个或多个 `.jar` / `.class` 生成无过程宏开销、带 IDE 补全的强类型 Rust 绑定。
 - **`mocha doctor`** — 诊断本机 `java` / `jps` / `jcmd`、`mocha_agent` 与 `MOCHA_PLUGINS`。
 - **`mocha sniff [FILTER]`** — 探测运行中 JVM（支持关键词过滤、`--pid`、`--json`）。
 - **`mocha check <PATCH>`** — 校验 `mocha.json`、类覆盖与确定性 SHA-256 哈希。
@@ -136,6 +137,7 @@ cargo build -p mocha-cli -p mocha-agent
 - [Getting Started](docs/getting-started.md) — 构建、CLI 命令、探测 JVM、Launch 与 Attach
 - [Architecture](docs/architecture.md) — Workspace 分层、Agent DAG、执行链路与版本契约
 - [Patch Packages 指南](docs/patch/README.md) — 3 步指南：`mocha.patch/v1`、`.chocolate` 说明、`PatchBuilder` 程序化生成与 `native` 字节码 DSL
+- [Java 绑定生成（`mocha bindgen`）](docs/bindgen.md) — 从一个或多个 `.jar` / `.class` 生成无过程宏开销的强类型 Rust 绑定与独立 binding crate
 - [Cookbook 实用配方](docs/cookbook/README.md) — Access Widening、`QueryClient` / `RuntimeClient` 与 `plugins/mixin` 专题用法
 - [Plugins & Host ABI](docs/plugins.md) — 插件加载、C ABI v1 与内置 `mocha/query` / `mocha/runtime` 模块
 - [Backends](docs/backends.md) — JVM 探测、Native Agent、栈映射重算与 JDWP

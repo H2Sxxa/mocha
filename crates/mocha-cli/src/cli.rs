@@ -142,10 +142,11 @@ pub(crate) enum Command {
         offline: bool,
     },
 
-    /// Generate typed Rust `#[mocha_java]` and `#[mocha_annotation]` bindings from a `.jar`, `.class`, or directory.
+    /// Generate typed Rust `#[mocha_java]` and `#[mocha_annotation]` bindings from `.jar` archives, `.class` files, or directories.
     Bindgen {
-        /// Path to a `.jar` archive, `.class` file, or directory of `.class` files.
-        input: PathBuf,
+        /// One or more `.jar` archives, `.class` files, or directories of `.class` files.
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
 
         /// Output `.rs` file (single-file) or directory (multi-file module tree, e.g. `src/bindings/`). Prints to stdout when omitted.
         #[arg(short = 'o', long)]
@@ -162,6 +163,10 @@ pub(crate) enum Command {
         /// Include non-public classes and members.
         #[arg(long)]
         include_private: bool,
+
+        /// Scaffold a standalone Cargo binding crate (`Cargo.toml` + `src/lib.rs`) at `-o <DIR>`.
+        #[arg(long, value_name = "NAME")]
+        crate_name: Option<String>,
     },
 }
 

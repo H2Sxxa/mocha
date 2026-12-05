@@ -14,7 +14,7 @@ use syn::{
 
 use native_block::LiftedNatives;
 use translator::{Binding, SiblingMethod, Translator};
-pub(crate) use types::{JvmValType, parse_val_type};
+pub(crate) use types::{JvmValType, parse_val_type, type_descriptor_tokens};
 
 enum ClassRef {
     Literal(LitStr),
@@ -113,11 +113,17 @@ pub(crate) fn expand_jvm_fn_with_natives(
     bridge_class: Option<String>,
 ) -> syn::Result<(TokenStream2, Vec<Ident>)> {
     let empty_siblings = HashMap::new();
-    expand_jvm_fn_with_siblings(function, &empty_siblings, bridge_class, MethodKind::Static)
+    expand_jvm_fn_with_siblings(
+        function,
+        &empty_siblings,
+        bridge_class,
+        MethodKind::Standalone,
+    )
 }
 
 enum MethodKind<'a> {
-    Static,
+    Standalone,
+    ClassStatic,
     Instance,
     Constructor(&'a TokenStream2),
 }
@@ -209,7 +215,7 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
         } else if has_receiver {
             MethodKind::Instance
         } else {
-            MethodKind::Static
+            MethodKind::ClassStatic
         };
         let (tokens, _) = expand_jvm_fn_with_siblings(function, &siblings, None, kind)?;
         expanded_fns.push(tokens);
@@ -264,6 +270,8 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
                 pub fn #emit_ident(
                     code: &mut ::mocha_bytecode::CodeBuilder,
                 ) -> #rt::__private::JavaValueKind {
+                    #[allow(unused_imports)]
+                    use super::*;
                     code.invoke_static(CLASS_NAME, #name, #descriptor);
                     #ret_kind
                 }
@@ -313,8 +321,8 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
     })
 }
 
-fn derive_class_method_descriptor(function: &ItemFn) -> syn::Result<(String, JvmValType)> {
-    let mut descriptor = String::from("(");
+fn derive_class_method_descriptor(function: &ItemFn) -> syn::Result<(TokenStream2, JvmValType)> {
+    let mut param_descs = Vec::new();
     for (idx, input) in function.sig.inputs.iter().enumerate() {
         if idx == 0 && matches!(input, FnArg::Receiver(_)) {
             continue;
@@ -335,15 +343,20 @@ fn derive_class_method_descriptor(function: &ItemFn) -> syn::Result<(String, Jvm
                 "#[mocha_jvm_class] methods cannot take `#[rust]` parameters",
             ));
         }
-        let ty = parse_val_type(&pat_type.ty)?;
-        descriptor.push_str(ty.jvm_descriptor());
+        let _ = parse_val_type(&pat_type.ty)?;
+        param_descs.push(type_descriptor_tokens(&pat_type.ty)?);
     }
-    let ret = match &function.sig.output {
-        ReturnType::Default => JvmValType::Void,
-        ReturnType::Type(_, ty) => parse_val_type(ty)?,
+    let (ret, ret_desc) = match &function.sig.output {
+        ReturnType::Default => (JvmValType::Void, quote!(::std::string::String::from("V"))),
+        ReturnType::Type(_, ty) => (parse_val_type(ty)?, type_descriptor_tokens(ty)?),
     };
-    descriptor.push(')');
-    descriptor.push_str(ret.jvm_descriptor());
+    let descriptor = quote! {{
+        let mut __desc = ::std::string::String::from("(");
+        #( __desc.push_str(&(#param_descs)); )*
+        __desc.push(')');
+        __desc.push_str(&(#ret_desc));
+        __desc
+    }};
     Ok((descriptor, ret))
 }
 
@@ -356,7 +369,7 @@ fn expand_jvm_fn_with_siblings(
     let vis = &function.vis;
     let ident = &function.sig.ident;
 
-    let is_instance = !matches!(kind, MethodKind::Static);
+    let is_instance = matches!(kind, MethodKind::Instance | MethodKind::Constructor(_));
     let mut bindings = HashMap::new();
     let mut rust_params = Vec::new();
     let mut jvm_arg_index = 0usize;
@@ -446,7 +459,14 @@ fn expand_jvm_fn_with_siblings(
             },
             quote! { __code.return_void(); },
         ),
-        MethodKind::Static | MethodKind::Instance => (quote!(), quote!()),
+        MethodKind::ClassStatic | MethodKind::Instance => (
+            quote! {
+                #[allow(unused_imports)]
+                use super::*;
+            },
+            quote!(),
+        ),
+        MethodKind::Standalone => (quote!(), quote!()),
     };
 
     Ok((

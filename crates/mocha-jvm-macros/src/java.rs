@@ -289,6 +289,7 @@ pub(crate) fn expand_java_binding(
 
             emitters.push(quote! {
                 #[doc(hidden)]
+                #[inline]
                 #[allow(non_snake_case)]
                 pub fn #emit_ident(
                     code: &mut ::mocha_bytecode::CodeBuilder,
@@ -347,6 +348,7 @@ pub(crate) fn expand_java_binding(
 
         emitters.push(quote! {
             #[doc(hidden)]
+            #[inline]
             #[allow(dead_code, non_snake_case)]
             pub fn #emit_ident(
                 code: &mut ::mocha_bytecode::CodeBuilder,
@@ -365,6 +367,7 @@ pub(crate) fn expand_java_binding(
             pub const CLASS_NAME: &'static str = #owner;
 
             /// Returns the access-widening rules declared on this binding and its members.
+            #[inline]
             pub fn widen_spec() -> ::mocha_bytecode::ClassAccessWiden {
                 ::mocha_bytecode::ClassAccessWiden {
                     class: ::std::string::String::from(#owner),
