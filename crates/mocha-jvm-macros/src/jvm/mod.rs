@@ -1,3 +1,4 @@
+mod annotation;
 mod native_block;
 mod translator;
 mod types;
@@ -33,7 +34,10 @@ pub(crate) fn expand_jvm_fn_with_natives(
 /// Expands `#[mocha_jvm_class("pkg/Helper")] mod helper { ... }` so every
 /// function in the module compiles to pure JVM bytecode, can call sibling
 /// functions directly (`invokestatic`), and exposes `class_builder()` / `build_bytes()`.
-pub(crate) fn expand_jvm_class(class_name: LitStr, module: ItemMod) -> syn::Result<TokenStream2> {
+pub(crate) fn expand_jvm_class(
+    class_name: LitStr,
+    mut module: ItemMod,
+) -> syn::Result<TokenStream2> {
     let internal_name = class_name.value().trim().replace('.', "/");
     if internal_name.is_empty() {
         return Err(syn::Error::new_spanned(
@@ -41,6 +45,7 @@ pub(crate) fn expand_jvm_class(class_name: LitStr, module: ItemMod) -> syn::Resu
             "#[mocha_jvm_class] requires a non-empty class name",
         ));
     }
+    let class_annotations = annotation::extract_jvm_annotations(&mut module.attrs)?;
     let Some((_, items)) = module.content else {
         return Err(syn::Error::new_spanned(
             module,
@@ -53,12 +58,13 @@ pub(crate) fn expand_jvm_class(class_name: LitStr, module: ItemMod) -> syn::Resu
     let mut method_entries = Vec::new();
 
     for item in items {
-        let Item::Fn(function) = item else {
+        let Item::Fn(mut function) = item else {
             return Err(syn::Error::new_spanned(
                 item,
                 "#[mocha_jvm_class] modules may only contain `fn` items",
             ));
         };
+        let method_annotations = annotation::extract_jvm_annotations(&mut function.attrs)?;
         let fn_ident = function.sig.ident.clone();
         let fn_name = fn_ident.to_string();
         let (descriptor, return_type) = derive_class_method_descriptor(&function)?;
@@ -70,7 +76,7 @@ pub(crate) fn expand_jvm_class(class_name: LitStr, module: ItemMod) -> syn::Resu
                 return_type,
             },
         );
-        method_entries.push((fn_ident, fn_name, descriptor, return_type));
+        method_entries.push((fn_ident, fn_name, descriptor, return_type, method_annotations));
         functions.push(function);
     }
 
@@ -80,17 +86,21 @@ pub(crate) fn expand_jvm_class(class_name: LitStr, module: ItemMod) -> syn::Resu
         expanded_fns.push(tokens);
     }
 
-    let method_registrations = method_entries.iter().map(|(ident, name, descriptor, _)| {
-        quote! {
-            .method(
-                ::mocha_bytecode::MethodSpec::public_static(#name, #descriptor)
-                    .code(#ident()),
-            )
-        }
-    });
+    let method_registrations =
+        method_entries
+            .iter()
+            .map(|(ident, name, descriptor, _, method_annotations)| {
+                quote! {
+                    .method(
+                        ::mocha_bytecode::MethodSpec::public_static(#name, #descriptor)
+                            #(#method_annotations)*
+                            .code(self::#ident()),
+                    )
+                }
+            });
 
     let rt = crate::parse::runtime_crate();
-    let method_emitters = method_entries.iter().map(|(_, name, descriptor, ret_ty)| {
+    let method_emitters = method_entries.iter().map(|(_, name, descriptor, ret_ty, _)| {
         let emit_ident = quote::format_ident!("__mocha_emit_{name}");
         let ret_kind = ret_ty.java_value_kind_tokens();
         quote! {
@@ -107,8 +117,10 @@ pub(crate) fn expand_jvm_class(class_name: LitStr, module: ItemMod) -> syn::Resu
 
     let vis = &module.vis;
     let mod_ident = &module.ident;
+    let mod_attrs = &module.attrs;
 
     Ok(quote! {
+        #(#mod_attrs)*
         #vis mod #mod_ident {
             pub const CLASS_NAME: &str = #internal_name;
 
@@ -116,7 +128,10 @@ pub(crate) fn expand_jvm_class(class_name: LitStr, module: ItemMod) -> syn::Resu
             #(#method_emitters)*
 
             pub fn class_builder() -> ::mocha_bytecode::ClassBuilder {
-                ::mocha_bytecode::ClassBuilder::new(CLASS_NAME)
+                #[allow(unused_imports)]
+                use super::*;
+                ::mocha_bytecode::ClassBuilder::new(self::CLASS_NAME)
+                    #(#class_annotations)*
                     #(#method_registrations)*
             }
 

@@ -11,7 +11,11 @@ use ristretto_classfile::{
 use ristretto_classfile::{JavaStr, JavaString};
 
 use crate::{
-    bootstrap::BootstrapTable, code::CodeBuilder, error::BuildError, types::IntoDescriptor,
+    annotation::{AnnotationSpec, build_runtime_visible_annotations},
+    bootstrap::BootstrapTable,
+    code::CodeBuilder,
+    error::BuildError,
+    types::IntoDescriptor,
 };
 
 /// A field to declare on a generated class.
@@ -20,6 +24,7 @@ pub struct FieldSpec {
     pub name: String,
     pub descriptor: String,
     pub access: FieldAccessFlags,
+    pub annotations: Vec<AnnotationSpec>,
 }
 
 impl FieldSpec {
@@ -32,7 +37,13 @@ impl FieldSpec {
             name: name.into(),
             descriptor: descriptor.into_descriptor(),
             access,
+            annotations: Vec::new(),
         }
+    }
+
+    pub fn annotation(mut self, annotation: impl Into<AnnotationSpec>) -> Self {
+        self.annotations.push(annotation.into());
+        self
     }
 }
 
@@ -43,6 +54,7 @@ pub struct MethodSpec {
     pub descriptor: String,
     pub access: MethodAccessFlags,
     pub code: Option<CodeBuilder>,
+    pub annotations: Vec<AnnotationSpec>,
 }
 
 impl MethodSpec {
@@ -56,6 +68,7 @@ impl MethodSpec {
             descriptor: descriptor.into_descriptor(),
             access,
             code: None,
+            annotations: Vec::new(),
         }
     }
 
@@ -94,6 +107,11 @@ impl MethodSpec {
         self.code = Some(code);
         self
     }
+
+    pub fn annotation(mut self, annotation: impl Into<AnnotationSpec>) -> Self {
+        self.annotations.push(annotation.into());
+        self
+    }
 }
 
 /// Builds a classfile from scratch.
@@ -108,6 +126,7 @@ pub struct ClassBuilder {
     access: ClassAccessFlags,
     fields: Vec<FieldSpec>,
     methods: Vec<MethodSpec>,
+    annotations: Vec<AnnotationSpec>,
 }
 
 impl ClassBuilder {
@@ -120,6 +139,7 @@ impl ClassBuilder {
             access: ClassAccessFlags::PUBLIC | ClassAccessFlags::SUPER,
             fields: Vec::new(),
             methods: Vec::new(),
+            annotations: Vec::new(),
         }
     }
 
@@ -157,6 +177,11 @@ impl ClassBuilder {
         self
     }
 
+    pub fn annotation(mut self, annotation: impl Into<AnnotationSpec>) -> Self {
+        self.annotations.push(annotation.into());
+        self
+    }
+
     /// Shorthand for declaring a `public static native` method on this class.
     pub fn native(self, name: impl Into<String>, descriptor: impl IntoDescriptor) -> Self {
         self.method(MethodSpec::public_static_native(name, descriptor))
@@ -189,12 +214,16 @@ impl ClassBuilder {
 
         let mut fields = Vec::with_capacity(self.fields.len());
         for field in &self.fields {
+            let mut field_attrs = Vec::new();
+            if let Some(attr) = build_runtime_visible_annotations(&mut pool, &field.annotations)? {
+                field_attrs.push(attr);
+            }
             fields.push(Field {
                 access_flags: field.access,
                 name_index: pool.add_utf8(&field.name)?,
                 descriptor_index: pool.add_utf8(&field.descriptor)?,
                 field_type: FieldType::parse(&field.descriptor)?,
-                attributes: Vec::new(),
+                attributes: field_attrs,
             });
         }
 
@@ -202,7 +231,7 @@ impl ClassBuilder {
         for method in &self.methods {
             let abstract_or_native = method.access.contains(MethodAccessFlags::ABSTRACT)
                 || method.access.contains(MethodAccessFlags::NATIVE);
-            let attributes = match (&method.code, abstract_or_native) {
+            let mut method_attrs = match (&method.code, abstract_or_native) {
                 (None, true) => Vec::new(),
                 (None, false) => return Err(BuildError::MissingCode(method.name.clone())),
                 (Some(_), true) => return Err(BuildError::UnexpectedCode(method.name.clone())),
@@ -225,16 +254,22 @@ impl ClassBuilder {
                     }]
                 }
             };
+            if let Some(attr) = build_runtime_visible_annotations(&mut pool, &method.annotations)? {
+                method_attrs.push(attr);
+            }
 
             methods.push(Method {
                 access_flags: method.access,
                 name_index: pool.add_utf8(&method.name)?,
                 descriptor_index: pool.add_utf8(&method.descriptor)?,
-                attributes,
+                attributes: method_attrs,
             });
         }
 
         bootstraps.commit(&mut pool)?;
+        if let Some(attr) = build_runtime_visible_annotations(&mut pool, &self.annotations)? {
+            attributes.push(attr);
+        }
         let mut class = ClassFile {
             version: self.version,
             constant_pool: pool,

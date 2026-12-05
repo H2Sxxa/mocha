@@ -38,8 +38,8 @@ pub use shared::SharedState;
 pub use jni;
 pub use mocha_bytecode::{self, JarBuilder, JarError};
 pub use mocha_jvm_macros::{
-    inject_hooks, mocha_inject, mocha_java, mocha_jvm, mocha_jvm_class, mocha_jvm_inject,
-    mocha_native, mocha_shared, register_injects, register_natives,
+    inject_hooks, mocha_annotation, mocha_inject, mocha_java, mocha_jvm, mocha_jvm_class,
+    mocha_jvm_inject, mocha_native, mocha_shared, register_injects, register_natives,
 };
 
 /// Implementation details used by generated macro code.

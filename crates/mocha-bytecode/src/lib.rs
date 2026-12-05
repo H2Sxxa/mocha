@@ -14,6 +14,7 @@
 //! crate computes a `StackMapTable` from a type-aware data-flow analysis; [`JAVA_5`] output omits
 //! the attribute because classfiles before version 50 must not contain one.
 
+mod annotation;
 mod bootstrap;
 mod class;
 mod code;
@@ -25,6 +26,7 @@ mod patch;
 mod patcher;
 mod types;
 
+pub use annotation::{AnnotationSpec, AnnotationValue};
 pub use bootstrap::{BootstrapArgument, BootstrapSpec, MethodHandleKind, MethodHandleSpec};
 pub use class::{ClassBuilder, FieldSpec, MethodSpec};
 pub use code::{BranchOp, CodeBuilder, FieldOp, Insn, InvokeOp, Label};

@@ -1,3 +1,4 @@
+mod annotation;
 mod inject;
 mod java;
 mod jvm;
@@ -63,6 +64,19 @@ pub fn mocha_jvm_class(attribute: TokenStream, item: TokenStream) -> TokenStream
     let class_name = parse_macro_input!(attribute as LitStr);
     let module = parse_macro_input!(item as ItemMod);
     match jvm::expand_jvm_class(class_name, module) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Declares a typed JVM annotation struct implementing
+/// `Into<mocha_bytecode::AnnotationSpec>`, usable with `#[jvm(...)]` on
+/// `#[mocha_jvm_class]` items or `ClassBuilder::annotation(...)`.
+#[proc_macro_attribute]
+pub fn mocha_annotation(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let type_name = parse_macro_input!(attribute as LitStr);
+    let item = parse_macro_input!(item as ItemStruct);
+    match annotation::expand_annotation(type_name, item) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }

@@ -1,7 +1,7 @@
 use std::{borrow::Cow, mem::ManuallyDrop};
 
 use jni::{
-    objects::{JObject, JString},
+    objects::{JByteArray, JObject, JString},
     sys,
 };
 
@@ -116,6 +116,33 @@ unsafe impl JvmType for String {
     }
 }
 
+unsafe impl JvmType for Vec<u8> {
+    type Raw = sys::jbyteArray;
+
+    const DESCRIPTOR: &'static str = "[B";
+    const JAVA_VALUE_KIND: crate::__private::JavaValueKind =
+        crate::__private::JavaValueKind::Object;
+
+    unsafe fn from_jvm(ctx: &mut NativeContext, raw: Self::Raw) -> Result<Self, NativeError> {
+        if raw.is_null() {
+            return Err(NativeError::java(
+                "java/lang/NullPointerException",
+                "native byte[] argument was null",
+            ));
+        }
+        // SAFETY: `raw` is a non-null JVM-owned `jbyteArray` local reference for the
+        // current native call; `ManuallyDrop` avoids deleting the caller-owned local ref.
+        let array = ManuallyDrop::new(unsafe { JByteArray::from_raw(raw) });
+        let env = ctx.env()?;
+        Ok(env.convert_byte_array(&*array)?)
+    }
+
+    fn into_jvm(self, ctx: &mut NativeContext) -> Result<Self::Raw, NativeError> {
+        let env = ctx.env()?;
+        Ok(env.byte_array_from_slice(&self)?.into_raw())
+    }
+}
+
 /// Borrowed JVM object reference (`Ljava/lang/Object;`) passed to or returned
 /// from a `#[mocha_native]` or `#[mocha_inject]` handler (including `this`).
 ///
@@ -194,5 +221,6 @@ mod tests {
             <std::string::String as JvmType>::DESCRIPTOR,
             "Ljava/lang/String;"
         );
+        assert_eq!(<Vec<u8> as JvmType>::DESCRIPTOR, "[B");
     }
 }
