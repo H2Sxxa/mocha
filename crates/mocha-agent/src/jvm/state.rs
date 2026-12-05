@@ -2,9 +2,9 @@ use std::sync::OnceLock;
 
 use mocha_core::model::PatchPackage;
 
-use crate::{
-    ffi::{self, JavaVm, JvmtiEnv, get_jvmti_env},
-    hook, java, jvmti,
+use super::{
+    ffi::{JavaVm, JvmtiEnv, get_jvmti_env},
+    java,
 };
 
 pub(crate) struct StartupState {
@@ -50,25 +50,15 @@ pub(crate) fn agent_mode() -> &'static str {
     }
 }
 
-/// Acquires (or reuses) the primary `JvmtiEnv`, requests required capabilities,
-/// and installs the agent's JVMTI event callbacks.
+/// Acquires (or reuses) the primary `JvmtiEnv` for `vm`.
 ///
 /// # Safety
 ///
-/// `vm` must be the valid `JavaVM` pointer provided by the JVM to `Agent_OnLoad`,
-/// `Agent_OnAttach`, or `VMInit`.
-pub(crate) unsafe fn prepare_jvmti(
-    vm: *mut JavaVm,
-    vm_init: Option<ffi::VmInit>,
-) -> Result<JvmtiEnv, String> {
+/// `vm` must be the valid `JavaVM` pointer provided by the JVM.
+pub(crate) unsafe fn primary_jvmti_for(vm: *mut JavaVm) -> Result<JvmtiEnv, String> {
     // SAFETY: Caller guarantees `vm` is a valid `JavaVM` pointer.
     let current = unsafe { get_jvmti_env(vm) }?;
-    let primary = *PRIMARY_JVMTI.get_or_init(|| current as usize) as JvmtiEnv;
-    // SAFETY: `primary` is a live `JvmtiEnv` obtained from `vm`.
-    unsafe { jvmti::add_capabilities(primary) }?;
-    // SAFETY: `primary` is a live `JvmtiEnv` and `vm_init`, when `Some`, is a valid callback.
-    unsafe { hook::install(primary, vm_init) }?;
-    Ok(primary)
+    Ok(*PRIMARY_JVMTI.get_or_init(|| current as usize) as JvmtiEnv)
 }
 
 pub(crate) fn publish_state(vm: *mut JavaVm, package: &PatchPackage) -> Result<(), String> {

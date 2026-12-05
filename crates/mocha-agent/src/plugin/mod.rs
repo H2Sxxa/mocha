@@ -3,7 +3,9 @@ mod api;
 mod engine;
 mod host;
 mod loader;
+mod module;
 mod paths;
+mod state;
 
 use std::path::PathBuf;
 

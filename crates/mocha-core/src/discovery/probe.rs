@@ -4,7 +4,7 @@ use crate::model::{
     AgentMode, AgentState, BackendKind, JdwpEndpoint, JmxEndpoint, JvmProcess, JvmSnapshot,
 };
 
-use super::tools::{ToolPaths, run};
+use super::tools::{ToolPaths, parse_properties, run};
 
 pub fn sniff(tools: &ToolPaths, process: JvmProcess, agent_lib_available: bool) -> JvmSnapshot {
     let pid = process.pid;
@@ -86,22 +86,6 @@ pub(super) fn parse_command_line(output: &str) -> (Vec<String>, Option<String>) 
     }
 
     (jvm_args, java_command)
-}
-
-pub(super) fn parse_properties(output: &str) -> HashMap<String, String> {
-    let mut properties = HashMap::new();
-
-    for line in output.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=') {
-            properties.insert(key.trim().to_string(), value.to_string());
-        }
-    }
-
-    properties
 }
 
 fn detect_jdwp(args: &[String]) -> Option<JdwpEndpoint> {

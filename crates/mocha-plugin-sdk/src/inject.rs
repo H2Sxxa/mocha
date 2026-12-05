@@ -93,6 +93,19 @@ pub struct InjectHook {
     pub action: InjectAction,
 }
 
+impl PluginContext<'_> {
+    /// Registers one or more [`#[mocha_inject]`](crate::mocha_inject) hooks
+    /// (both their native bindings and an automatic bytecode weaving engine).
+    pub fn register_injects(
+        &self,
+        engine_id: &'static str,
+        version: &'static str,
+        hooks: Vec<InjectHook>,
+    ) -> Result<(), NativeError> {
+        register_inject_engine(self, engine_id, version, hooks)
+    }
+}
+
 struct RegisteredInjectEngine {
     id: &'static str,
     hooks: Vec<InjectHook>,

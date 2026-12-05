@@ -6,9 +6,12 @@ use mocha_core::{
 };
 
 use crate::{
-    bootstrap::AgentReport,
     error::{AgentError, AgentResult},
-    ffi::{JavaVm, JvmtiEnv},
+    jvm::{
+        ffi::{JavaVm, JvmtiEnv},
+        state,
+    },
+    transform::apply::{self, AgentReport},
 };
 
 pub(crate) unsafe fn run(
@@ -41,18 +44,18 @@ pub(crate) unsafe fn run(
     let package = PatchPackage::from_files(None, files)?;
     // SAFETY: Caller guarantees `vm` and `jvmti` are live and valid for this thread.
     let outcome =
-        unsafe { crate::apply::apply_package(vm, jvmti, &package, persistent, allow_missing) };
+        unsafe { apply::apply_package(vm, jvmti, &package, persistent, allow_missing) };
 
     let result = match &outcome {
         Ok(report) => {
             let mut message = report.message.clone();
-            if let Err(error) = crate::state::publish_state(vm, &package) {
+            if let Err(error) = state::publish_state(vm, &package) {
                 message = format!("{message}; failed to publish agent state: {error}");
             }
             ControlResult::success(report.applied.clone(), message)
         }
         Err(error) => {
-            crate::state::publish_failure(vm);
+            state::publish_failure(vm);
             ControlResult::failure(error.to_string())
         }
     };

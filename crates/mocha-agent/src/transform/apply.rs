@@ -9,11 +9,21 @@ use std::{
 use mocha_core::model::PatchPackage;
 
 use crate::{
-    bootstrap::AgentReport,
+    engine::{define, natives},
     error::{AgentError, AgentResult},
-    ffi::{JClass, JavaVm, JvmtiEnv},
-    hook, jvmti, native, pipeline, plugin, provision,
+    jvm::{
+        ffi::{JClass, JavaVm, JvmtiEnv},
+        jvmti,
+    },
+    plugin,
 };
+
+use super::{hook, pipeline};
+
+pub struct AgentReport {
+    pub applied: Vec<String>,
+    pub message: String,
+}
 
 static LAST_TARGETS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static LAST_OPEN_TARGETS: AtomicBool = AtomicBool::new(false);
@@ -36,8 +46,7 @@ pub(crate) unsafe fn apply_package(
     let registry = plugin::registry()?;
     let pipeline = Arc::new(pipeline::Pipeline::prepare(vm, package, &registry)?);
     let target_names = pipeline.target_names().clone();
-    let mut provisions = pipeline.provisions().to_vec();
-    provisions.extend(native::synthesize_unprovisioned(&provisions)?);
+    let provisions = pipeline.collect_provisions()?;
 
     if target_names.is_empty() && !pipeline.open_targets() && provisions.is_empty() {
         return Ok(AgentReport {
@@ -56,11 +65,11 @@ pub(crate) unsafe fn apply_package(
         // SAFETY: `jvmti` and `loaded` are valid for the current call.
         let index = unsafe { get_or_build_loaded_index(jvmti, &loaded, &mut cached_index) }?;
         // SAFETY: `vm` is valid and `index` holds live local `jclass` references from `loaded`.
-        unsafe { provision::define_classes(vm, index, &provisions) }?
+        unsafe { define::define_classes(vm, index, &provisions) }?
     };
     let defined_count = defined.iter().filter(|class| class.newly_defined).count();
     // SAFETY: `vm` is valid and `defined` holds live provisioned class references.
-    let bound = unsafe { native::bind_provisioned(vm, &defined, &provisions) }?;
+    let bound = unsafe { natives::bind_provisioned(vm, &defined, &provisions) }?;
 
     hook::configure(Some(pipeline.clone()))?;
 

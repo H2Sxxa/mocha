@@ -5,12 +5,16 @@ use std::{
 
 use crate::{
     JNI_ERR,
-    bootstrap::{self, AgentReport},
-    control,
     error::{AgentError, AgentResult},
-    ffi::{self, JNI_OK, JavaVm, JvmtiEnv},
-    jvmti, plugin, state,
+    jvm::{
+        ffi::{self, JNI_OK, JavaVm, JvmtiEnv},
+        jvmti, state,
+    },
+    plugin,
+    transform::{apply::AgentReport, hook},
 };
+
+use super::{bootstrap, control};
 
 /// Handles `Agent_OnLoad` startup initialization and arms the `VMInit` hook.
 ///
@@ -45,7 +49,7 @@ pub(crate) unsafe fn on_load(vm: *mut JavaVm, options: *mut c_char) -> i32 {
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: `vm` was checked non-null and is valid for the duration of `Agent_OnLoad`.
-        let jvmti = unsafe { state::prepare_jvmti(vm, Some(vm_init)) }?;
+        let jvmti = unsafe { hook::prepare_jvmti(vm, Some(vm_init)) }?;
         // SAFETY: `jvmti` is the active `JvmtiEnv` returned by `prepare_jvmti`.
         unsafe { jvmti::set_event_enabled(jvmti, ffi::JVMTI_EVENT_VM_INIT, true) }?;
         Ok::<(), String>(())
@@ -98,7 +102,7 @@ unsafe fn run_startup(_jvmti: JvmtiEnv) -> AgentResult<AgentReport> {
     let startup = state::startup_state().ok_or(AgentError::StartupStateMissing)?;
     let vm = startup.vm();
     // SAFETY: `vm` is the process-lifetime `JavaVM` recorded in `Agent_OnLoad`.
-    let jvmti = unsafe { state::prepare_jvmti(vm, None) }?;
+    let jvmti = unsafe { hook::prepare_jvmti(vm, None) }?;
     // SAFETY: `vm` and `jvmti` are live and valid on the `VMInit` thread.
     unsafe { control::run(vm, jvmti, &startup.endpoint, true, true) }
 }

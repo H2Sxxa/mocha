@@ -111,7 +111,8 @@ pub struct QueriedClassEntry {
 }
 
 impl<'a> QueryClient<'a> {
-    pub(crate) fn new(host: HostClient<'a>) -> Self {
+    /// Creates a typed client for the built-in `mocha/query` module.
+    pub fn new(host: HostClient<'a>) -> Self {
         Self { host }
     }
 

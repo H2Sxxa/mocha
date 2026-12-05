@@ -137,9 +137,9 @@ fn agent_json() -> serde_json::Value {
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "abi_version": ABI_VERSION,
-        "mode": crate::state::agent_mode(),
-        "persistent": crate::state::is_startup_mode(),
-        "endpoint": crate::state::startup_state().map(|state| state.endpoint.as_str()),
+        "mode": crate::jvm::state::agent_mode(),
+        "persistent": crate::jvm::state::is_startup_mode(),
+        "endpoint": crate::jvm::state::startup_state().map(|state| state.endpoint.as_str()),
         "status": jvm_property("mocha.agent.status"),
         "patch_id": jvm_property("mocha.agent.patch_id"),
         "patch_hash": jvm_property("mocha.agent.patch_hash"),
@@ -182,9 +182,9 @@ fn jvm_json() -> serde_json::Value {
 }
 
 fn jvm_property(key: &str) -> Option<String> {
-    let jvmti = crate::state::primary_jvmti()?;
+    let jvmti = crate::jvm::state::primary_jvmti()?;
     // SAFETY: `jvmti` is the live primary `JvmtiEnv` recorded during agent setup.
-    unsafe { crate::jvmti::get_system_property(jvmti, key) }
+    unsafe { crate::jvm::jvmti::get_system_property(jvmti, key) }
         .ok()
         .flatten()
 }

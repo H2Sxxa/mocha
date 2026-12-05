@@ -10,11 +10,12 @@ use std::{
 
 use jni::JNIEnv;
 
-use crate::{
-    ffi::{JClass, JObject, JniEnv as RawJniEnv, JvmtiEnv},
-    jvmti,
-    pipeline::Pipeline,
+use crate::jvm::{
+    ffi::{self, JClass, JObject, JavaVm, JniEnv as RawJniEnv, JvmtiEnv},
+    hierarchy, jvmti, state,
 };
+
+use super::pipeline::Pipeline;
 
 static PIPELINE: OnceLock<RwLock<Option<Arc<Pipeline>>>> = OnceLock::new();
 static HOOK_ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
@@ -33,7 +34,27 @@ fn error_slot() -> &'static Mutex<Option<String>> {
     HOOK_ERROR.get_or_init(|| Mutex::new(None))
 }
 
-pub unsafe fn install(env: JvmtiEnv, vm_init: Option<crate::ffi::VmInit>) -> Result<(), String> {
+/// Acquires (or reuses) the primary `JvmtiEnv`, requests required capabilities,
+/// and installs the agent's JVMTI event callbacks.
+///
+/// # Safety
+///
+/// `vm` must be the valid `JavaVM` pointer provided by the JVM to `Agent_OnLoad`,
+/// `Agent_OnAttach`, or `VMInit`.
+pub(crate) unsafe fn prepare_jvmti(
+    vm: *mut JavaVm,
+    vm_init: Option<ffi::VmInit>,
+) -> Result<JvmtiEnv, String> {
+    // SAFETY: Caller guarantees `vm` is a valid `JavaVM` pointer.
+    let primary = unsafe { state::primary_jvmti_for(vm) }?;
+    // SAFETY: `primary` is a live `JvmtiEnv` obtained from `vm`.
+    unsafe { jvmti::add_capabilities(primary) }?;
+    // SAFETY: `primary` is a live `JvmtiEnv` and `vm_init`, when `Some`, is a valid callback.
+    unsafe { install(primary, vm_init) }?;
+    Ok(primary)
+}
+
+pub unsafe fn install(env: JvmtiEnv, vm_init: Option<ffi::VmInit>) -> Result<(), String> {
     if CALLBACKS_INSTALLED
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -133,9 +154,7 @@ unsafe fn transform_in_hook(
     let class_name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
     let original = unsafe { std::slice::from_raw_parts(class_data, class_data_len as usize) };
     let loader_id = loader as usize as u64;
-    crate::builtins::query::record_hierarchy(
-        mocha_core::classfile::parse_class_hierarchy(original).ok(),
-    );
+    hierarchy::record(mocha_core::classfile::parse_class_hierarchy(original).ok());
     let pipeline = {
         let guard = pipeline_slot()
             .read()

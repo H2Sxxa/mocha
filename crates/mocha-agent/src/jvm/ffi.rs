@@ -1,48 +1,48 @@
 use std::{ffi::c_void, ptr};
 
 pub const JNI_OK: i32 = 0;
-pub const JVMTI_VERSION_1_2: i32 = 0x3001_0200;
-pub const JVMTI_ERROR_NONE: i32 = 0;
-pub const JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_ADDED: i32 = 63;
-pub const JVMTI_ERROR_UNSUPPORTED_REDEFINITION_SCHEMA_CHANGED: i32 = 64;
-pub const JVMTI_ERROR_UNSUPPORTED_REDEFINITION_HIERARCHY_CHANGED: i32 = 66;
-pub const JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_DELETED: i32 = 67;
-pub const JVMTI_ERROR_UNSUPPORTED_REDEFINITION_CLASS_MODIFIERS_CHANGED: i32 = 70;
-pub const JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_MODIFIERS_CHANGED: i32 = 71;
-pub const JVMTI_ERROR_UNSUPPORTED_REDEFINITION_CLASS_ATTRIBUTE_CHANGED: i32 = 72;
-pub const JVMTI_ERROR_NOT_AVAILABLE: i32 = 98;
+pub(super) const JVMTI_VERSION_1_2: i32 = 0x3001_0200;
+pub(super) const JVMTI_ERROR_NONE: i32 = 0;
+pub(super) const JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_ADDED: i32 = 63;
+pub(super) const JVMTI_ERROR_UNSUPPORTED_REDEFINITION_SCHEMA_CHANGED: i32 = 64;
+pub(super) const JVMTI_ERROR_UNSUPPORTED_REDEFINITION_HIERARCHY_CHANGED: i32 = 66;
+pub(super) const JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_DELETED: i32 = 67;
+pub(super) const JVMTI_ERROR_UNSUPPORTED_REDEFINITION_CLASS_MODIFIERS_CHANGED: i32 = 70;
+pub(super) const JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_MODIFIERS_CHANGED: i32 = 71;
+pub(super) const JVMTI_ERROR_UNSUPPORTED_REDEFINITION_CLASS_ATTRIBUTE_CHANGED: i32 = 72;
+pub(super) const JVMTI_ERROR_NOT_AVAILABLE: i32 = 98;
 
 pub const JVMTI_EVENT_VM_INIT: i32 = 50;
-pub const JVMTI_EVENT_CLASS_FILE_LOAD_HOOK: i32 = 54;
-pub const JVMTI_ENABLE: i32 = 1;
-pub const JVMTI_DISABLE: i32 = 0;
+pub(super) const JVMTI_EVENT_CLASS_FILE_LOAD_HOOK: i32 = 54;
+pub(super) const JVMTI_ENABLE: i32 = 1;
+pub(super) const JVMTI_DISABLE: i32 = 0;
 
-pub const IDX_SET_EVENT_NOTIFICATION_MODE: usize = 1;
-pub const IDX_ALLOCATE: usize = 45;
-pub const IDX_DEALLOCATE: usize = 46;
-pub const IDX_GET_CLASS_SIGNATURE: usize = 47;
-pub const IDX_GET_CLASS_MODIFIERS: usize = 50;
-pub const IDX_GET_CLASS_METHODS: usize = 51;
-pub const IDX_GET_CLASS_FIELDS: usize = 52;
-pub const IDX_GET_IMPLEMENTED_INTERFACES: usize = 53;
-pub const IDX_GET_CLASS_LOADER: usize = 56;
-pub const IDX_GET_FIELD_NAME: usize = 59;
-pub const IDX_GET_FIELD_MODIFIERS: usize = 61;
-pub const IDX_GET_METHOD_NAME: usize = 63;
-pub const IDX_GET_METHOD_MODIFIERS: usize = 65;
-pub const IDX_GET_LOADED_CLASSES: usize = 77;
-pub const IDX_SET_EVENT_CALLBACKS: usize = 121;
-pub const IDX_GET_ERROR_NAME: usize = 127;
-pub const IDX_GET_SYSTEM_PROPERTY: usize = 130;
-pub const IDX_ADD_CAPABILITIES: usize = 141;
-pub const IDX_RETRANSFORM_CLASSES: usize = 151;
+pub(super) const IDX_SET_EVENT_NOTIFICATION_MODE: usize = 1;
+pub(super) const IDX_ALLOCATE: usize = 45;
+pub(super) const IDX_DEALLOCATE: usize = 46;
+pub(super) const IDX_GET_CLASS_SIGNATURE: usize = 47;
+pub(super) const IDX_GET_CLASS_MODIFIERS: usize = 50;
+pub(super) const IDX_GET_CLASS_METHODS: usize = 51;
+pub(super) const IDX_GET_CLASS_FIELDS: usize = 52;
+pub(super) const IDX_GET_IMPLEMENTED_INTERFACES: usize = 53;
+pub(super) const IDX_GET_CLASS_LOADER: usize = 56;
+pub(super) const IDX_GET_FIELD_NAME: usize = 59;
+pub(super) const IDX_GET_FIELD_MODIFIERS: usize = 61;
+pub(super) const IDX_GET_METHOD_NAME: usize = 63;
+pub(super) const IDX_GET_METHOD_MODIFIERS: usize = 65;
+pub(super) const IDX_GET_LOADED_CLASSES: usize = 77;
+pub(super) const IDX_SET_EVENT_CALLBACKS: usize = 121;
+pub(super) const IDX_GET_ERROR_NAME: usize = 127;
+pub(super) const IDX_GET_SYSTEM_PROPERTY: usize = 130;
+pub(super) const IDX_ADD_CAPABILITIES: usize = 141;
+pub(super) const IDX_RETRANSFORM_CLASSES: usize = 151;
 
 pub type JavaVm = *const JniInvokeInterface;
 pub type JvmtiEnv = *const *const usize;
 pub type JClass = *mut c_void;
 pub type JObject = *mut c_void;
-pub type JFieldId = *mut c_void;
-pub type JMethodId = *mut c_void;
+pub(super) type JFieldId = *mut c_void;
+pub(super) type JMethodId = *mut c_void;
 pub type JniEnv = *mut c_void;
 pub type JThread = *mut c_void;
 
@@ -61,11 +61,11 @@ pub struct JniInvokeInterface {
 }
 
 #[repr(C)]
-pub struct JvmtiCapabilities {
-    pub words: [u32; 4],
+pub(super) struct JvmtiCapabilities {
+    pub(super) words: [u32; 4],
 }
 
-pub type ClassFileLoadHook = unsafe extern "system" fn(
+pub(super) type ClassFileLoadHook = unsafe extern "system" fn(
     JvmtiEnv,
     JniEnv,
     JClass,
@@ -81,17 +81,17 @@ pub type ClassFileLoadHook = unsafe extern "system" fn(
 pub type VmInit = unsafe extern "system" fn(JvmtiEnv, JniEnv, JThread);
 
 #[repr(C)]
-pub struct JvmtiEventCallbacks {
-    pub vm_init: Option<VmInit>,
+pub(super) struct JvmtiEventCallbacks {
+    pub(super) vm_init: Option<VmInit>,
     vm_death: usize,
     thread_start: usize,
     thread_end: usize,
-    pub class_file_load_hook: ClassFileLoadHook,
+    pub(super) class_file_load_hook: ClassFileLoadHook,
     rest: [usize; 30],
 }
 
 impl JvmtiEventCallbacks {
-    pub fn with_callbacks(
+    pub(super) fn with_callbacks(
         class_file_load_hook: ClassFileLoadHook,
         vm_init: Option<VmInit>,
     ) -> Self {
@@ -106,24 +106,25 @@ impl JvmtiEventCallbacks {
     }
 }
 
-pub type AddCapabilitiesFn = unsafe extern "system" fn(JvmtiEnv, *const JvmtiCapabilities) -> i32;
-pub type GetLoadedClassesFn =
+pub(super) type AddCapabilitiesFn =
+    unsafe extern "system" fn(JvmtiEnv, *const JvmtiCapabilities) -> i32;
+pub(super) type GetLoadedClassesFn =
     unsafe extern "system" fn(JvmtiEnv, *mut i32, *mut *mut JClass) -> i32;
-pub type GetClassSignatureFn = unsafe extern "system" fn(
+pub(super) type GetClassSignatureFn = unsafe extern "system" fn(
     JvmtiEnv,
     JClass,
     *mut *mut std::ffi::c_char,
     *mut *mut std::ffi::c_char,
 ) -> i32;
-pub type GetClassModifiersFn = unsafe extern "system" fn(JvmtiEnv, JClass, *mut i32) -> i32;
-pub type GetClassMethodsFn =
+pub(super) type GetClassModifiersFn = unsafe extern "system" fn(JvmtiEnv, JClass, *mut i32) -> i32;
+pub(super) type GetClassMethodsFn =
     unsafe extern "system" fn(JvmtiEnv, JClass, *mut i32, *mut *mut JMethodId) -> i32;
-pub type GetClassFieldsFn =
+pub(super) type GetClassFieldsFn =
     unsafe extern "system" fn(JvmtiEnv, JClass, *mut i32, *mut *mut JFieldId) -> i32;
-pub type GetImplementedInterfacesFn =
+pub(super) type GetImplementedInterfacesFn =
     unsafe extern "system" fn(JvmtiEnv, JClass, *mut i32, *mut *mut JClass) -> i32;
-pub type GetClassLoaderFn = unsafe extern "system" fn(JvmtiEnv, JClass, *mut JObject) -> i32;
-pub type GetFieldNameFn = unsafe extern "system" fn(
+pub(super) type GetClassLoaderFn = unsafe extern "system" fn(JvmtiEnv, JClass, *mut JObject) -> i32;
+pub(super) type GetFieldNameFn = unsafe extern "system" fn(
     JvmtiEnv,
     JClass,
     JFieldId,
@@ -131,31 +132,34 @@ pub type GetFieldNameFn = unsafe extern "system" fn(
     *mut *mut std::ffi::c_char,
     *mut *mut std::ffi::c_char,
 ) -> i32;
-pub type GetFieldModifiersFn =
+pub(super) type GetFieldModifiersFn =
     unsafe extern "system" fn(JvmtiEnv, JClass, JFieldId, *mut i32) -> i32;
-pub type GetMethodNameFn = unsafe extern "system" fn(
+pub(super) type GetMethodNameFn = unsafe extern "system" fn(
     JvmtiEnv,
     JMethodId,
     *mut *mut std::ffi::c_char,
     *mut *mut std::ffi::c_char,
     *mut *mut std::ffi::c_char,
 ) -> i32;
-pub type GetMethodModifiersFn = unsafe extern "system" fn(JvmtiEnv, JMethodId, *mut i32) -> i32;
-pub type DeallocateFn = unsafe extern "system" fn(JvmtiEnv, *mut u8) -> i32;
-pub type AllocateFn = unsafe extern "system" fn(JvmtiEnv, i64, *mut *mut u8) -> i32;
-pub type RetransformClassesFn = unsafe extern "system" fn(JvmtiEnv, i32, *const JClass) -> i32;
-pub type GetErrorNameFn =
+pub(super) type GetMethodModifiersFn =
+    unsafe extern "system" fn(JvmtiEnv, JMethodId, *mut i32) -> i32;
+pub(super) type DeallocateFn = unsafe extern "system" fn(JvmtiEnv, *mut u8) -> i32;
+pub(super) type AllocateFn = unsafe extern "system" fn(JvmtiEnv, i64, *mut *mut u8) -> i32;
+pub(super) type RetransformClassesFn =
+    unsafe extern "system" fn(JvmtiEnv, i32, *const JClass) -> i32;
+pub(super) type GetErrorNameFn =
     unsafe extern "system" fn(JvmtiEnv, i32, *mut *mut std::ffi::c_char) -> i32;
-pub type GetSystemPropertyFn = unsafe extern "system" fn(
+pub(super) type GetSystemPropertyFn = unsafe extern "system" fn(
     JvmtiEnv,
     *const std::ffi::c_char,
     *mut *mut std::ffi::c_char,
 ) -> i32;
-pub type SetEventCallbacksFn =
+pub(super) type SetEventCallbacksFn =
     unsafe extern "system" fn(JvmtiEnv, *const JvmtiEventCallbacks, i32) -> i32;
-pub type SetEventNotificationModeFn = unsafe extern "system" fn(JvmtiEnv, i32, i32, JObject) -> i32;
+pub(super) type SetEventNotificationModeFn =
+    unsafe extern "system" fn(JvmtiEnv, i32, i32, JObject) -> i32;
 
-pub unsafe fn jvmti_function<T: Copy>(env: JvmtiEnv, index: usize) -> Result<T, String> {
+pub(super) unsafe fn jvmti_function<T: Copy>(env: JvmtiEnv, index: usize) -> Result<T, String> {
     if env.is_null() {
         return Err("JVMTI environment is null".to_string());
     }

@@ -5,8 +5,7 @@ use mocha_plugin_abi::{
 };
 
 use crate::{
-    Engine, HostClient, InjectHook, Module, NativeError, engine_provider, host::str_slice,
-    inject::register_inject_engine, module_provider,
+    Engine, HostClient, Module, NativeError, engine_provider, host::str_slice, module_provider,
 };
 
 /// Safe access to the host API during plugin initialization.
@@ -39,16 +38,6 @@ impl<'a> PluginContext<'a> {
         HostClient::from_host(self.host)
     }
 
-    /// Returns a typed shortcut client for the built-in `mocha/runtime` module.
-    pub fn runtime(&self) -> crate::RuntimeClient<'a> {
-        self.client().runtime()
-    }
-
-    /// Returns a typed shortcut client for the built-in `mocha/query` module.
-    pub fn query(&self) -> crate::QueryClient<'a> {
-        self.client().query()
-    }
-
     /// Logs an error through the host agent.
     pub fn log_error(&self, error: &NativeError) {
         self.client().log_error(&error.to_string());
@@ -58,17 +47,6 @@ impl<'a> PluginContext<'a> {
     pub fn register_engine<E: Engine>(&self) -> Result<(), NativeError> {
         let provider = engine_provider::<E>();
         self.register_engine_provider(&provider, E::ID)
-    }
-
-    /// Registers one or more [`#[mocha_inject]`](crate::mocha_inject) hooks
-    /// (both their native bindings and an automatic bytecode weaving engine).
-    pub fn register_injects(
-        &self,
-        engine_id: &'static str,
-        version: &'static str,
-        hooks: Vec<InjectHook>,
-    ) -> Result<(), NativeError> {
-        register_inject_engine(self, engine_id, version, hooks)
     }
 
     /// Registers a raw [`MochaEngineProvider`] with the host.

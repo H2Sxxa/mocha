@@ -5,7 +5,7 @@ use jni::{
     objects::{JString, JValue},
 };
 
-use crate::ffi::JavaVm as RawJavaVm;
+use super::ffi::JavaVm as RawJavaVm;
 
 pub fn set_system_properties(
     vm: *mut RawJavaVm,

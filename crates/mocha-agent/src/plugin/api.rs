@@ -5,11 +5,10 @@ use mocha_plugin_abi::{
     buffer_from_string,
 };
 
-use crate::module::{module_context, release_host_value};
-
 use super::{
     abi::{EngineCallbacks, EngineRegistration},
-    host::{PluginHostState, current_jni_env},
+    module::{module_context, release_host_value},
+    state::{PluginHostState, current_jni_env},
 };
 
 pub(super) unsafe extern "C" fn java_vm(host_data: *mut c_void) -> *mut c_void {
@@ -138,7 +137,7 @@ pub(super) unsafe extern "C" fn register_native(
         return STATUS_ERROR;
     };
 
-    match crate::native::register(class, name, descriptor, function) {
+    match crate::engine::natives::register(class, name, descriptor, function) {
         Ok(()) => STATUS_OK,
         Err(error) => {
             state.set_error(error);

@@ -1,10 +1,5 @@
 use std::{ffi::OsString, path::PathBuf};
 
-pub struct AgentReport {
-    pub applied: Vec<String>,
-    pub message: String,
-}
-
 pub struct AgentOptions {
     pub control: String,
     pub plugins: Vec<PathBuf>,

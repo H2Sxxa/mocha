@@ -1,10 +1,9 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    sync::{Arc, Mutex, OnceLock, RwLock},
+    sync::{Mutex, OnceLock},
 };
 
-use mocha_bytecode::ClassHierarchy;
-use mocha_core::classfile::{ClassFileInfo, ClassHierarchyInfo};
+use mocha_core::classfile::ClassFileInfo;
 
 const MAX_CACHED_CLASSES: usize = 256;
 
@@ -67,14 +66,9 @@ impl BoundedClassCache {
 }
 
 static CACHE: OnceLock<Mutex<BoundedClassCache>> = OnceLock::new();
-static HIERARCHY: OnceLock<Arc<RwLock<ClassHierarchy>>> = OnceLock::new();
 
 fn cache() -> &'static Mutex<BoundedClassCache> {
     CACHE.get_or_init(|| Mutex::new(BoundedClassCache::new()))
-}
-
-pub(crate) fn observed_hierarchy() -> Arc<RwLock<ClassHierarchy>> {
-    Arc::clone(HIERARCHY.get_or_init(|| Arc::new(RwLock::new(ClassHierarchy::new()))))
 }
 
 /// Evicts a single class entry from the bounded `mocha/query` cache after its
@@ -89,41 +83,25 @@ pub fn invalidate(name: &str) {
     }
 }
 
-/// Records superclass/interface hierarchy for `StackMapTable` recomputation,
-/// skipping trivial classes that directly extend `java/lang/Object` with no
-/// interfaces.
-pub fn record_hierarchy(info: Option<ClassHierarchyInfo>) {
-    if let Some(info) = info
-        && needs_hierarchy_entry(info.super_class_name.as_deref(), &info.interfaces)
-        && let Ok(mut hierarchy) = observed_hierarchy().write()
-    {
-        hierarchy.insert_parts(info.internal_name, info.super_class_name, info.interfaces);
-    }
-}
-
-/// `ClassHierarchy` defaults unknown classes to `java/lang/Object` with no
-/// interfaces, so trivial classes need no write-lock entry.
-fn needs_hierarchy_entry(super_class: Option<&str>, interfaces: &[String]) -> bool {
-    !interfaces.is_empty() || matches!(super_class, Some(name) if name != "java/lang/Object")
-}
-
 pub(super) fn classes() -> Result<BTreeMap<String, Vec<u64>>, String> {
-    let Some(jvmti) = crate::state::primary_jvmti() else {
+    let Some(jvmti) = crate::jvm::state::primary_jvmti() else {
         return Ok(BTreeMap::new());
     };
     // SAFETY: `jvmti` is the live primary `JvmtiEnv` recorded during agent setup.
-    let loaded = unsafe { crate::jvmti::get_loaded_classes(jvmti) }?;
+    let loaded = unsafe { crate::jvm::jvmti::get_loaded_classes(jvmti) }?;
     let mut map: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     for &class in loaded.as_slice() {
         // SAFETY: `jvmti` is live and `class` comes from `loaded`.
-        let Ok(signature) = (unsafe { crate::jvmti::get_class_signature(jvmti, class) }) else {
+        let Ok(signature) = (unsafe { crate::jvm::jvmti::get_class_signature(jvmti, class) })
+        else {
             continue;
         };
         let Some(name) = signature_to_internal_name(&signature) else {
             continue;
         };
         // SAFETY: `jvmti` is live and `class` comes from `loaded`.
-        let loader_id = unsafe { crate::jvmti::get_class_loader_id(jvmti, class) }.unwrap_or(0);
+        let loader_id =
+            unsafe { crate::jvm::jvmti::get_class_loader_id(jvmti, class) }.unwrap_or(0);
         let loaders = map.entry(name).or_default();
         if !loaders.contains(&loader_id) {
             loaders.push(loader_id);
@@ -167,29 +145,32 @@ pub(super) fn lookup(name: &str, loader_id: Option<u64>) -> Vec<ClassRecord> {
 }
 
 fn inspect_loaded_class(internal_name: &str) -> Vec<ClassRecord> {
-    let Some(jvmti) = crate::state::primary_jvmti() else {
+    let Some(jvmti) = crate::jvm::state::primary_jvmti() else {
         return Vec::new();
     };
     // SAFETY: `jvmti` is the live primary `JvmtiEnv` recorded during agent setup.
-    let Ok(loaded) = (unsafe { crate::jvmti::get_loaded_classes(jvmti) }) else {
+    let Ok(loaded) = (unsafe { crate::jvm::jvmti::get_loaded_classes(jvmti) }) else {
         return Vec::new();
     };
     let target_signature = format!("L{internal_name};");
-    let super_class_name = (internal_name != "java/lang/Object").then(|| "java/lang/Object".to_string());
+    let super_class_name =
+        (internal_name != "java/lang/Object").then(|| "java/lang/Object".to_string());
     let mut records = Vec::new();
     for &class in loaded.as_slice() {
         // SAFETY: `jvmti` is live and `class` comes from `loaded`.
-        let Ok(signature) = (unsafe { crate::jvmti::get_class_signature(jvmti, class) }) else {
+        let Ok(signature) = (unsafe { crate::jvm::jvmti::get_class_signature(jvmti, class) })
+        else {
             continue;
         };
         if signature != target_signature {
             continue;
         }
         // SAFETY: `jvmti` is live and `class` comes from `loaded`.
-        let loader_id = unsafe { crate::jvmti::get_class_loader_id(jvmti, class) }.unwrap_or(0);
+        let loader_id =
+            unsafe { crate::jvm::jvmti::get_class_loader_id(jvmti, class) }.unwrap_or(0);
         // SAFETY: `jvmti` is live and `class` comes from `loaded`.
         let info = unsafe {
-            crate::jvmti::inspect_class_info(
+            crate::jvm::jvmti::inspect_class_info(
                 jvmti,
                 class,
                 internal_name.to_string(),

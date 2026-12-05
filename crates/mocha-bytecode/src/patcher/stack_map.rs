@@ -1,8 +1,8 @@
-//! `StackMapTable` frame relocation and full verifier-backed recomputation.
+//! Full verifier-backed `StackMapTable` recomputation.
 
 use ristretto_classfile::{
     JavaStr, JavaString,
-    attributes::{Attribute, StackFrame},
+    attributes::Attribute,
     verifiers::{
         bytecode::compute_stack_map,
         context::{MemberAccess, VerificationContext},
@@ -13,39 +13,7 @@ use ristretto_classfile::{
 use crate::error::BuildError;
 use crate::hierarchy::ClassHierarchy;
 
-use super::relocation::Relocation;
 use super::{ClassPatcher, HierarchySource};
-
-/// Maximum `offset_delta` that fits in the compact `same_frame` (0..=63) and
-/// `same_locals_1_stack_item_frame` (64..=127) encodings.
-const COMPACT_FRAME_MAX_DELTA: u16 = 63;
-
-/// Relocates existing `StackMapTable` frame deltas without changing frame types.
-///
-/// Per JVMS §4.7.4, each frame stores a differential `offset_delta`:
-/// - For the first frame, `bytecode_offset = offset_delta` (modeled by `previous_offset = -1`).
-/// - For each subsequent frame, `bytecode_offset = previous_offset + 1 + offset_delta`.
-///
-/// Compact frames whose relocated delta exceeds [`COMPACT_FRAME_MAX_DELTA`] are
-/// automatically promoted to their extended encodings.
-pub(super) fn relocate_frames(
-    frames: &mut Vec<StackFrame>,
-    relocation: &Relocation<'_>,
-) -> Result<(), BuildError> {
-    let mut previous_offset = -1i64;
-    let mut relocated = Vec::with_capacity(frames.len());
-    for frame in frames.drain(..) {
-        let old_target = previous_offset + 1 + i64::from(frame.offset_delta());
-        let old_target = usize::try_from(old_target).map_err(|_| BuildError::OffsetOverflow)?;
-        let new_target = relocation.map(old_target)? as i64;
-        let delta = new_target - previous_offset - 1;
-        let delta = u16::try_from(delta).map_err(|_| BuildError::OffsetOverflow)?;
-        previous_offset = new_target;
-        relocated.push(reencode_frame(frame, delta));
-    }
-    *frames = relocated;
-    Ok(())
-}
 
 impl ClassPatcher {
     /// Recomputes and replaces the `StackMapTable` for `method_index` using the
@@ -129,50 +97,5 @@ impl VerificationContext for PatchVerificationContext<'_> {
             &class1.to_string(),
             &class2.to_string(),
         )))
-    }
-}
-
-fn reencode_frame(frame: StackFrame, delta: u16) -> StackFrame {
-    match frame {
-        StackFrame::SameFrame { .. } if delta <= COMPACT_FRAME_MAX_DELTA => StackFrame::SameFrame {
-            frame_type: delta as u8,
-        },
-        StackFrame::SameFrame { .. } | StackFrame::SameFrameExtended { .. } => {
-            StackFrame::SameFrameExtended {
-                frame_type: 251,
-                offset_delta: delta,
-            }
-        }
-        StackFrame::SameLocals1StackItemFrame { stack, .. } if delta <= COMPACT_FRAME_MAX_DELTA => {
-            StackFrame::SameLocals1StackItemFrame {
-                frame_type: 64 + delta as u8,
-                stack,
-            }
-        }
-        StackFrame::SameLocals1StackItemFrame { stack, .. }
-        | StackFrame::SameLocals1StackItemFrameExtended { stack, .. } => {
-            StackFrame::SameLocals1StackItemFrameExtended {
-                frame_type: 247,
-                offset_delta: delta,
-                stack,
-            }
-        }
-        StackFrame::ChopFrame { frame_type, .. } => StackFrame::ChopFrame {
-            frame_type,
-            offset_delta: delta,
-        },
-        StackFrame::AppendFrame {
-            frame_type, locals, ..
-        } => StackFrame::AppendFrame {
-            frame_type,
-            offset_delta: delta,
-            locals,
-        },
-        StackFrame::FullFrame { locals, stack, .. } => StackFrame::FullFrame {
-            frame_type: 255,
-            offset_delta: delta,
-            locals,
-            stack,
-        },
     }
 }

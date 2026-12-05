@@ -7,7 +7,8 @@ use syn::{
 };
 
 use crate::{
-    NativeArgs, expand_native, expression_string, is_native_context, result_value_type, return_type,
+    native::{NativeArgs, expand_native},
+    util::{expression_string, is_native_context, result_value_type, return_type},
 };
 
 pub(crate) struct InjectArgs {

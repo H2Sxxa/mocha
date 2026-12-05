@@ -11,17 +11,23 @@ use mocha_plugin_abi::{
 
 use crate::{
     engine::{Engine, EngineFactory, TargetFilter, TransformContext},
-    ffi::JavaVm,
+    jvm::ffi::JavaVm,
 };
 
 use super::{
     abi::{EngineCallbacks, EngineRegistration},
-    host::{PluginHost, current_jni_env, enter_jni_env},
+    state::{current_jni_env, enter_jni_env},
 };
 
 pub(super) struct PluginEngineFactory {
-    pub(super) host: Arc<PluginHost>,
+    pub(super) host_api: usize,
     pub(super) registration: EngineRegistration,
+}
+
+impl PluginEngineFactory {
+    fn host_api_ptr(&self) -> *const mocha_plugin_abi::MochaHostApi {
+        self.host_api as *const mocha_plugin_abi::MochaHostApi
+    }
 }
 
 impl EngineFactory for PluginEngineFactory {
@@ -54,7 +60,7 @@ impl EngineFactory for PluginEngineFactory {
             })
             .collect::<Vec<_>>();
         let context = MochaModuleContext {
-            host: self.host.host_api_ptr(),
+            host: self.host_api_ptr(),
             scope_id: 0,
             loader_id: 0,
             jni_env: current_jni_env(),
@@ -62,7 +68,7 @@ impl EngineFactory for PluginEngineFactory {
         };
         let instance = unsafe {
             (callbacks.create)(
-                self.host.host_api_ptr(),
+                self.host_api_ptr(),
                 &context,
                 MochaSlice {
                     ptr: stage_json.as_ptr(),

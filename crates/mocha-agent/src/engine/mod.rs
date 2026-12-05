@@ -1,4 +1,6 @@
+pub(crate) mod define;
 mod native;
+pub(crate) mod natives;
 mod provision;
 
 use std::{
@@ -11,7 +13,7 @@ use mocha_core::{
     provision::NativeMethodSpec,
 };
 
-use crate::ffi::{JavaVm, JniEnv};
+use crate::jvm::ffi::{JavaVm, JniEnv};
 
 pub use native::NativeEngineFactory;
 pub use provision::ProvisionEngineFactory;

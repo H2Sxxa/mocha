@@ -10,7 +10,10 @@ use mocha_core::{
     classfile::is_valid_method_descriptor, model::normalize_class_name, provision::NativeMethodSpec,
 };
 
-use crate::{engine::ProvisionedClass, ffi::JavaVm as RawJavaVm, provision::DefinedClass};
+use crate::{
+    engine::{ProvisionedClass, define::DefinedClass},
+    jvm::ffi::JavaVm as RawJavaVm,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct NativeKey {
@@ -112,7 +115,7 @@ fn bind_class(
 
     env.register_native_methods(class, &methods)
         .map_err(|error| {
-            let detail = crate::java::take_exception(env).unwrap_or_else(|| error.to_string());
+            let detail = crate::jvm::java::take_exception(env).unwrap_or_else(|| error.to_string());
             format!(
                 "failed to bind {} native method(s) on `{}`: {detail}",
                 methods.len(),

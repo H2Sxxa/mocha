@@ -1,11 +1,17 @@
 use std::ffi::{CStr, c_char};
 
 use crate::{
-    JNI_ERR, bootstrap, control,
+    JNI_ERR,
     error::AgentError,
-    ffi::{JNI_OK, JavaVm},
-    plugin, state,
+    jvm::{
+        ffi::{JNI_OK, JavaVm},
+        state,
+    },
+    plugin,
+    transform::hook,
 };
+
+use super::{bootstrap, control};
 
 /// Handles `Agent_OnAttach` live-attach invocation and applies the requested patch.
 ///
@@ -41,7 +47,7 @@ pub(crate) unsafe fn on_attach(vm: *mut JavaVm, options: *mut c_char) -> i32 {
 
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: `vm` was checked non-null and is valid for the duration of `Agent_OnAttach`.
-        let jvmti = unsafe { state::prepare_jvmti(vm, None) }?;
+        let jvmti = unsafe { hook::prepare_jvmti(vm, None) }?;
         let persistent = state::is_startup_mode();
         // SAFETY: `vm` and `jvmti` are live and valid on the attach thread.
         unsafe { control::run(vm, jvmti, &endpoint, persistent, false) }.map(|_| ())

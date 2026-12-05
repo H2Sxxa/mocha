@@ -1,64 +1,22 @@
 use std::{
-    cell::{Cell, RefCell},
     ffi::c_void,
     path::PathBuf,
-    sync::{
-        Arc, OnceLock, RwLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, OnceLock, atomic::Ordering},
 };
 
 use libloading::Library;
 use mocha_plugin_abi::{ABI_VERSION, MochaHostApi, PluginDescriptor, PluginShutdownFn, STATUS_OK};
 
-use crate::{
-    engine::EngineRegistry,
-    ffi::JavaVm,
-    module::{ModuleRegistry, module_context},
-};
+use crate::{engine::EngineRegistry, jvm::ffi::JavaVm};
 
 use super::{
-    abi::EngineRegistration,
     api,
     engine::PluginEngineFactory,
     loader::{LoadedPlugin, load_plugins, order_plugins},
+    module::module_context,
     paths::search_paths,
+    state::{PluginHostState, current_jni_env},
 };
-
-pub(super) struct PluginHostState {
-    pub(super) modules: RwLock<ModuleRegistry>,
-    pub(super) engines: RwLock<Vec<EngineRegistration>>,
-    host_api: usize,
-    java_vm: AtomicUsize,
-}
-
-impl PluginHostState {
-    fn new() -> Self {
-        Self {
-            modules: RwLock::new(ModuleRegistry::new()),
-            engines: RwLock::new(Vec::new()),
-            host_api: 0,
-            java_vm: AtomicUsize::new(0),
-        }
-    }
-
-    pub(super) fn set_error(&self, message: impl Into<String>) {
-        let message = message.into();
-        LAST_HOST_ERROR.with(|slot| *slot.borrow_mut() = Some(message));
-    }
-
-    pub(super) fn take_error(&self) -> Option<String> {
-        LAST_HOST_ERROR.with(|slot| slot.borrow_mut().take())
-    }
-
-    pub(super) fn host_api(&self) -> *const MochaHostApi {
-        self.host_api as *const MochaHostApi
-    }
-
-    pub(super) fn java_vm(&self) -> *mut c_void {
-        self.java_vm.load(Ordering::SeqCst) as *mut c_void
-    }
-}
 
 pub struct PluginHost {
     state: Box<PluginHostState>,
@@ -74,30 +32,6 @@ unsafe impl Send for PluginHost {}
 unsafe impl Sync for PluginHost {}
 
 static PLUGIN_HOST: OnceLock<Result<Arc<PluginHost>, String>> = OnceLock::new();
-
-thread_local! {
-    static CURRENT_JNI_ENV: Cell<usize> = const { Cell::new(0) };
-    static LAST_HOST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
-pub(super) struct JniEnvScope {
-    previous: usize,
-}
-
-impl Drop for JniEnvScope {
-    fn drop(&mut self) {
-        CURRENT_JNI_ENV.with(|current| current.set(self.previous));
-    }
-}
-
-pub(super) fn enter_jni_env(env: *mut c_void) -> JniEnvScope {
-    let previous = CURRENT_JNI_ENV.with(|current| current.replace(env as usize));
-    JniEnvScope { previous }
-}
-
-pub(super) fn current_jni_env() -> *mut c_void {
-    CURRENT_JNI_ENV.with(Cell::get) as *mut c_void
-}
 
 pub(super) fn loaded_host() -> Option<&'static Result<Arc<PluginHost>, String>> {
     PLUGIN_HOST.get()
@@ -198,7 +132,7 @@ impl PluginHost {
         }
         let _ = host.shutdowns.set(initialized_shutdowns);
 
-        validate_capabilities(&host, &descriptors)?;
+        validate_capabilities(&host.state, &descriptors)?;
         Ok(host)
     }
 
@@ -214,6 +148,7 @@ impl PluginHost {
             .read()
             .map_err(|_| "engine registry lock was poisoned".to_string())?
             .clone();
+        let host_api = self.host_api.as_ref() as *const MochaHostApi as usize;
         for registration in registrations {
             if registry.contains(&registration.id) {
                 return Err(format!(
@@ -224,16 +159,12 @@ impl PluginHost {
             registry.register(
                 registration.id.clone(),
                 Arc::new(PluginEngineFactory {
-                    host: Arc::clone(self),
+                    host_api,
                     registration,
                 }),
             );
         }
         Ok(registry)
-    }
-
-    pub(super) fn host_api_ptr(&self) -> *const MochaHostApi {
-        self.host_api.as_ref() as *const MochaHostApi
     }
 
     pub(super) fn paths(&self) -> &[PathBuf] {
@@ -273,16 +204,14 @@ impl Drop for PluginHost {
 }
 
 fn validate_capabilities(
-    host: &PluginHost,
+    state: &PluginHostState,
     descriptors: &[PluginDescriptor],
 ) -> Result<(), String> {
-    let engines = host
-        .state
+    let engines = state
         .engines
         .read()
         .map_err(|_| "engine registry lock was poisoned".to_string())?;
-    let modules = host
-        .state
+    let modules = state
         .modules
         .read()
         .map_err(|_| "module registry lock was poisoned".to_string())?;

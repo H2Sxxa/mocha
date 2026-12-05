@@ -66,10 +66,10 @@ fn print_control_result(result: &ControlResult) {
     for class in &result.applied {
         println!("  {class}");
     }
-    if !result.message.is_empty() {
-        println!("{}", result.message);
+    if let Some(message) = result.non_empty_message() {
+        println!("{message}");
     }
-    if !result.error.is_empty() {
-        eprintln!("mocha-agent: {}", result.error);
+    if let Some(error) = result.non_empty_error() {
+        eprintln!("mocha-agent: {error}");
     }
 }

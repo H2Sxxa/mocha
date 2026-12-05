@@ -42,6 +42,14 @@ impl ControlResult {
     pub fn is_success(&self) -> bool {
         self.status == "ok"
     }
+
+    pub fn non_empty_message(&self) -> Option<&str> {
+        (!self.message.is_empty()).then_some(self.message.as_str())
+    }
+
+    pub fn non_empty_error(&self) -> Option<&str> {
+        (!self.error.is_empty()).then_some(self.error.as_str())
+    }
 }
 
 pub fn write_handshake(writer: &mut impl Write, token: &str) -> io::Result<()> {

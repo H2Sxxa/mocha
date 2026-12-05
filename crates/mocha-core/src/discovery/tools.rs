@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     env,
     path::{Path, PathBuf},
     process::Command,
@@ -6,7 +7,7 @@ use std::{
 
 use crate::error::MochaError;
 
-use super::{platform, probe::parse_properties};
+use super::platform;
 
 #[derive(Debug, Clone)]
 pub struct ToolPaths {
@@ -82,6 +83,22 @@ fn probe_java_home(tools: &ToolPaths, pid: u32) -> Option<PathBuf> {
     parse_properties(&output)
         .get("java.home")
         .map(PathBuf::from)
+}
+
+pub(super) fn parse_properties(output: &str) -> HashMap<String, String> {
+    let mut properties = HashMap::new();
+
+    for line in output.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            properties.insert(key.trim().to_string(), value.to_string());
+        }
+    }
+
+    properties
 }
 
 fn tool_paths_in_home(home: &Path) -> Option<ToolPaths> {

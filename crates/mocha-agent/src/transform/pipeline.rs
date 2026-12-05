@@ -8,7 +8,7 @@ use mocha_core::model::{PatchPackage, StageMode};
 use crate::{
     engine::{Engine, EngineRegistry, ProvisionedClass, TargetFilter, TransformContext},
     error::{AgentError, AgentResult},
-    ffi::{JavaVm, JniEnv},
+    jvm::ffi::{JavaVm, JniEnv},
 };
 
 pub struct Pipeline {
@@ -136,8 +136,12 @@ impl Pipeline {
         self.open_targets
     }
 
-    pub fn provisions(&self) -> &[ProvisionedClass] {
-        &self.provisions
+    /// Resolves all provisioned classes required by this pipeline, including
+    /// dynamically synthesized native-bridge classes.
+    pub fn collect_provisions(&self) -> Result<Vec<ProvisionedClass>, String> {
+        let mut provisions = self.provisions.clone();
+        provisions.extend(crate::engine::natives::synthesize_unprovisioned(&provisions)?);
+        Ok(provisions)
     }
 
     pub fn stage_count(&self) -> usize {

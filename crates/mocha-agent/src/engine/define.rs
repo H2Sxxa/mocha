@@ -10,7 +10,7 @@ use jni::{
 
 use crate::{
     engine::ProvisionedClass,
-    ffi::{JClass, JavaVm as RawJavaVm},
+    jvm::ffi::{JClass, JavaVm as RawJavaVm},
 };
 
 type DefinitionKey = (String, Option<String>);
@@ -79,7 +79,7 @@ pub unsafe fn define_classes(
             Ok(defined_class) => defined_class,
             Err(error) => {
                 let detail =
-                    crate::java::take_exception(&mut env).unwrap_or_else(|| error.to_string());
+                    crate::jvm::java::take_exception(&mut env).unwrap_or_else(|| error.to_string());
                 if !is_duplicate_definition(&detail) {
                     return Err(format!(
                         "failed to define generated class `{}`: {detail}",
@@ -94,7 +94,7 @@ pub unsafe fn define_classes(
         };
 
         let global = env.new_global_ref(&defined_class).map_err(|error| {
-            let detail = crate::java::take_exception(&mut env).unwrap_or_else(|| error.to_string());
+            let detail = crate::jvm::java::take_exception(&mut env).unwrap_or_else(|| error.to_string());
             format!(
                 "failed to retain generated class `{}` with a global reference: {detail}",
                 class.name
@@ -136,7 +136,7 @@ fn host_loader<'local>(
                 Ok(loader) => loader,
                 Err(error) => {
                     let detail =
-                        crate::java::take_exception(env).unwrap_or_else(|| error.to_string());
+                        crate::jvm::java::take_exception(env).unwrap_or_else(|| error.to_string());
                     return Err(format!(
                         "failed to read the class loader of host `{host}`: {detail}"
                     ));

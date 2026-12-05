@@ -5,7 +5,7 @@ use std::{
 
 use mocha_core::classfile::{ClassFileInfo, MemberInfo};
 
-use crate::ffi::{
+use super::ffi::{
     AddCapabilitiesFn, AllocateFn, ClassFileLoadHook, DeallocateFn, GetClassFieldsFn,
     GetClassLoaderFn, GetClassMethodsFn, GetClassModifiersFn, GetClassSignatureFn, GetErrorNameFn,
     GetFieldModifiersFn, GetFieldNameFn, GetImplementedInterfacesFn, GetLoadedClassesFn,

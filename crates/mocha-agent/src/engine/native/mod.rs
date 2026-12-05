@@ -10,7 +10,7 @@ use mocha_core::model::{PatchPackage, StageSpec, normalize_class_name};
 
 use crate::{
     engine::{Engine, EngineFactory, TargetFilter, TransformContext},
-    ffi::JavaVm,
+    jvm::ffi::JavaVm,
 };
 
 use spec::{InsertPoint, NativeInstruction, NativeSpec};
@@ -55,7 +55,7 @@ impl EngineFactory for NativeEngineFactory {
                 stage.id
             ));
         }
-        let hierarchy = crate::builtins::query::observed_hierarchy();
+        let hierarchy = crate::jvm::hierarchy::observed();
         {
             let mut known = hierarchy
                 .write()
