@@ -140,6 +140,18 @@ pub(crate) enum Command {
         /// Pass `--offline` to Cargo.
         #[arg(long)]
         offline: bool,
+
+        /// Force two-stage build (strip build-time bytecode generator from runtime native).
+        #[arg(long, conflicts_with = "no_split_runtime")]
+        split_runtime: bool,
+
+        /// Force single-stage full build (keep bytecode generator in runtime native).
+        #[arg(long, conflicts_with = "split_runtime")]
+        no_split_runtime: bool,
+
+        /// Store `META-INF/natives/...` entries uncompressed instead of using Deflate.
+        #[arg(long)]
+        no_compress_natives: bool,
     },
 
     /// Generate typed Rust `#[mocha_java]` and `#[mocha_annotation]` bindings from `.jar` archives, `.class` files, or directories.

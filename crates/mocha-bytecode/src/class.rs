@@ -11,7 +11,7 @@ use ristretto_classfile::{
 use ristretto_classfile::{JavaStr, JavaString};
 
 use crate::{
-    annotation::{AnnotationSpec, build_runtime_visible_annotations},
+    annotation::{AnnotationSpec, build_annotation_attributes},
     bootstrap::BootstrapTable,
     code::CodeBuilder,
     error::BuildError,
@@ -215,9 +215,7 @@ impl ClassBuilder {
         let mut fields = Vec::with_capacity(self.fields.len());
         for field in &self.fields {
             let mut field_attrs = Vec::new();
-            if let Some(attr) = build_runtime_visible_annotations(&mut pool, &field.annotations)? {
-                field_attrs.push(attr);
-            }
+            field_attrs.extend(build_annotation_attributes(&mut pool, &field.annotations)?);
             fields.push(Field {
                 access_flags: field.access,
                 name_index: pool.add_utf8(&field.name)?,
@@ -254,9 +252,7 @@ impl ClassBuilder {
                     }]
                 }
             };
-            if let Some(attr) = build_runtime_visible_annotations(&mut pool, &method.annotations)? {
-                method_attrs.push(attr);
-            }
+            method_attrs.extend(build_annotation_attributes(&mut pool, &method.annotations)?);
 
             methods.push(Method {
                 access_flags: method.access,
@@ -267,9 +263,7 @@ impl ClassBuilder {
         }
 
         bootstraps.commit(&mut pool)?;
-        if let Some(attr) = build_runtime_visible_annotations(&mut pool, &self.annotations)? {
-            attributes.push(attr);
-        }
+        attributes.extend(build_annotation_attributes(&mut pool, &self.annotations)?);
         let mut class = ClassFile {
             version: self.version,
             constant_pool: pool,

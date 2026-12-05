@@ -9,9 +9,13 @@ description = "Standalone Rust-JVM hybrid authoring, zero-JNI bytecode compiler,
 keywords = ["jvm", "jni", "bytecode", "jar", "mocha"]
 categories = ["api-bindings", "compilers", "development-tools"]
 
+[features]
+default = ["pack"]
+pack = ["dep:mocha-bytecode"]
+
 [dependencies]
 jni.workspace = true
-mocha-bytecode.workspace = true
+mocha-bytecode = { workspace = true, optional = true }
 mocha-jvm-macros.workspace = true
 
 [dev-dependencies]

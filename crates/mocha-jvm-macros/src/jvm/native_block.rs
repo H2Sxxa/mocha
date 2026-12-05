@@ -51,7 +51,7 @@ impl LiftedNatives {
 
         let expanded = expand_native(
             NativeArgs {
-                class: bridge_lit,
+                class: syn::parse_quote!(#bridge_lit),
                 name: Some(name_lit),
                 descriptor: None,
             },

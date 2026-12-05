@@ -169,21 +169,23 @@ pub(crate) fn expand_jvm_inject(args: InjectArgs, function: ItemFn) -> syn::Resu
     Ok(quote! {
         #jvm_fn
 
-        #auto_inject
+        #rt::__if_pack! {
+            #auto_inject
 
-        #[doc(hidden)]
-        #visibility fn #spec_ident() -> #rt::InjectHook {
-            #rt::InjectHook {
-                target_class: ::std::string::String::from(#target_class),
-                target_method: ::std::string::String::from(#target_method),
-                target_descriptor: ::std::string::String::from(#target_descriptor),
-                point: #point_tokens,
-                replace: #replace,
-                action: #rt::InjectAction::Bytecode {
-                    hook_name: #ident_text,
-                    build_code: #ident,
-                    native_registrars: ::std::vec![#(#native_registrars),*],
-                },
+            #[doc(hidden)]
+            #visibility fn #spec_ident() -> #rt::InjectHook {
+                #rt::InjectHook {
+                    target_class: ::std::string::String::from(#target_class),
+                    target_method: ::std::string::String::from(#target_method),
+                    target_descriptor: ::std::string::String::from(#target_descriptor),
+                    point: #point_tokens,
+                    replace: #replace,
+                    action: #rt::InjectAction::Bytecode {
+                        hook_name: #ident_text,
+                        build_code: #ident,
+                        native_registrars: ::std::vec![#(#native_registrars),*],
+                    },
+                }
             }
         }
     })
@@ -240,7 +242,7 @@ pub(crate) fn expand_inject(args: InjectArgs, function: ItemFn) -> syn::Result<T
 
     let native_tokens = expand_native(
         NativeArgs {
-            class: bridge_class.clone(),
+            class: syn::parse_quote!(#bridge_class),
             name: Some(bridge_method.clone()),
             descriptor: None,
         },
@@ -256,33 +258,35 @@ pub(crate) fn expand_inject(args: InjectArgs, function: ItemFn) -> syn::Result<T
     Ok(quote! {
         #native_tokens
 
-        #auto_inject
+        #rt::__if_pack! {
+            #auto_inject
 
-        #[doc(hidden)]
-        #visibility fn #spec_ident() -> #rt::InjectHook {
-            let mut __bridge_desc = ::std::string::String::from("(");
-            #(
-                __bridge_desc.push_str(
-                    <#java_parameters as #rt::JvmType>::DESCRIPTOR,
-                );
-            )*
-            __bridge_desc.push(')');
-            __bridge_desc.push_str(<#value_ty as #rt::JvmType>::DESCRIPTOR);
+            #[doc(hidden)]
+            #visibility fn #spec_ident() -> #rt::InjectHook {
+                let mut __bridge_desc = ::std::string::String::from("(");
+                #(
+                    __bridge_desc.push_str(
+                        <#java_parameters as #rt::JvmType>::DESCRIPTOR,
+                    );
+                )*
+                __bridge_desc.push(')');
+                __bridge_desc.push_str(<#value_ty as #rt::JvmType>::DESCRIPTOR);
 
-            #rt::InjectHook {
-                target_class: ::std::string::String::from(#target_class),
-                target_method: ::std::string::String::from(#target_method),
-                target_descriptor: ::std::string::String::from(#target_descriptor),
-                point: #point_tokens,
-                replace: #replace,
-                action: #rt::InjectAction::NativeBridge {
-                    bridge_class: ::std::string::String::from(#bridge_class),
-                    bridge_method: ::std::string::String::from(#bridge_method),
-                    bridge_descriptor: __bridge_desc,
-                    pass_this: #pass_this,
-                    arg_count: #arg_count,
-                    register_native: #register_ident,
-                },
+                #rt::InjectHook {
+                    target_class: ::std::string::String::from(#target_class),
+                    target_method: ::std::string::String::from(#target_method),
+                    target_descriptor: ::std::string::String::from(#target_descriptor),
+                    point: #point_tokens,
+                    replace: #replace,
+                    action: #rt::InjectAction::NativeBridge {
+                        bridge_class: ::std::string::String::from(#bridge_class),
+                        bridge_method: ::std::string::String::from(#bridge_method),
+                        bridge_descriptor: __bridge_desc,
+                        pass_this: #pass_this,
+                        arg_count: #arg_count,
+                        register_native: #register_ident,
+                    },
+                }
             }
         }
     })

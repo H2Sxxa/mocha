@@ -9,9 +9,32 @@ use std::{
 
 use indicatif::{ProgressBar, ProgressStyle};
 use libloading::Library;
-use mocha_bytecode::JarBuilder;
+use mocha_bytecode::{CompressionMethod, JarBuilder};
 use mocha_core::error::MochaError;
 use serde::Deserialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeMode {
+    Split,
+    Single,
+}
+
+pub(crate) struct PackOptions {
+    pub(crate) path: PathBuf,
+    pub(crate) output_override: Option<PathBuf>,
+    pub(crate) release: bool,
+    pub(crate) extra_natives: Vec<String>,
+    pub(crate) offline: bool,
+    pub(crate) split_override: Option<RuntimeMode>,
+    pub(crate) native_compression: CompressionMethod,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BuildKind {
+    PackStage { enable_pack_feature: bool },
+    RuntimeStage,
+    SingleFull,
+}
 
 #[repr(C)]
 struct MochaPackBuffer {
@@ -31,6 +54,8 @@ struct MochaPackMetadata {
     resources: Option<String>,
     #[serde(default)]
     bundle_native: bool,
+    #[serde(default)]
+    runtime_bytecode: bool,
 }
 
 struct CrateMeta {
@@ -39,6 +64,7 @@ struct CrateMeta {
     version: String,
     manifest_dir: PathBuf,
     target_dir: PathBuf,
+    mocha_jvm_default_features_disabled: bool,
     mocha: MochaPackMetadata,
 }
 
@@ -54,47 +80,118 @@ fn new_spinner(message: impl Into<String>) -> ProgressBar {
     pb
 }
 
-pub(crate) fn run(
-    path: PathBuf,
-    output_override: Option<PathBuf>,
-    release: bool,
-    extra_natives: Vec<String>,
-    offline: bool,
-) -> Result<(), MochaError> {
+pub(crate) fn run(options: PackOptions) -> Result<(), MochaError> {
     let started = Instant::now();
-    let manifest_path = resolve_manifest_path(&path)?;
+    let manifest_path = resolve_manifest_path(&options.path)?;
 
     let pb = new_spinner("[1/4] Reading crate metadata...");
-    let meta = load_crate_metadata(&manifest_path, offline).inspect_err(|_| pb.finish_and_clear())?;
+    let meta = load_crate_metadata(&manifest_path, options.offline)
+        .inspect_err(|_| pb.finish_and_clear())?;
+
+    let mode = options.split_override.unwrap_or_else(|| {
+        if meta.mocha.runtime_bytecode {
+            RuntimeMode::Single
+        } else {
+            RuntimeMode::Split
+        }
+    });
+    let will_split = mode == RuntimeMode::Split && meta.mocha.bundle_native;
+    let total_steps = if will_split { 5 } else { 4 };
+
     pb.finish_with_message(format!(
-        "[1/4] Loaded {} v{}",
+        "[1/{total_steps}] Loaded {} v{}",
         meta.package_name, meta.version
     ));
 
-    let profile = if release { "release" } else { "debug" };
+    // Stage 1: Build a cdylib capable of running `mocha_pack_jar_v1`.
+    // In split mode, use debug profile for speed since this binary is only used
+    // to synthesize `.class` files and is never bundled into the final JAR.
+    let pack_release = match mode {
+        RuntimeMode::Split => false,
+        RuntimeMode::Single => options.release,
+    };
+    let pack_kind = match mode {
+        RuntimeMode::Split => BuildKind::PackStage {
+            enable_pack_feature: meta.mocha_jvm_default_features_disabled,
+        },
+        RuntimeMode::Single => BuildKind::SingleFull,
+    };
+    let pack_profile = if pack_release { "release" } else { "debug" };
     let build_started = Instant::now();
-    let pb = new_spinner(format!("[2/4] Building {} ({profile})...", meta.package_name));
-    let cdylib_path = build_cdylib(&manifest_path, &meta.package_name, release, offline, &pb)
-        .inspect_err(|_| pb.finish_and_clear())?;
-    let lib_file_name = cdylib_path
+    let stage1_label = match mode {
+        RuntimeMode::Split => format!(
+            "[2/{total_steps}] Building {} pack stage ({pack_profile})...",
+            meta.package_name
+        ),
+        RuntimeMode::Single => format!(
+            "[2/{total_steps}] Building {} ({pack_profile})...",
+            meta.package_name
+        ),
+    };
+    let pb = new_spinner(stage1_label);
+    let pack_cdylib_path = build_cdylib(
+        &manifest_path,
+        &meta.package_name,
+        pack_release,
+        options.offline,
+        pack_kind,
+        2,
+        total_steps,
+        &pb,
+    )
+    .inspect_err(|_| pb.finish_and_clear())?;
+    let lib_file_name = pack_cdylib_path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(&meta.lib_name);
     pb.finish_with_message(format!(
-        "[2/4] Built {lib_file_name} ({:.2}s)",
+        "[2/{total_steps}] Built {lib_file_name} ({:.2}s)",
         build_started.elapsed().as_secs_f64()
     ));
 
-    let pb = new_spinner("[3/4] Synthesizing JVM classes...");
+    let pb = new_spinner(format!("[3/{total_steps}] Synthesizing JVM classes..."));
     let (raw_jar, has_natives) =
-        invoke_cdylib_pack(&cdylib_path, &meta.lib_name).inspect_err(|_| pb.finish_and_clear())?;
+        invoke_cdylib_pack(&pack_cdylib_path, &meta.lib_name).inspect_err(|_| pb.finish_and_clear())?;
     let mut jar = JarBuilder::from_bytes(&raw_jar).map_err(|error| {
         pb.finish_and_clear();
         MochaError::InvalidInput(format!("invalid JAR from mocha_pack!: {error}"))
     })?;
-    pb.finish_with_message("[3/4] Synthesized JVM classes");
+    pb.finish_with_message(format!("[3/{total_steps}] Synthesized JVM classes"));
 
-    let pb = new_spinner("[4/4] Packaging JAR & bundling resources...");
+    // Stage 2: Build the slim runtime-only cdylib (no bytecode generator).
+    let runtime_cdylib_path = if will_split && has_natives {
+        let rt_profile = if options.release { "release" } else { "debug" };
+        let rt_started = Instant::now();
+        let pb = new_spinner(format!(
+            "[4/{total_steps}] Building {} runtime native ({rt_profile})...",
+            meta.package_name
+        ));
+        let path = build_cdylib(
+            &manifest_path,
+            &meta.package_name,
+            options.release,
+            options.offline,
+            BuildKind::RuntimeStage,
+            4,
+            total_steps,
+            &pb,
+        )
+        .inspect_err(|_| pb.finish_and_clear())?;
+        let rt_size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        pb.finish_with_message(format!(
+            "[4/{total_steps}] Built slim runtime {lib_file_name} ({:.1} KiB, {:.2}s)",
+            rt_size as f64 / 1024.0,
+            rt_started.elapsed().as_secs_f64()
+        ));
+        path
+    } else {
+        pack_cdylib_path
+    };
+
+    let final_step = total_steps;
+    let pb = new_spinner(format!(
+        "[{final_step}/{total_steps}] Packaging JAR & bundling resources..."
+    ));
     let mut resource_count = 0usize;
     if let Some(resources_rel) = &meta.mocha.resources {
         let resources_dir = meta.manifest_dir.join(resources_rel);
@@ -111,14 +208,14 @@ pub(crate) fn run(
 
     let mut bundled_natives = Vec::new();
     if meta.mocha.bundle_native && has_natives {
-        let file_name = cdylib_path
+        let file_name = runtime_cdylib_path
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| {
                 pb.finish_and_clear();
                 MochaError::InvalidInput(format!(
                     "non-UTF-8 native library filename: {}",
-                    cdylib_path.display()
+                    runtime_cdylib_path.display()
                 ))
             })?;
         let entry_path = format!(
@@ -126,13 +223,18 @@ pub(crate) fn run(
             std::env::consts::OS,
             std::env::consts::ARCH
         );
-        let native_bytes = fs::read(&cdylib_path).inspect_err(|_| pb.finish_and_clear())?;
-        jar = jar.add_entry(entry_path.clone(), native_bytes);
-        bundled_natives.push(entry_path);
+        let native_bytes = fs::read(&runtime_cdylib_path).inspect_err(|_| pb.finish_and_clear())?;
+        let raw_len = native_bytes.len();
+        jar = jar.add_entry_with_compression(
+            entry_path.clone(),
+            native_bytes,
+            options.native_compression,
+        );
+        bundled_natives.push((entry_path, raw_len));
     }
 
     if has_natives {
-        for spec in &extra_natives {
+        for spec in &options.extra_natives {
             let Some((platform, file_str)) = spec.split_once('=') else {
                 pb.finish_and_clear();
                 return Err(MochaError::InvalidInput(format!(
@@ -157,13 +259,18 @@ pub(crate) fn run(
                     file_path.display()
                 ))
             })?;
+            let raw_len = native_bytes.len();
             let entry_path = format!("META-INF/natives/{platform}/{file_name}");
-            jar = jar.add_entry(entry_path.clone(), native_bytes);
-            bundled_natives.push(entry_path);
+            jar = jar.add_entry_with_compression(
+                entry_path.clone(),
+                native_bytes,
+                options.native_compression,
+            );
+            bundled_natives.push((entry_path, raw_len));
         }
     }
 
-    let out_path = output_override.unwrap_or_else(|| {
+    let out_path = options.output_override.unwrap_or_else(|| {
         if let Some(configured) = &meta.mocha.output {
             let p = PathBuf::from(configured);
             if p.is_absolute() {
@@ -191,17 +298,28 @@ pub(crate) fn run(
     if pb.is_hidden() {
         println!("{summary}");
     } else {
-        pb.finish_with_message(format!("[4/4] {summary}"));
+        pb.finish_with_message(format!("[{final_step}/{total_steps}] {summary}"));
     }
 
     if !has_natives {
         println!("  mode           : pure JVM (no native methods)");
+    } else if will_split {
+        println!("  runtime mode   : split (bytecode generator stripped)");
+    } else {
+        println!("  runtime mode   : single (full)");
     }
     if resource_count > 0 {
         println!("  resources      : {resource_count} file(s)");
     }
-    for entry in bundled_natives {
-        println!("  bundled native : {entry}");
+    let compression_label = match options.native_compression {
+        CompressionMethod::Deflated => "deflate",
+        CompressionMethod::Stored => "stored",
+    };
+    for (entry, raw_len) in bundled_natives {
+        println!(
+            "  bundled native : {entry} ({:.1} KiB raw, {compression_label})",
+            raw_len as f64 / 1024.0
+        );
     }
     Ok(())
 }
@@ -293,6 +411,19 @@ fn load_crate_metadata(manifest_path: &Path, offline: bool) -> Result<CrateMeta,
             ))
         })?;
 
+    let mocha_jvm_default_features_disabled = package
+        .get("dependencies")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|deps| {
+            deps.iter().any(|dep| {
+                dep.get("name").and_then(serde_json::Value::as_str) == Some("mocha-jvm")
+                    && dep
+                        .get("uses_default_features")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(false)
+            })
+        });
+
     let mocha = match package.get("metadata").and_then(|m| m.get("mocha")) {
         Some(value) => serde_json::from_value::<MochaPackMetadata>(value.clone()).map_err(|error| {
             MochaError::InvalidInput(format!("invalid [package.metadata.mocha]: {error}"))
@@ -311,15 +442,37 @@ fn load_crate_metadata(manifest_path: &Path, offline: bool) -> Result<CrateMeta,
         version,
         manifest_dir,
         target_dir,
+        mocha_jvm_default_features_disabled,
         mocha,
     })
 }
 
+fn encoded_rustflags_with_runtime_cfg() -> String {
+    let mut parts: Vec<String> = if let Ok(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS") {
+        if encoded.is_empty() {
+            Vec::new()
+        } else {
+            encoded.split('\x1f').map(ToString::to_string).collect()
+        }
+    } else if let Ok(flags) = std::env::var("RUSTFLAGS") {
+        flags.split_whitespace().map(ToString::to_string).collect()
+    } else {
+        Vec::new()
+    };
+    parts.push("--cfg".to_string());
+    parts.push("mocha_runtime".to_string());
+    parts.join("\x1f")
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_cdylib(
     manifest_path: &Path,
     package_name: &str,
     release: bool,
     offline: bool,
+    kind: BuildKind,
+    step: usize,
+    total_steps: usize,
     pb: &ProgressBar,
 ) -> Result<PathBuf, MochaError> {
     let mut cmd = Command::new("cargo");
@@ -334,6 +487,21 @@ fn build_cdylib(
     if offline {
         cmd.arg("--offline");
     }
+    match kind {
+        BuildKind::PackStage {
+            enable_pack_feature: true,
+        } => {
+            cmd.args(["--features", "mocha-jvm/pack"]);
+        }
+        BuildKind::RuntimeStage => {
+            cmd.env("CARGO_ENCODED_RUSTFLAGS", encoded_rustflags_with_runtime_cfg())
+                .env_remove("RUSTFLAGS");
+        }
+        BuildKind::PackStage {
+            enable_pack_feature: false,
+        }
+        | BuildKind::SingleFull => {}
+    }
     let mut child = cmd.spawn()?;
 
     let mut stderr_handle = child.stderr.take().map(|mut stderr| {
@@ -346,6 +514,11 @@ fn build_cdylib(
 
     let mut artifact: Option<PathBuf> = None;
     let profile = if release { "release" } else { "debug" };
+    let stage_desc = match kind {
+        BuildKind::PackStage { .. } => "pack stage",
+        BuildKind::RuntimeStage => "runtime native",
+        BuildKind::SingleFull => "",
+    };
     if let Some(stdout) = child.stdout.take() {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else {
@@ -359,9 +532,15 @@ fn build_cdylib(
                 .and_then(|t| t.get("name"))
                 .and_then(serde_json::Value::as_str)
             {
-                pb.set_message(format!(
-                    "[2/4] Building {package_name} ({profile}): {target_name}"
-                ));
+                if stage_desc.is_empty() {
+                    pb.set_message(format!(
+                        "[{step}/{total_steps}] Building {package_name} ({profile}): {target_name}"
+                    ));
+                } else {
+                    pb.set_message(format!(
+                        "[{step}/{total_steps}] Building {package_name} {stage_desc} ({profile}): {target_name}"
+                    ));
+                }
             }
             let Some(filenames) = msg.get("filenames").and_then(serde_json::Value::as_array) else {
                 continue;
@@ -399,9 +578,24 @@ fn build_cdylib(
 }
 
 fn invoke_cdylib_pack(cdylib_path: &Path, lib_name: &str) -> Result<(Vec<u8>, bool), MochaError> {
-    // SAFETY: Loading the just-compiled cdylib to call its `mocha_pack_jar_v1`
+    // Copy the shared library to a temp file before loading so the OS (notably
+    // Windows) never keeps a file lock on `target/debug/<lib>.dll` when Stage 2
+    // rebuilds the same artifact path.
+    let ext = cdylib_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+    let temp_lib = tempfile::Builder::new()
+        .prefix("mocha-pack-")
+        .suffix(&ext)
+        .tempfile()?;
+    let temp_path = temp_lib.into_temp_path();
+    fs::copy(cdylib_path, &temp_path)?;
+
+    // SAFETY: Loading the just-compiled cdylib copy to call its `mocha_pack_jar_v1`
     // and `mocha_pack_free_v1` C-ABI symbols.
-    let library = unsafe { Library::new(cdylib_path) }.map_err(|error| {
+    let library = unsafe { Library::new(&temp_path) }.map_err(|error| {
         MochaError::InvalidInput(format!(
             "failed to load built library {}: {error}",
             cdylib_path.display()

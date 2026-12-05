@@ -21,7 +21,7 @@ pub(super) enum Binding {
 
 #[derive(Clone)]
 pub(super) struct SiblingMethod {
-    pub(super) owner: String,
+    pub(super) owner: TokenStream2,
     pub(super) descriptor: TokenStream2,
     pub(super) return_type: JvmValType,
 }
@@ -252,7 +252,8 @@ impl<'a> Translator<'a> {
             let ty = self.emit_native_block(mac)?;
             if ty != JvmValType::Void {
                 if matches!(ty, JvmValType::Long | JvmValType::Double) {
-                    self.ops.push(quote! { __code.raw(::mocha_bytecode::Instruction::Pop2); });
+                    let rt = crate::parse::runtime_crate();
+                    self.ops.push(quote! { __code.raw(#rt::mocha_bytecode::Instruction::Pop2); });
                 } else {
                     self.ops.push(quote! { __code.pop(); });
                 }
@@ -372,6 +373,7 @@ impl<'a> Translator<'a> {
     }
 
     fn emit_condition_jump_if_false(&mut self, cond: &Expr) -> syn::Result<TokenStream2> {
+        let rt = crate::parse::runtime_crate();
         if let Expr::Binary(ExprBinary {
             left, op, right, ..
         }) = cond
@@ -379,8 +381,8 @@ impl<'a> Translator<'a> {
             if is_null_ident(right) {
                 self.emit_expr(left)?;
                 return match op {
-                    BinOp::Eq(_) => Ok(quote!(::mocha_bytecode::BranchOp::NonNull)),
-                    BinOp::Ne(_) => Ok(quote!(::mocha_bytecode::BranchOp::Null)),
+                    BinOp::Eq(_) => Ok(quote!(#rt::mocha_bytecode::BranchOp::NonNull)),
+                    BinOp::Ne(_) => Ok(quote!(#rt::mocha_bytecode::BranchOp::Null)),
                     _ => Err(syn::Error::new_spanned(
                         cond,
                         "only `== null` and `!= null` are supported for null checks",
@@ -401,12 +403,12 @@ impl<'a> Translator<'a> {
                     _ => unreachable!(),
                 }
                 return match op {
-                    BinOp::Eq(_) => Ok(quote!(::mocha_bytecode::BranchOp::Ne)),
-                    BinOp::Ne(_) => Ok(quote!(::mocha_bytecode::BranchOp::Eq)),
-                    BinOp::Lt(_) => Ok(quote!(::mocha_bytecode::BranchOp::Ge)),
-                    BinOp::Le(_) => Ok(quote!(::mocha_bytecode::BranchOp::Gt)),
-                    BinOp::Gt(_) => Ok(quote!(::mocha_bytecode::BranchOp::Le)),
-                    BinOp::Ge(_) => Ok(quote!(::mocha_bytecode::BranchOp::Lt)),
+                    BinOp::Eq(_) => Ok(quote!(#rt::mocha_bytecode::BranchOp::Ne)),
+                    BinOp::Ne(_) => Ok(quote!(#rt::mocha_bytecode::BranchOp::Eq)),
+                    BinOp::Lt(_) => Ok(quote!(#rt::mocha_bytecode::BranchOp::Ge)),
+                    BinOp::Le(_) => Ok(quote!(#rt::mocha_bytecode::BranchOp::Gt)),
+                    BinOp::Gt(_) => Ok(quote!(#rt::mocha_bytecode::BranchOp::Le)),
+                    BinOp::Ge(_) => Ok(quote!(#rt::mocha_bytecode::BranchOp::Lt)),
                     _ => Err(syn::Error::new_spanned(
                         cond,
                         "unsupported comparison operator in #[mocha_jvm] condition",
@@ -414,12 +416,12 @@ impl<'a> Translator<'a> {
                 };
             }
             return match op {
-                BinOp::Eq(_) => Ok(quote!(::mocha_bytecode::BranchOp::ICmpNe)),
-                BinOp::Ne(_) => Ok(quote!(::mocha_bytecode::BranchOp::ICmpEq)),
-                BinOp::Lt(_) => Ok(quote!(::mocha_bytecode::BranchOp::ICmpGe)),
-                BinOp::Le(_) => Ok(quote!(::mocha_bytecode::BranchOp::ICmpGt)),
-                BinOp::Gt(_) => Ok(quote!(::mocha_bytecode::BranchOp::ICmpLe)),
-                BinOp::Ge(_) => Ok(quote!(::mocha_bytecode::BranchOp::ICmpLt)),
+                BinOp::Eq(_) => Ok(quote!(#rt::mocha_bytecode::BranchOp::ICmpNe)),
+                BinOp::Ne(_) => Ok(quote!(#rt::mocha_bytecode::BranchOp::ICmpEq)),
+                BinOp::Lt(_) => Ok(quote!(#rt::mocha_bytecode::BranchOp::ICmpGe)),
+                BinOp::Le(_) => Ok(quote!(#rt::mocha_bytecode::BranchOp::ICmpGt)),
+                BinOp::Gt(_) => Ok(quote!(#rt::mocha_bytecode::BranchOp::ICmpLe)),
+                BinOp::Ge(_) => Ok(quote!(#rt::mocha_bytecode::BranchOp::ICmpLt)),
                 _ => Err(syn::Error::new_spanned(
                     cond,
                     "unsupported comparison operator in #[mocha_jvm] condition",
@@ -427,7 +429,7 @@ impl<'a> Translator<'a> {
             };
         }
         self.emit_expr(cond)?;
-        Ok(quote!(::mocha_bytecode::BranchOp::Eq))
+        Ok(quote!(#rt::mocha_bytecode::BranchOp::Eq))
     }
 
     fn emit_return(&mut self, expr_return: &ExprReturn) -> syn::Result<()> {
@@ -479,8 +481,9 @@ impl<'a> Translator<'a> {
                         Ok(JvmValType::Ref)
                     }
                     "null" => {
+                        let rt = crate::parse::runtime_crate();
                         self.ops.push(
-                            quote! { __code.raw(::mocha_bytecode::Instruction::Aconst_null); },
+                            quote! { __code.raw(#rt::mocha_bytecode::Instruction::Aconst_null); },
                         );
                         Ok(JvmValType::Ref)
                     }

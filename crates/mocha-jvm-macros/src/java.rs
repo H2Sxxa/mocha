@@ -185,13 +185,13 @@ pub(crate) fn expand_java_binding(
         ));
     }
 
+    let rt = crate::parse::runtime_crate();
     let class_widen_tokens = match args.widen.as_deref() {
-        Some("accessible") => quote! { ::core::option::Option::Some(::mocha_bytecode::ClassWiden::Accessible) },
-        Some("extendable") => quote! { ::core::option::Option::Some(::mocha_bytecode::ClassWiden::Extendable) },
+        Some("accessible") => quote! { ::core::option::Option::Some(#rt::mocha_bytecode::ClassWiden::Accessible) },
+        Some("extendable") => quote! { ::core::option::Option::Some(#rt::mocha_bytecode::ClassWiden::Extendable) },
         _ => quote! { ::core::option::Option::None },
     };
 
-    let rt = crate::parse::runtime_crate();
     let mut emitters = Vec::new();
     let mut widen_methods = Vec::new();
     let mut widen_fields = Vec::new();
@@ -269,8 +269,8 @@ pub(crate) fn expand_java_binding(
 
             if let Some((mode, span)) = overrides.widen {
                 let access = match mode.as_str() {
-                    "accessible" => quote! { ::mocha_bytecode::FieldWiden::Accessible },
-                    "mutable" => quote! { ::mocha_bytecode::FieldWiden::Mutable },
+                    "accessible" => quote! { #rt::mocha_bytecode::FieldWiden::Accessible },
+                    "mutable" => quote! { #rt::mocha_bytecode::FieldWiden::Mutable },
                     _ => {
                         return Err(syn::Error::new(
                             span,
@@ -279,7 +279,7 @@ pub(crate) fn expand_java_binding(
                     }
                 };
                 widen_fields.push(quote! {
-                    ::mocha_bytecode::FieldAccessWiden {
+                    #rt::mocha_bytecode::FieldAccessWiden {
                         name: ::std::string::String::from(#field_name),
                         descriptor: ::std::string::String::from(#field_desc),
                         access: #access,
@@ -292,7 +292,7 @@ pub(crate) fn expand_java_binding(
                 #[inline]
                 #[allow(non_snake_case)]
                 pub fn #emit_ident(
-                    code: &mut ::mocha_bytecode::CodeBuilder,
+                    code: &mut #rt::mocha_bytecode::CodeBuilder,
                 ) -> #rt::__private::JavaValueKind {
                     #op_tokens
                     #ret_kind
@@ -319,8 +319,8 @@ pub(crate) fn expand_java_binding(
 
         if let Some((mode, span)) = overrides.widen {
             let access = match mode.as_str() {
-                "accessible" => quote! { ::mocha_bytecode::MethodWiden::Accessible },
-                "extendable" => quote! { ::mocha_bytecode::MethodWiden::Extendable },
+                "accessible" => quote! { #rt::mocha_bytecode::MethodWiden::Accessible },
+                "extendable" => quote! { #rt::mocha_bytecode::MethodWiden::Extendable },
                 _ => {
                     return Err(syn::Error::new(
                         span,
@@ -329,7 +329,7 @@ pub(crate) fn expand_java_binding(
                 }
             };
             widen_methods.push(quote! {
-                ::mocha_bytecode::MethodAccessWiden {
+                #rt::mocha_bytecode::MethodAccessWiden {
                     name: ::std::string::String::from(#java_name),
                     descriptor: ::std::string::String::from(#descriptor),
                     access: #access,
@@ -351,7 +351,7 @@ pub(crate) fn expand_java_binding(
             #[inline]
             #[allow(dead_code, non_snake_case)]
             pub fn #emit_ident(
-                code: &mut ::mocha_bytecode::CodeBuilder,
+                code: &mut #rt::mocha_bytecode::CodeBuilder,
             ) -> #rt::__private::JavaValueKind {
                 #invoke_tokens
                 #ret_kind
@@ -366,18 +366,20 @@ pub(crate) fn expand_java_binding(
         impl #ident {
             pub const CLASS_NAME: &'static str = #owner;
 
-            /// Returns the access-widening rules declared on this binding and its members.
-            #[inline]
-            pub fn widen_spec() -> ::mocha_bytecode::ClassAccessWiden {
-                ::mocha_bytecode::ClassAccessWiden {
-                    class: ::std::string::String::from(#owner),
-                    access: #class_widen_tokens,
-                    methods: ::std::vec![#(#widen_methods),*],
-                    fields: ::std::vec![#(#widen_fields),*],
+            #rt::__if_pack! {
+                /// Returns the access-widening rules declared on this binding and its members.
+                #[inline]
+                pub fn widen_spec() -> #rt::mocha_bytecode::ClassAccessWiden {
+                    #rt::mocha_bytecode::ClassAccessWiden {
+                        class: ::std::string::String::from(#owner),
+                        access: #class_widen_tokens,
+                        methods: ::std::vec![#(#widen_methods),*],
+                        fields: ::std::vec![#(#widen_fields),*],
+                    }
                 }
-            }
 
-            #(#emitters)*
+                #(#emitters)*
+            }
         }
     })
 }

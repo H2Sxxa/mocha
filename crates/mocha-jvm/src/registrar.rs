@@ -1,9 +1,8 @@
-use std::{
-    collections::BTreeMap,
-    ffi::c_void,
-    sync::Mutex,
-};
+use std::ffi::c_void;
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
+use std::{collections::BTreeMap, sync::Mutex};
 
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
 use mocha_bytecode::{ClassBuilder, CodeBuilder, MethodAccessFlags, MethodSpec};
 
 use crate::NativeError;
@@ -47,6 +46,7 @@ impl<T: NativeRegistrar + ?Sized> NativeRegistrar for &T {
 pub type NativeRegistrarFn = fn(&dyn NativeRegistrar) -> Result<(), NativeError>;
 
 /// Signature of a native method collected by [`NativeManifest`].
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeSignature {
     pub class: String,
@@ -57,11 +57,13 @@ pub struct NativeSignature {
 /// Offline collector implementing [`NativeRegistrar`] so `register_natives!`
 /// and `InjectHook::register_natives` can gather native method signatures for
 /// generating standalone bridge `.class` files in a `.jar`.
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
 #[derive(Debug, Default)]
 pub struct NativeManifest {
     classes: Mutex<BTreeMap<String, Vec<(String, String)>>>,
 }
 
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
 impl NativeManifest {
     pub fn new() -> Self {
         Self::default()
@@ -114,6 +116,7 @@ impl NativeManifest {
     }
 }
 
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
 impl NativeRegistrar for NativeManifest {
     unsafe fn register_native_raw(
         &self,

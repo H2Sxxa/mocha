@@ -32,7 +32,7 @@ pub use class::{ClassBuilder, FieldSpec, MethodSpec};
 pub use code::{BranchOp, CodeBuilder, FieldOp, Insn, InvokeOp, Label};
 pub use error::BuildError;
 pub use hierarchy::ClassHierarchy;
-pub use jar::{JarBuilder, JarError};
+pub use jar::{CompressionMethod, JarBuilder, JarError};
 pub use mocha_patch_schema::transform::{
     ClassAccessWiden, ClassWiden, FieldAccessWiden, FieldWiden, MethodAccessWiden, MethodWiden,
 };

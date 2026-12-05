@@ -532,7 +532,6 @@ dependencies = [
 name = "mocha-neoforge-mod-example"
 version = "0.1.0"
 dependencies = [
- "mocha-bytecode",
  "mocha-jvm",
 ]
 

@@ -14,5 +14,4 @@ resources = "resources"
 bundle_native = true
 
 [dependencies]
-mocha-bytecode.workspace = true
 mocha-jvm.workspace = true

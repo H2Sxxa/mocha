@@ -79,7 +79,28 @@ fn run(cli: Cli) -> Result<(), MochaError> {
             release,
             extra_natives,
             offline,
-        } => commands::pack::run(path, output, release, extra_natives, offline),
+            split_runtime,
+            no_split_runtime,
+            no_compress_natives,
+        } => commands::pack::run(commands::pack::PackOptions {
+            path,
+            output_override: output,
+            release,
+            extra_natives,
+            offline,
+            split_override: if split_runtime {
+                Some(commands::pack::RuntimeMode::Split)
+            } else if no_split_runtime {
+                Some(commands::pack::RuntimeMode::Single)
+            } else {
+                None
+            },
+            native_compression: if no_compress_natives {
+                mocha_bytecode::CompressionMethod::Stored
+            } else {
+                mocha_bytecode::CompressionMethod::Deflated
+            },
+        }),
         Command::Bindgen {
             inputs,
             output,

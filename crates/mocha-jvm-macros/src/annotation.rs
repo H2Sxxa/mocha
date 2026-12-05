@@ -1,23 +1,55 @@
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{
-    Attribute, Fields, ItemStruct, LitStr, Meta, Token, Type,
+    Attribute, Fields, Ident, ItemStruct, LitStr, Meta, Token, Type,
+    parse::{Parse, ParseStream},
     punctuated::Punctuated,
 };
 
 use crate::parse::expression_string;
 
-/// Expands `#[mocha_annotation("com/example/MyAnno")]` on a struct, generating
-/// `impl From<Struct> for mocha_bytecode::AnnotationSpec`.
-///
-/// Supports:
-/// - Unit structs (`struct SubscribeEvent;`) -> marker annotation
-/// - Single-field tuple structs (`struct SortingIndex(pub i32);`) -> `value = self.0`
-/// - Named structs with optional `#[java(name = "...")]` and `Option<T>` fields
+/// Parsed arguments for `#[mocha_annotation("com/example/MyAnno")]` or
+/// `#[mocha_annotation("com/example/MyAnno", invisible)]`.
+pub(crate) struct AnnotationAttrArgs {
+    pub type_name: LitStr,
+    pub invisible: bool,
+}
+
+impl Parse for AnnotationAttrArgs {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let type_name: LitStr = input.parse()?;
+        let mut invisible = false;
+        while input.peek(Token![,]) {
+            let _comma: Token![,] = input.parse()?;
+            if input.is_empty() {
+                break;
+            }
+            let flag: Ident = input.parse()?;
+            if flag == "invisible" {
+                invisible = true;
+            } else {
+                return Err(syn::Error::new_spanned(
+                    flag,
+                    "unknown option in #[mocha_annotation]; expected `invisible`",
+                ));
+            }
+        }
+        Ok(Self {
+            type_name,
+            invisible,
+        })
+    }
+}
+
+/// Expands `#[mocha_annotation("com/example/MyAnno"[, invisible])]` on a struct,
+/// generating `impl From<Struct> for mocha_bytecode::AnnotationSpec` and
+/// `impl From<Struct> for mocha_bytecode::AnnotationValue`.
 pub(crate) fn expand_annotation(
-    type_name: LitStr,
+    args: AnnotationAttrArgs,
     mut item: ItemStruct,
 ) -> syn::Result<TokenStream2> {
+    let type_name = args.type_name;
+    let invisible = args.invisible;
     let raw_type = type_name.value();
     if raw_type.trim().is_empty() {
         return Err(syn::Error::new_spanned(
@@ -32,10 +64,11 @@ pub(crate) fn expand_annotation(
         ));
     }
 
+    let rt = crate::parse::runtime_crate();
     let struct_ident = item.ident.clone();
     let body = match &mut item.fields {
         Fields::Unit => quote! {
-            ::mocha_bytecode::AnnotationSpec::new(#type_name)
+            #rt::mocha_bytecode::AnnotationSpec::new(#type_name)
         },
         Fields::Unnamed(fields) => {
             if fields.unnamed.len() != 1 {
@@ -47,7 +80,7 @@ pub(crate) fn expand_annotation(
             let is_option = is_option_type(&fields.unnamed[0].ty);
             if is_option {
                 quote! {
-                    let mut __spec = ::mocha_bytecode::AnnotationSpec::new(#type_name);
+                    let mut __spec = #rt::mocha_bytecode::AnnotationSpec::new(#type_name);
                     if let ::core::option::Option::Some(__v) = __this.0 {
                         __spec = __spec.value(__v);
                     }
@@ -55,7 +88,7 @@ pub(crate) fn expand_annotation(
                 }
             } else {
                 quote! {
-                    ::mocha_bytecode::AnnotationSpec::new(#type_name).value(__this.0)
+                    #rt::mocha_bytecode::AnnotationSpec::new(#type_name).value(__this.0)
                 }
             }
         }
@@ -81,20 +114,35 @@ pub(crate) fn expand_annotation(
                 }
             }
             quote! {
-                let mut __spec = ::mocha_bytecode::AnnotationSpec::new(#type_name);
+                let mut __spec = #rt::mocha_bytecode::AnnotationSpec::new(#type_name);
                 #(#stmts)*
                 __spec
             }
         }
     };
 
+    let visibility_chain = if invisible {
+        quote! { .invisible() }
+    } else {
+        quote! {}
+    };
+
     Ok(quote! {
         #item
 
-        impl ::core::convert::From<#struct_ident> for ::mocha_bytecode::AnnotationSpec {
-            fn from(__this: #struct_ident) -> Self {
-                let _ = &__this;
-                #body
+        #rt::__if_pack! {
+            impl ::core::convert::From<#struct_ident> for #rt::mocha_bytecode::AnnotationSpec {
+                fn from(__this: #struct_ident) -> Self {
+                    let _ = &__this;
+                    let __spec: Self = { #body };
+                    __spec #visibility_chain
+                }
+            }
+
+            impl ::core::convert::From<#struct_ident> for #rt::mocha_bytecode::AnnotationValue {
+                fn from(__this: #struct_ident) -> Self {
+                    Self::Annotation(#rt::mocha_bytecode::AnnotationSpec::from(__this))
+                }
             }
         }
     })

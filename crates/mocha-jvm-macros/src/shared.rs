@@ -1,13 +1,13 @@
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::{
-    Fields, ItemStruct, LitStr, Meta, Token, Type,
+    Expr, Fields, ItemStruct, Meta, Token, Type,
     parse::{Parse, ParseStream},
     punctuated::Punctuated,
 };
 
 pub(crate) struct SharedArgs {
-    class: LitStr,
+    class: Expr,
 }
 
 impl Parse for SharedArgs {
@@ -22,18 +22,7 @@ impl Parse for SharedArgs {
                 ));
             };
             if nv.path.is_ident("class") {
-                if let syn::Expr::Lit(syn::ExprLit {
-                    lit: syn::Lit::Str(lit),
-                    ..
-                }) = nv.value
-                {
-                    class = Some(lit);
-                } else {
-                    return Err(syn::Error::new_spanned(
-                        nv.value,
-                        "`class` must be a string literal",
-                    ));
-                }
+                class = Some(nv.value);
             } else {
                 return Err(syn::Error::new_spanned(
                     nv.path,
@@ -154,15 +143,15 @@ impl FieldKind {
         }
     }
 
-    fn emit_jvm_getter(self, class_name: &str, offset: i32) -> TokenStream2 {
+    fn emit_jvm_getter(self, rt: &TokenStream2, offset: i32) -> TokenStream2 {
         match self {
             Self::Bool => quote! {
-                let mut code = ::mocha_bytecode::CodeBuilder::new();
-                code.get_static(#class_name, "BUF", "Ljava/nio/ByteBuffer;")
+                let mut code = #rt::mocha_bytecode::CodeBuilder::new();
+                code.get_static(Self::CLASS_NAME, "BUF", "Ljava/nio/ByteBuffer;")
                     .int(#offset)
                     .invoke_virtual("java/nio/ByteBuffer", "get", "(I)B")
                     .if_else(
-                        ::mocha_bytecode::BranchOp::Eq,
+                        #rt::mocha_bytecode::BranchOp::Eq,
                         |then_branch| { then_branch.int(1); },
                         |else_branch| { else_branch.int(0); },
                     )
@@ -170,32 +159,32 @@ impl FieldKind {
                 code
             },
             Self::I32 => quote! {
-                let mut code = ::mocha_bytecode::CodeBuilder::new();
-                code.get_static(#class_name, "BUF", "Ljava/nio/ByteBuffer;")
+                let mut code = #rt::mocha_bytecode::CodeBuilder::new();
+                code.get_static(Self::CLASS_NAME, "BUF", "Ljava/nio/ByteBuffer;")
                     .int(#offset)
                     .invoke_virtual("java/nio/ByteBuffer", "getInt", "(I)I")
                     .return_int();
                 code
             },
             Self::F32 => quote! {
-                let mut code = ::mocha_bytecode::CodeBuilder::new();
-                code.get_static(#class_name, "BUF", "Ljava/nio/ByteBuffer;")
+                let mut code = #rt::mocha_bytecode::CodeBuilder::new();
+                code.get_static(Self::CLASS_NAME, "BUF", "Ljava/nio/ByteBuffer;")
                     .int(#offset)
                     .invoke_virtual("java/nio/ByteBuffer", "getFloat", "(I)F")
                     .return_float();
                 code
             },
             Self::I64 => quote! {
-                let mut code = ::mocha_bytecode::CodeBuilder::new();
-                code.get_static(#class_name, "BUF", "Ljava/nio/ByteBuffer;")
+                let mut code = #rt::mocha_bytecode::CodeBuilder::new();
+                code.get_static(Self::CLASS_NAME, "BUF", "Ljava/nio/ByteBuffer;")
                     .int(#offset)
                     .invoke_virtual("java/nio/ByteBuffer", "getLong", "(I)J")
                     .return_long();
                 code
             },
             Self::F64 => quote! {
-                let mut code = ::mocha_bytecode::CodeBuilder::new();
-                code.get_static(#class_name, "BUF", "Ljava/nio/ByteBuffer;")
+                let mut code = #rt::mocha_bytecode::CodeBuilder::new();
+                code.get_static(Self::CLASS_NAME, "BUF", "Ljava/nio/ByteBuffer;")
                     .int(#offset)
                     .invoke_virtual("java/nio/ByteBuffer", "getDouble", "(I)D")
                     .return_double();
@@ -204,7 +193,7 @@ impl FieldKind {
         }
     }
 
-    fn emit_jvm_setter(self, class_name: &str, offset: i32) -> TokenStream2 {
+    fn emit_jvm_setter(self, rt: &TokenStream2, offset: i32) -> TokenStream2 {
         let (method, descriptor) = match self {
             Self::Bool => ("put", "(IB)Ljava/nio/ByteBuffer;"),
             Self::I32 => ("putInt", "(II)Ljava/nio/ByteBuffer;"),
@@ -213,8 +202,8 @@ impl FieldKind {
             Self::F64 => ("putDouble", "(ID)Ljava/nio/ByteBuffer;"),
         };
         quote! {
-            let mut code = ::mocha_bytecode::CodeBuilder::new();
-            code.get_static(#class_name, "BUF", "Ljava/nio/ByteBuffer;")
+            let mut code = #rt::mocha_bytecode::CodeBuilder::new();
+            code.get_static(Self::CLASS_NAME, "BUF", "Ljava/nio/ByteBuffer;")
                 .int(#offset)
                 .load_arg(0)
                 .invoke_virtual("java/nio/ByteBuffer", #method, #descriptor)
@@ -226,13 +215,22 @@ impl FieldKind {
 }
 
 pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<TokenStream2> {
-    let class_name = args.class.value().trim().replace('.', "/");
-    if class_name.is_empty() {
-        return Err(syn::Error::new_spanned(
-            args.class,
-            "`class` must not be empty",
-        ));
-    }
+    let class_name: TokenStream2 = match &args.class {
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(lit),
+            ..
+        }) => {
+            let normalized = lit.value().trim().replace('.', "/");
+            if normalized.is_empty() {
+                return Err(syn::Error::new_spanned(
+                    &args.class,
+                    "`class` must not be empty",
+                ));
+            }
+            quote!(#normalized)
+        }
+        expr => quote!(#expr),
+    };
     if !item.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
             item.generics,
@@ -288,38 +286,40 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
                 Self::state().#set_fn(#offset, value);
             }
 
-            #[doc(hidden)]
-            #[allow(dead_code, non_snake_case)]
-            pub fn #emit_get_ident(
-                code: &mut ::mocha_bytecode::CodeBuilder,
-            ) -> #rt::__private::JavaValueKind {
-                code.invoke_static(Self::CLASS_NAME, #field_name, #getter_desc);
-                #get_kind
-            }
+            #rt::__if_pack! {
+                #[doc(hidden)]
+                #[allow(dead_code, non_snake_case)]
+                pub fn #emit_get_ident(
+                    code: &mut #rt::mocha_bytecode::CodeBuilder,
+                ) -> #rt::__private::JavaValueKind {
+                    code.invoke_static(Self::CLASS_NAME, #field_name, #getter_desc);
+                    #get_kind
+                }
 
-            #[doc(hidden)]
-            #[allow(dead_code, non_snake_case)]
-            pub fn #emit_set_ident(
-                code: &mut ::mocha_bytecode::CodeBuilder,
-            ) -> #rt::__private::JavaValueKind {
-                code.invoke_static(Self::CLASS_NAME, #setter_name, #setter_desc);
-                #rt::__private::JavaValueKind::Void
+                #[doc(hidden)]
+                #[allow(dead_code, non_snake_case)]
+                pub fn #emit_set_ident(
+                    code: &mut #rt::mocha_bytecode::CodeBuilder,
+                ) -> #rt::__private::JavaValueKind {
+                    code.invoke_static(Self::CLASS_NAME, #setter_name, #setter_desc);
+                    #rt::__private::JavaValueKind::Void
+                }
             }
         });
 
         let offset_i32 = i32::try_from(offset)
             .map_err(|_| syn::Error::new_spanned(field, "shared state offset exceeds i32::MAX"))?;
-        let getter_code = kind.emit_jvm_getter(&class_name, offset_i32);
-        let setter_code = kind.emit_jvm_setter(&class_name, offset_i32);
+        let getter_code = kind.emit_jvm_getter(&rt, offset_i32);
+        let setter_code = kind.emit_jvm_setter(&rt, offset_i32);
 
         jvm_methods.push(quote! {
             builder = builder
                 .method(
-                    ::mocha_bytecode::MethodSpec::public_static(#field_name, #getter_desc)
+                    #rt::mocha_bytecode::MethodSpec::public_static(#field_name, #getter_desc)
                         .code({ #getter_code }),
                 )
                 .method(
-                    ::mocha_bytecode::MethodSpec::public_static(#setter_name, #setter_desc)
+                    #rt::mocha_bytecode::MethodSpec::public_static(#setter_name, #setter_desc)
                         .code({ #setter_code }),
                 );
         });
@@ -352,7 +352,9 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
         }
 
         #auto_bind
-        #auto_class
+        #rt::__if_pack! {
+            #auto_class
+        }
 
         #[allow(non_snake_case)]
         unsafe extern "system" fn #bind_thunk_ident(
@@ -395,59 +397,61 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
                 }
             }
 
-            /// Builds the companion JVM class (`BUF` + `<clinit>` + zero-JNI
-            /// typed getters and setters) for Mocha Agent provisioning.
-            pub fn class_builder() -> ::mocha_bytecode::ClassBuilder {
-                Self::build_class_with_optional_lib(::core::option::Option::None)
-            }
-
-            /// Builds the companion JVM class for standalone JAR usage, loading
-            /// `library_name` via `System.loadLibrary` in `<clinit>` before
-            /// binding the shared off-heap buffer.
-            pub fn class_builder_with_library(library_name: &str) -> ::mocha_bytecode::ClassBuilder {
-                Self::build_class_with_optional_lib(::core::option::Option::Some(library_name))
-            }
-
-            fn build_class_with_optional_lib(
-                library_name: ::core::option::Option<&str>,
-            ) -> ::mocha_bytecode::ClassBuilder {
-                let mut clinit = ::mocha_bytecode::CodeBuilder::new();
-                if let ::core::option::Option::Some(lib) = library_name {
-                    #rt::emit_native_loader_call(&mut clinit, lib);
+            #rt::__if_pack! {
+                /// Builds the companion JVM class (`BUF` + `<clinit>` + zero-JNI
+                /// typed getters and setters) for Mocha Agent provisioning.
+                pub fn class_builder() -> #rt::mocha_bytecode::ClassBuilder {
+                    Self::build_class_with_optional_lib(::core::option::Option::None)
                 }
-                clinit
-                    .invoke_static(Self::CLASS_NAME, Self::BIND_METHOD, "()Ljava/nio/ByteBuffer;")
-                    .put_static(Self::CLASS_NAME, "BUF", "Ljava/nio/ByteBuffer;")
-                    .return_void();
 
-                let mut builder = ::mocha_bytecode::ClassBuilder::new(Self::CLASS_NAME)
-                    .field(::mocha_bytecode::FieldSpec::new(
-                        "BUF",
-                        "Ljava/nio/ByteBuffer;",
-                        ::mocha_bytecode::FieldAccessFlags::PUBLIC
-                            | ::mocha_bytecode::FieldAccessFlags::STATIC
-                            | ::mocha_bytecode::FieldAccessFlags::FINAL,
-                    ))
-                    .method(::mocha_bytecode::MethodSpec::public_static_native(
-                        Self::BIND_METHOD,
-                        "()Ljava/nio/ByteBuffer;",
-                    ))
-                    .method(
-                        ::mocha_bytecode::MethodSpec::new(
-                            "<clinit>",
-                            "()V",
-                            ::mocha_bytecode::MethodAccessFlags::STATIC,
-                        )
-                        .code(clinit),
-                    );
-                #(#jvm_methods)*
-                builder
-            }
+                /// Builds the companion JVM class for standalone JAR usage, loading
+                /// `library_name` via `System.loadLibrary` in `<clinit>` before
+                /// binding the shared off-heap buffer.
+                pub fn class_builder_with_library(library_name: &str) -> #rt::mocha_bytecode::ClassBuilder {
+                    Self::build_class_with_optional_lib(::core::option::Option::Some(library_name))
+                }
 
-            /// Assembles the companion JVM classfile bytes.
-            pub fn class_bytes(
-            ) -> ::std::result::Result<::std::vec::Vec<u8>, ::mocha_bytecode::BuildError> {
-                Self::class_builder().build()
+                fn build_class_with_optional_lib(
+                    library_name: ::core::option::Option<&str>,
+                ) -> #rt::mocha_bytecode::ClassBuilder {
+                    let mut clinit = #rt::mocha_bytecode::CodeBuilder::new();
+                    if let ::core::option::Option::Some(lib) = library_name {
+                        #rt::emit_native_loader_call(&mut clinit, lib);
+                    }
+                    clinit
+                        .invoke_static(Self::CLASS_NAME, Self::BIND_METHOD, "()Ljava/nio/ByteBuffer;")
+                        .put_static(Self::CLASS_NAME, "BUF", "Ljava/nio/ByteBuffer;")
+                        .return_void();
+
+                    let mut builder = #rt::mocha_bytecode::ClassBuilder::new(Self::CLASS_NAME)
+                        .field(#rt::mocha_bytecode::FieldSpec::new(
+                            "BUF",
+                            "Ljava/nio/ByteBuffer;",
+                            #rt::mocha_bytecode::FieldAccessFlags::PUBLIC
+                                | #rt::mocha_bytecode::FieldAccessFlags::STATIC
+                                | #rt::mocha_bytecode::FieldAccessFlags::FINAL,
+                        ))
+                        .method(#rt::mocha_bytecode::MethodSpec::public_static_native(
+                            Self::BIND_METHOD,
+                            "()Ljava/nio/ByteBuffer;",
+                        ))
+                        .method(
+                            #rt::mocha_bytecode::MethodSpec::new(
+                                "<clinit>",
+                                "()V",
+                                #rt::mocha_bytecode::MethodAccessFlags::STATIC,
+                            )
+                            .code(clinit),
+                        );
+                    #(#jvm_methods)*
+                    builder
+                }
+
+                /// Assembles the companion JVM classfile bytes.
+                pub fn class_bytes(
+                ) -> ::std::result::Result<::std::vec::Vec<u8>, #rt::mocha_bytecode::BuildError> {
+                    Self::class_builder().build()
+                }
             }
 
             #(#rust_accessors)*

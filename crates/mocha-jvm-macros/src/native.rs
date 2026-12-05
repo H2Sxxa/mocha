@@ -20,28 +20,27 @@ pub(crate) fn default_bridge_class(suffix: &str) -> String {
 }
 
 pub(crate) struct NativeArgs {
-    pub(crate) class: LitStr,
+    pub(crate) class: Expr,
     pub(crate) name: Option<LitStr>,
     pub(crate) descriptor: Option<LitStr>,
 }
 
 impl Parse for NativeArgs {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let mut class = None;
+        let mut class: Option<Expr> = None;
         let mut name = None;
         let mut descriptor = None;
         for meta in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
             let Meta::NameValue(value) = meta else {
-                return Err(syn::Error::new_spanned(meta, "expected `key = \"value\"`"));
+                return Err(syn::Error::new_spanned(meta, "expected `key = value`"));
             };
             let Some(ident) = value.path.get_ident().map(ToString::to_string) else {
                 return Err(syn::Error::new_spanned(value.path, "unknown native option"));
             };
-            let string = expression_string(&value.value)?;
             match ident.as_str() {
-                "class" => class = Some(string),
-                "name" => name = Some(string),
-                "descriptor" => descriptor = Some(string),
+                "class" => class = Some(value.value),
+                "name" => name = Some(expression_string(&value.value)?),
+                "descriptor" => descriptor = Some(expression_string(&value.value)?),
                 _ => {
                     return Err(syn::Error::new_spanned(
                         value.path,
@@ -51,7 +50,8 @@ impl Parse for NativeArgs {
             }
         }
         let class = class.unwrap_or_else(|| {
-            LitStr::new(&default_bridge_class("NativeBridge"), Span::call_site())
+            let lit = LitStr::new(&default_bridge_class("NativeBridge"), Span::call_site());
+            syn::parse_quote!(#lit)
         });
         Ok(Self {
             class,
@@ -222,14 +222,16 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
             }
         }
 
-        #[doc(hidden)]
-        #[allow(dead_code, non_snake_case)]
-        #visibility fn #emit_ident(
-            code: &mut ::mocha_bytecode::CodeBuilder,
-        ) -> #rt::__private::JavaValueKind {
-            let __mocha_descriptor: ::std::string::String = #descriptor;
-            code.invoke_static(#class, #name, &__mocha_descriptor);
-            <#value_type as #rt::JvmType>::JAVA_VALUE_KIND
+        #rt::__if_pack! {
+            #[doc(hidden)]
+            #[allow(dead_code, non_snake_case)]
+            #visibility fn #emit_ident(
+                code: &mut #rt::mocha_bytecode::CodeBuilder,
+            ) -> #rt::__private::JavaValueKind {
+                let __mocha_descriptor: ::std::string::String = #descriptor;
+                code.invoke_static(#class, #name, &__mocha_descriptor);
+                <#value_type as #rt::JvmType>::JAVA_VALUE_KIND
+            }
         }
 
         #[doc(hidden)]

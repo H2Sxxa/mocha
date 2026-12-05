@@ -7,7 +7,7 @@ mod parse;
 mod shared;
 
 use proc_macro::TokenStream;
-use syn::{ItemFn, ItemMod, ItemStruct, ItemTrait, LitStr, parse_macro_input};
+use syn::{ItemFn, ItemMod, ItemStruct, ItemTrait, parse_macro_input};
 
 #[proc_macro_attribute]
 pub fn mocha_native(attribute: TokenStream, item: TokenStream) -> TokenStream {
@@ -74,9 +74,9 @@ pub fn mocha_jvm_class(attribute: TokenStream, item: TokenStream) -> TokenStream
 /// `#[mocha_jvm_class]` items or `ClassBuilder::annotation(...)`.
 #[proc_macro_attribute]
 pub fn mocha_annotation(attribute: TokenStream, item: TokenStream) -> TokenStream {
-    let type_name = parse_macro_input!(attribute as LitStr);
+    let args = parse_macro_input!(attribute as annotation::AnnotationAttrArgs);
     let item = parse_macro_input!(item as ItemStruct);
-    match annotation::expand_annotation(type_name, item) {
+    match annotation::expand_annotation(args, item) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }

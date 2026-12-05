@@ -13,17 +13,27 @@ use crate::error::BuildError;
 pub struct AnnotationSpec {
     pub type_descriptor: String,
     pub elements: Vec<(String, AnnotationValue)>,
+    pub visible: bool,
 }
 
 impl AnnotationSpec {
-    /// Creates an annotation for `type_name` (accepts internal names like
-    /// `"com/example/MyAnno"`, binary names `"com.example.MyAnno"`, or raw
-    /// descriptors `"Lcom/example/MyAnno;"`).
+    /// Creates a runtime-visible annotation (`RuntimeVisibleAnnotations`) for
+    /// `type_name` (accepts internal names like `"com/example/MyAnno"`, binary
+    /// names `"com.example.MyAnno"`, or raw descriptors `"Lcom/example/MyAnno;"`).
     pub fn new(type_name: impl AsRef<str>) -> Self {
         Self {
             type_descriptor: normalize_object_descriptor(type_name.as_ref()),
             elements: Vec::new(),
+            visible: true,
         }
+    }
+
+    /// Marks this annotation as class-retention (`RuntimeInvisibleAnnotations`),
+    /// required by `@Retention(RetentionPolicy.CLASS)` annotations such as
+    /// SpongePowered `@Mixin`.
+    pub fn invisible(mut self) -> Self {
+        self.visible = false;
+        self
     }
 
     /// Adds a named element (`key = value`) to this annotation.
@@ -157,22 +167,39 @@ fn normalize_object_descriptor(name: &str) -> String {
     }
 }
 
-pub(crate) fn build_runtime_visible_annotations(
+pub(crate) fn build_annotation_attributes(
     pool: &mut ConstantPool<'_>,
     specs: &[AnnotationSpec],
-) -> Result<Option<Attribute>, BuildError> {
+) -> Result<Vec<Attribute>, BuildError> {
     if specs.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    let name_index = pool.add_utf8("RuntimeVisibleAnnotations")?;
-    let mut annotations = Vec::with_capacity(specs.len());
+    let mut visible = Vec::new();
+    let mut invisible = Vec::new();
     for spec in specs {
-        annotations.push(encode_annotation(pool, spec)?);
+        let encoded = encode_annotation(pool, spec)?;
+        if spec.visible {
+            visible.push(encoded);
+        } else {
+            invisible.push(encoded);
+        }
     }
-    Ok(Some(Attribute::RuntimeVisibleAnnotations {
-        name_index,
-        annotations,
-    }))
+    let mut attrs = Vec::new();
+    if !visible.is_empty() {
+        let name_index = pool.add_utf8("RuntimeVisibleAnnotations")?;
+        attrs.push(Attribute::RuntimeVisibleAnnotations {
+            name_index,
+            annotations: visible,
+        });
+    }
+    if !invisible.is_empty() {
+        let name_index = pool.add_utf8("RuntimeInvisibleAnnotations")?;
+        attrs.push(Attribute::RuntimeInvisibleAnnotations {
+            name_index,
+            annotations: invisible,
+        });
+    }
+    Ok(attrs)
 }
 
 fn encode_annotation(

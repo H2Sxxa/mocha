@@ -1,11 +1,11 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::Path,
 };
 
-use flate2::read::DeflateDecoder;
+use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use thiserror::Error;
 
 use crate::{BuildError, ClassBuilder};
@@ -31,14 +31,32 @@ pub enum JarError {
     Transform { class: String, message: String },
 }
 
+/// ZIP compression method for an entry in a `.jar` archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CompressionMethod {
+    /// Uncompressed ZIP Store (`method = 0`).
+    #[default]
+    Stored,
+    /// Raw Deflate compression (`method = 8`), automatically falling back to
+    /// [`Self::Stored`] if compression does not shrink the entry.
+    Deflated,
+}
+
+#[derive(Debug, Clone)]
+struct JarEntry {
+    bytes: Vec<u8>,
+    compression: CompressionMethod,
+}
+
 /// Pure-Rust builder and offline patcher for standard JVM `.jar` archives.
 ///
-/// Writes deterministic, uncompressed (ZIP Store) JAR files compatible with
-/// `java -jar`, `java -cp`, and `javac -cp` across JDK 8–25 without requiring
-/// `jar` or `javac` on the host machine.
+/// Writes deterministic `.jar` files (supporting both ZIP Store and Deflate
+/// compression per entry) compatible with `java -jar`, `java -cp`, and
+/// `javac -cp` across JDK 8–25 without requiring `jar` or `javac` on the host
+/// machine.
 #[derive(Debug, Clone, Default)]
 pub struct JarBuilder {
-    entries: BTreeMap<String, Vec<u8>>,
+    entries: BTreeMap<String, JarEntry>,
     manifest_attrs: BTreeMap<String, String>,
 }
 
@@ -47,7 +65,7 @@ impl JarBuilder {
         Self::default()
     }
 
-    /// Parses an existing stored (uncompressed) `.jar` archive from memory.
+    /// Parses an existing `.jar` archive (Stored or Deflated entries) from memory.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, JarError> {
         let entries = read_zip_entries(bytes)?;
         Ok(Self {
@@ -56,7 +74,7 @@ impl JarBuilder {
         })
     }
 
-    /// Reads an existing stored (uncompressed) `.jar` archive from disk.
+    /// Reads an existing `.jar` archive from disk.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, JarError> {
         let bytes = fs::read(path)?;
         Self::from_bytes(&bytes)
@@ -75,10 +93,27 @@ impl JarBuilder {
         self
     }
 
-    /// Inserts or replaces an arbitrary archive entry (forward-slash relative path).
-    pub fn add_entry(mut self, path: impl Into<String>, bytes: Vec<u8>) -> Self {
+    /// Inserts or replaces an arbitrary archive entry (forward-slash relative path)
+    /// using [`CompressionMethod::Stored`].
+    pub fn add_entry(self, path: impl Into<String>, bytes: Vec<u8>) -> Self {
+        self.add_entry_with_compression(path, bytes, CompressionMethod::Stored)
+    }
+
+    /// Inserts or replaces an arbitrary archive entry using [`CompressionMethod::Deflated`].
+    pub fn add_entry_deflated(self, path: impl Into<String>, bytes: Vec<u8>) -> Self {
+        self.add_entry_with_compression(path, bytes, CompressionMethod::Deflated)
+    }
+
+    /// Inserts or replaces an arbitrary archive entry with an explicit [`CompressionMethod`].
+    pub fn add_entry_with_compression(
+        mut self,
+        path: impl Into<String>,
+        bytes: Vec<u8>,
+        compression: CompressionMethod,
+    ) -> Self {
         let normalized = path.into().replace('\\', "/");
-        self.entries.insert(normalized, bytes);
+        self.entries
+            .insert(normalized, JarEntry { bytes, compression });
         self
     }
 
@@ -86,27 +121,39 @@ impl JarBuilder {
     pub fn add_class(mut self, class: ClassBuilder) -> Result<Self, JarError> {
         let internal_name = class.name().replace('.', "/");
         let bytes = class.build()?;
-        self.entries.insert(format!("{internal_name}.class"), bytes);
+        self.entries.insert(
+            format!("{internal_name}.class"),
+            JarEntry {
+                bytes,
+                compression: CompressionMethod::Stored,
+            },
+        );
         Ok(self)
     }
 
     /// Inserts raw `.class` bytes at `<internal_name>.class`.
     pub fn add_class_bytes(mut self, internal_name: &str, bytes: Vec<u8>) -> Self {
         let path = format!("{}.class", internal_name.replace('.', "/"));
-        self.entries.insert(path, bytes);
+        self.entries.insert(
+            path,
+            JarEntry {
+                bytes,
+                compression: CompressionMethod::Stored,
+            },
+        );
         self
     }
 
     /// Returns the raw bytes of an entry if present.
     pub fn entry(&self, path: &str) -> Option<&[u8]> {
-        self.entries.get(path).map(Vec::as_slice)
+        self.entries.get(path).map(|entry| entry.bytes.as_slice())
     }
 
     /// Iterates over all `(path, bytes)` entries in deterministic sorted order.
     pub fn entries(&self) -> impl Iterator<Item = (&str, &[u8])> {
         self.entries
             .iter()
-            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+            .map(|(path, entry)| (path.as_str(), entry.bytes.as_slice()))
     }
 
     /// Visits every `.class` entry in the archive, replacing entries for which
@@ -126,9 +173,16 @@ impl JarBuilder {
         for path in class_paths {
             let internal_name = path.trim_end_matches(".class");
             let current = self.entries.get(&path).expect("key came from map");
-            match transform(internal_name, current) {
+            let compression = current.compression;
+            match transform(internal_name, &current.bytes) {
                 Ok(Some(updated)) => {
-                    self.entries.insert(path, updated);
+                    self.entries.insert(
+                        path,
+                        JarEntry {
+                            bytes: updated,
+                            compression,
+                        },
+                    );
                     modified += 1;
                 }
                 Ok(None) => {}
@@ -155,7 +209,13 @@ impl JarBuilder {
                 manifest.push_str("\r\n");
             }
             manifest.push_str("\r\n");
-            final_entries.insert("META-INF/MANIFEST.MF".to_string(), manifest.into_bytes());
+            final_entries.insert(
+                "META-INF/MANIFEST.MF".to_string(),
+                JarEntry {
+                    bytes: manifest.into_bytes(),
+                    compression: CompressionMethod::Stored,
+                },
+            );
         }
         write_zip_entries(&final_entries)
     }
@@ -174,14 +234,14 @@ impl JarBuilder {
     }
 }
 
-fn write_zip_entries(entries: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, JarError> {
+fn write_zip_entries(entries: &BTreeMap<String, JarEntry>) -> Result<Vec<u8>, JarError> {
     let mut out = Vec::new();
     let mut central = Vec::new();
     let count = u16::try_from(entries.len())
         .map_err(|_| JarError::InvalidArchive("too many entries for ZIP32".to_string()))?;
 
     // Place META-INF/MANIFEST.MF first per JAR specification convention.
-    let mut ordered: Vec<(&String, &Vec<u8>)> = Vec::with_capacity(entries.len());
+    let mut ordered: Vec<(&String, &JarEntry)> = Vec::with_capacity(entries.len());
     if let Some((k, v)) = entries.get_key_value("META-INF/MANIFEST.MF") {
         ordered.push((k, v));
     }
@@ -191,42 +251,60 @@ fn write_zip_entries(entries: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, Jar
         }
     }
 
-    for (name, data) in ordered {
+    for (name, entry) in ordered {
+        let data = &entry.bytes;
         let name_bytes = name.as_bytes();
         let name_len = u16::try_from(name_bytes.len())
             .map_err(|_| JarError::InvalidArchive(format!("entry name too long: {name}")))?;
-        let data_len = u32::try_from(data.len())
+        let uncomp_len = u32::try_from(data.len())
             .map_err(|_| JarError::InvalidArchive(format!("entry exceeds 4 GiB: {name}")))?;
         let local_offset = u32::try_from(out.len())
             .map_err(|_| JarError::InvalidArchive("archive exceeds 4 GiB".to_string()))?;
         let crc = crc32(data);
 
+        let compressed_buf: Vec<u8>;
+        let (method, payload): (u16, &[u8]) = match entry.compression {
+            CompressionMethod::Stored => (METHOD_STORE, data.as_slice()),
+            CompressionMethod::Deflated => {
+                let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+                encoder.write_all(data)?;
+                compressed_buf = encoder.finish()?;
+                if compressed_buf.len() < data.len() {
+                    (METHOD_DEFLATE, compressed_buf.as_slice())
+                } else {
+                    (METHOD_STORE, data.as_slice())
+                }
+            }
+        };
+        let comp_len = u32::try_from(payload.len())
+            .map_err(|_| JarError::InvalidArchive(format!("entry exceeds 4 GiB: {name}")))?;
+
         // Local file header
         out.extend_from_slice(&LOCAL_FILE_HEADER_SIG.to_le_bytes());
         out.extend_from_slice(&20u16.to_le_bytes()); // version needed: 2.0
         out.extend_from_slice(&0u16.to_le_bytes()); // flags
-        out.extend_from_slice(&METHOD_STORE.to_le_bytes());
+        out.extend_from_slice(&method.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes()); // mod time
         out.extend_from_slice(&0u16.to_le_bytes()); // mod date
         out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(&data_len.to_le_bytes());
-        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend_from_slice(&comp_len.to_le_bytes());
+        out.extend_from_slice(&uncomp_len.to_le_bytes());
         out.extend_from_slice(&name_len.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes()); // extra len
         out.extend_from_slice(name_bytes);
-        out.extend_from_slice(data);
+        out.extend_from_slice(payload);
 
         // Central directory header
         central.extend_from_slice(&CENTRAL_DIR_HEADER_SIG.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes()); // version made by
         central.extend_from_slice(&20u16.to_le_bytes()); // version needed
         central.extend_from_slice(&0u16.to_le_bytes()); // flags
-        central.extend_from_slice(&METHOD_STORE.to_le_bytes());
+        central.extend_from_slice(&method.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes()); // mod time
         central.extend_from_slice(&0u16.to_le_bytes()); // mod date
         central.extend_from_slice(&crc.to_le_bytes());
-        central.extend_from_slice(&data_len.to_le_bytes());
-        central.extend_from_slice(&data_len.to_le_bytes());
+        central.extend_from_slice(&comp_len.to_le_bytes());
+        central.extend_from_slice(&uncomp_len.to_le_bytes());
         central.extend_from_slice(&name_len.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes()); // extra len
         central.extend_from_slice(&0u16.to_le_bytes()); // comment len
@@ -256,7 +334,7 @@ fn write_zip_entries(entries: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, Jar
     Ok(out)
 }
 
-fn read_zip_entries(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, JarError> {
+fn read_zip_entries(bytes: &[u8]) -> Result<BTreeMap<String, JarEntry>, JarError> {
     if bytes.len() < 22 {
         return Err(JarError::InvalidArchive("file is too small to be a ZIP".to_string()));
     }
@@ -321,17 +399,17 @@ fn read_zip_entries(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, JarError>
         let raw_data = bytes
             .get(data_start..data_end)
             .ok_or_else(|| JarError::InvalidArchive(format!("truncated entry data for `{name}`")))?;
-        let data = if method == METHOD_DEFLATE {
+        let (data, compression) = if method == METHOD_DEFLATE {
             let mut decoder = DeflateDecoder::new(raw_data);
             let mut inflated = Vec::new();
             decoder.read_to_end(&mut inflated).map_err(|error| {
                 JarError::InvalidArchive(format!("failed to inflate `{name}`: {error}"))
             })?;
-            inflated
+            (inflated, CompressionMethod::Deflated)
         } else {
-            raw_data.to_vec()
+            (raw_data.to_vec(), CompressionMethod::Stored)
         };
-        entries.insert(name, data);
+        entries.insert(name, JarEntry { bytes: data, compression });
     }
 
     Ok(entries)

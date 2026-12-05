@@ -11,9 +11,12 @@ use std::{
     sync::atomic::{AtomicPtr, Ordering},
 };
 
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
 use mocha_bytecode::{ClassBuilder, JarError};
 
-use crate::{InjectHook, JvmJarBuilder, NativeError, NativeManifest, NativeRegistrar, NativeRegistrarFn};
+use crate::{NativeError, NativeRegistrar, NativeRegistrarFn};
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
+use crate::{InjectHook, JvmJarBuilder, NativeManifest};
 
 /// An item automatically registered by a `mocha-jvm` proc-macro.
 #[derive(Clone, Copy)]
@@ -22,10 +25,13 @@ pub enum AutoItem {
     /// `#[mocha_shared]` native method registrar.
     Native(NativeRegistrarFn),
     /// A `#[mocha_jvm_class]` builder.
+    #[cfg(all(feature = "pack", not(mocha_runtime)))]
     JvmClass(fn() -> ClassBuilder),
     /// A `#[mocha_shared]` class builder parameterized by the native library name.
+    #[cfg(all(feature = "pack", not(mocha_runtime)))]
     SharedClass(fn(&str) -> ClassBuilder),
     /// A `#[mocha_inject]` or `#[mocha_jvm_inject]` hook specification.
+    #[cfg(all(feature = "pack", not(mocha_runtime)))]
     Inject(fn() -> InjectHook),
 }
 
@@ -88,6 +94,7 @@ pub fn iter() -> impl Iterator<Item = AutoItem> {
 
 /// Returns `true` if any `#[mocha_native]`, `#[mocha_shared]`, `#[mocha_inject]`,
 /// or inline `native!(...)` method is registered in this library.
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub fn has_any_natives() -> bool {
     iter().any(|item| matches!(item, AutoItem::Native(_)))
 }
@@ -98,6 +105,7 @@ pub fn register_all_natives(
     registrar: &(impl NativeRegistrar + ?Sized),
 ) -> Result<(), NativeError> {
     for item in iter() {
+        #[allow(irrefutable_let_patterns)]
         if let AutoItem::Native(register_fn) = item {
             register_fn(&registrar)?;
         }
@@ -106,6 +114,7 @@ pub fn register_all_natives(
 }
 
 /// Collects every auto-discovered `#[mocha_inject]` / `#[mocha_jvm_inject]` hook.
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub fn collect_all_inject_hooks() -> Vec<InjectHook> {
     iter()
         .filter_map(|item| match item {
@@ -117,6 +126,7 @@ pub fn collect_all_inject_hooks() -> Vec<InjectHook> {
 
 /// Populates a [`JvmJarBuilder`] with every auto-discovered native bridge class,
 /// `#[mocha_shared]` class, and `#[mocha_jvm_class]` in this crate.
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub fn build_auto_jar(mut jar: JvmJarBuilder, lib_name: &str) -> Result<JvmJarBuilder, JarError> {
     let manifest = NativeManifest::new();
     register_all_natives(&manifest).map_err(|error| JarError::Transform {
@@ -168,6 +178,7 @@ pub fn build_auto_jar(mut jar: JvmJarBuilder, lib_name: &str) -> Result<JvmJarBu
 /// // Or append extra custom classes / resources:
 /// mocha_jvm::export!(|jar, _lib| jar.add_class(mod_entry_class()));
 /// ```
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
 #[macro_export]
 macro_rules! export {
     () => {
@@ -187,6 +198,21 @@ macro_rules! export {
         $crate::mocha_pack!(|$jar, $lib| {
             let $jar = $crate::build_auto_jar($jar, $lib)?;
             $extra
+        });
+    };
+}
+
+#[cfg(not(all(feature = "pack", not(mocha_runtime))))]
+#[macro_export]
+macro_rules! export {
+    () => {
+        $crate::mocha_jni_onload!(|__mocha_reg| {
+            $crate::register_all_natives(__mocha_reg)
+        });
+    };
+    (|$jar:ident, $lib:ident| $extra:expr) => {
+        $crate::mocha_jni_onload!(|__mocha_reg| {
+            $crate::register_all_natives(__mocha_reg)
         });
     };
 }

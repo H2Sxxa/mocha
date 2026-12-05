@@ -49,12 +49,13 @@ impl JvmValType {
     }
 
     pub(super) fn local_kind_tokens(self) -> Option<TokenStream2> {
+        let rt = crate::parse::runtime_crate();
         match self {
-            Self::Int => Some(quote!(::mocha_bytecode::LocalKind::Int)),
-            Self::Long => Some(quote!(::mocha_bytecode::LocalKind::Long)),
-            Self::Float => Some(quote!(::mocha_bytecode::LocalKind::Float)),
-            Self::Double => Some(quote!(::mocha_bytecode::LocalKind::Double)),
-            Self::Ref | Self::StringRef => Some(quote!(::mocha_bytecode::LocalKind::Reference)),
+            Self::Int => Some(quote!(#rt::mocha_bytecode::LocalKind::Int)),
+            Self::Long => Some(quote!(#rt::mocha_bytecode::LocalKind::Long)),
+            Self::Float => Some(quote!(#rt::mocha_bytecode::LocalKind::Float)),
+            Self::Double => Some(quote!(#rt::mocha_bytecode::LocalKind::Double)),
+            Self::Ref | Self::StringRef => Some(quote!(#rt::mocha_bytecode::LocalKind::Reference)),
             Self::Void | Self::Dynamic => None,
         }
     }
