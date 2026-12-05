@@ -1,15 +1,10 @@
-# Step 2: Zero-JNI Bytecode & `#[mocha_shared]`
+# Step 2: Zero-JNI Bytecode, `#[mocha_annotation]` & `#[mocha_shared]`
 
-Crossing JNI on every call is fine for coarse-grained operations, but hot paths
-belong inside the JVM where HotSpot's C2 JIT can inline them. `mocha-jvm` lets
-you mix zero-JNI JVM bytecode, Java API calls, off-heap shared state, and
-Rust native calls in the same Rust file.
+Hot paths belong inside the JVM where HotSpot's C2 JIT can inline them.
+`mocha-jvm` compiles a Rust dialect directly into verified JVM `.class` files
+with `StackMapTable` frames.
 
 ## 1. Declare Java API Bindings (`#[mocha_java]`)
-
-Declare Java classes or interfaces once on a `trait` so you can call them from
-`#[mocha_jvm]` / `#[mocha_jvm_class]` / `#[mocha_jvm_inject]` without writing
-JVM descriptors manually:
 
 ```rust
 use mocha_jvm::mocha_java;
@@ -19,18 +14,36 @@ pub trait JMath {
     fn max(a: i32, b: i32) -> i32; // static -> invokestatic
 }
 
-#[mocha_java("java/lang/String")]
-pub trait JString {
-    fn length(&self) -> i32; // instance -> invokevirtual
+#[mocha_java(interface = "java/lang/Runnable")]
+pub trait JRunnable {
+    fn run(&self); // interface -> invokeinterface
 }
 ```
 
-For Java interfaces, use `#[mocha_java(interface = "java/util/List")]`.
+## 2. Declare Typed Loader Annotations (`#[mocha_annotation]`)
 
-## 2. Zero-JNI Off-Heap Shared State (`#[mocha_shared]`)
+Declare JVM annotations once as Rust structs (`From<T> for AnnotationSpec`) for
+full IDE autocomplete and compile-time checking:
 
-When Rust background threads need to update state that JVM hot paths read on
-every tick (config toggles, multipliers, counters), use `#[mocha_shared]`:
+```rust
+use mocha_jvm::mocha_annotation;
+
+#[mocha_annotation("net/neoforged/fml/common/Mod")]
+pub struct Mod(pub &'static str);
+
+#[mocha_annotation("net/neoforged/fml/common/EventBusSubscriber")]
+pub struct EventBusSubscriber {
+    pub modid: &'static str,
+}
+
+#[mocha_annotation("net/neoforged/bus/api/SubscribeEvent")]
+pub struct SubscribeEvent;
+```
+
+Named structs also support `#[java(name = "camelCase")]` and `Option<T>`
+optional attributes.
+
+## 3. Zero-JNI Off-Heap Shared State (`#[mocha_shared]`)
 
 ```rust
 use mocha_jvm::mocha_shared;
@@ -38,56 +51,41 @@ use mocha_jvm::mocha_shared;
 #[mocha_shared(class = "demo/Config")]
 pub struct Config {
     pub enabled: bool,
-    pub multiplier: i32,
+    pub tick_count: i64,
     pub speed: f32,
 }
 ```
 
-- **Rust side** (any thread, 0 JNI, lock-free atomics):
-  `Config::set_multiplier(3); Config::enabled();`
-- **JVM side** (0 JNI, 0 GC, native-endian `DirectByteBuffer`):
-  `Config::multiplier()`, `Config::set_enabled(...)`.
-- Bind the one-time `<clinit>` buffer initializer inside `mocha_jni_onload!`:
-  ```rust
-  mocha_jni_onload!(|reg| {
-      Config::register(reg)?;
-      Ok(())
-  });
-  ```
-- When packaging a standalone `.jar`, emit the class with
-  `Config::class_builder_with_library("my_hybrid")` so `<clinit>` calls
-  `System.loadLibrary("my_hybrid")` before binding the buffer.
+- **Rust side** (any thread, 0 JNI, lock-free atomics): `Config::set_enabled(true)`.
+- **JVM side** (0 JNI, 0 GC, native-endian `DirectByteBuffer`): `Config::enabled()`.
+- Auto-registered by `mocha_jvm::export!()`—no manual `Config::register(...)` needed.
 
-## 3. Hybrid Pure-JVM Classes (`#[mocha_jvm_class]`)
+## 4. Pure-JVM & Hybrid Classes (`#[mocha_jvm_class]`)
 
-Write a Rust `mod` annotated with `#[mocha_jvm_class("...")]`. Every function
-in the module compiles to verified JVM bytecode (`StackMapTable` included), and
-can directly call:
-- sibling functions in the same module (`invokestatic`),
-- `#[mocha_java]` trait methods and fields,
-- `#[mocha_shared]` getters and setters (0 JNI), and
-- `#[mocha_native]` Rust functions (crossing JNI only on cold branches):
+`#[mocha_jvm_class]` supports:
+- `extends = SuperClass` and `implements = [Iface1, Iface2]` (either `#[mocha_java]` type paths or string literals),
+- `#[jvm(<expr>)]` class-level and method-level annotations,
+- `pub fn new(...)` constructors (automatically calls `super()` on `extends`),
+- `&self` instance methods (`self` / `this` emit `aload_0`), and
+- direct calls to `#[mocha_java]`, `#[mocha_shared]`, and `#[mocha_native]`:
 
 ```rust
 use mocha_jvm::mocha_jvm_class;
 
-#[mocha_jvm_class("demo/FastMath")]
-pub mod fast_math {
-    pub fn clamp(x: i32) -> i32 {
-        super::JMath::max(x, 0)
+#[mocha_jvm_class("demo/MyTask", implements = [JRunnable])]
+#[jvm(Mod("demo"))]
+pub mod my_task {
+    pub fn new() {
+        super::Config::set_enabled(true);
     }
 
-    pub fn compute(x: i32) -> i32 {
-        let scaled = x * super::Config::multiplier();
-        if scaled > 5000 {
-            return super::add(scaled, 1); // calls #[mocha_native]
+    pub fn run(&self) {
+        if super::Config::enabled() {
+            let next: i64 = super::Config::tick_count() + 1i64;
+            super::Config::set_tick_count(next);
         }
-        clamp(scaled)
     }
 }
 ```
 
-`fast_math::class_builder()` returns a `mocha_bytecode::ClassBuilder` ready to
-pass directly into `JvmJarBuilder`.
-
-Next: [Step 3: JAR Packaging & Offline AOT Injection](03-jar-and-aot-inject.md).
+Next: [Step 3: `mocha pack`, Multi-Platform Fat JARs & Offline AOT Injection](03-jar-and-aot-inject.md).

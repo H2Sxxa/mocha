@@ -1,119 +1,92 @@
 # `mocha-jvm`
 
-**Standalone Rust ↔ JVM hybrid authoring, zero-JNI bytecode compilation, safe JNI bindings, and `.jar` packaging — with zero dependency on `mocha-agent`.**
+**Standalone Rust ↔ JVM dialect, zero-JNI bytecode compiler, safe JNI bindings, and self-contained `.jar` toolkit — with zero dependency on `mocha-agent`.**
 
-Use `mocha-jvm` whenever you want Mocha's Rust-to-JVM syntax to build:
-- **Standard JNI libraries** (`.jar` + `.dll`/`.so`/`.dylib`, loaded via `System.loadLibrary` + `JNI_OnLoad`, zero hand-written Java stubs or `javac`).
-- **Pure-JVM / hybrid `.jar` libraries** (hot paths compiled directly to verified JVM bytecode, cold paths dipping into Rust via inline `native!(...)` or `#[mocha_native]`, and lock-free `#[mocha_shared]` off-heap memory).
-- **Offline AOT patched `.jar`s** (weave `#[mocha_jvm_inject]` / `#[mocha_inject]` directly into an existing `.jar` at build time so the output runs on any JVM without a JVMTI agent).
+Use `mocha-jvm` + `mocha pack` to build:
+- **Zero-`javac` hybrid `.jar`s & mods** (NeoForge / Forge / Bukkit / desktop Java) with `#[mocha_jvm_class]` (`extends`, `implements`, `pub fn new()`, `&self`), typed `#[mocha_annotation]` + `#[jvm(...)]`, lock-free `#[mocha_shared]` off-heap state, and `#[mocha_native]` Rust functions.
+- **Single-file self-extracting Fat JARs** (built-in `NativeLoader` automatically extracts `/META-INF/natives/<os>-<arch>/<lib>`, and pure-JVM crates automatically omit native bundling).
+- **Offline AOT patched `.jar`s** (weave `#[mocha_jvm_inject]` / `#[mocha_inject]` directly into an existing `.jar` at build time so the output runs on any JVM with no agent).
 
 ---
 
-## 1. Safe Native JNI + Standalone `JNI_OnLoad`
+## 1. Configure `Cargo.toml`
 
-```rust
-use mocha_jvm::{mocha_jni_onload, mocha_native, register_natives};
+```toml
+[lib]
+crate-type = ["cdylib"]
 
-#[mocha_native(class = "com/example/Bridge")]
-fn hello() -> String {
-    "hello from rust".to_string()
-}
-
-#[mocha_native(class = "com/example/Bridge")]
-fn add(a: i32, b: i32) -> i32 {
-    a + b
-}
-
-// Exports standard `JNI_OnLoad` and binds every handler via `RegisterNatives`.
-mocha_jni_onload!(|reg| {
-    register_natives!(reg, hello, add)?;
-    Ok(())
-});
+[package.metadata.mocha]
+resources = "resources"   # e.g. META-INF/neoforge.mods.toml, pack.mcmeta
+bundle_native = true      # embeds .dll/.so/.dylib + self-extracting NativeLoader
 ```
 
 ---
 
-## 2. Zero-JNI JVM Classes & Hybrid `native!(...)`
+## 2. Write Hybrid Rust + JVM Code (`src/lib.rs`)
+
+No manual `register_natives!`, `JNI_OnLoad`, `build.rs`, or `bin` needed—one
+line `mocha_jvm::export!()` auto-discovers every annotated item in your crate:
 
 ```rust
-use mocha_jvm::{mocha_java, mocha_jvm_class, mocha_jvm_inject};
+use mocha_jvm::{
+    mocha_annotation, mocha_java, mocha_jvm_class, mocha_native, mocha_shared,
+};
 
-#[mocha_java("java/lang/Math")]
-pub trait JMath {
-    fn max(a: i32, b: i32) -> i32;
+mocha_jvm::export!();
+
+#[mocha_java(interface = "java/lang/Runnable")]
+pub trait JRunnable {
+    fn run(&self);
 }
 
-#[mocha_jvm_class("com/example/MathHelper")]
-pub mod math {
-    pub fn clamp_pos(x: i32) -> i32 {
-        super::JMath::max(x, 0)
-    }
-}
+#[mocha_annotation("com/example/EntryPoint")]
+pub struct EntryPoint(pub &'static str);
 
-#[mocha_jvm_inject(
-    class = "com/example/Combat",
-    method = "applyDamage",
-    descriptor = "(I)I",
-    at = "head",
-)]
-fn guard_damage(damage: i32) -> i32 {
-    if damage > 1000 {
-        let blocked: bool = native!(|damage| -> bool { damage > 5000 });
-        if blocked {
-            return 0;
-        }
-    }
-    damage
-}
-```
-
----
-
-## 3. Zero-JNI Off-Heap Shared State (`#[mocha_shared]`)
-
-```rust
-use mocha_jvm::mocha_shared;
-
-#[mocha_shared(class = "com/example/TickState")]
-pub struct TickState {
+#[mocha_shared(class = "demo/Config")]
+pub struct Config {
     pub enabled: bool,
     pub speed: f32,
 }
-```
 
-Register inside `mocha_jni_onload!` with `TickState::register(reg)?;`, and emit
-the companion JVM class with `TickState::class_builder_with_library("my_lib")`.
+#[mocha_native(class = "demo/Bridge")]
+pub fn log_from_rust(msg: String) {
+    eprintln!("[Rust] {msg}");
+}
 
----
+#[mocha_jvm_class("demo/MyTask", implements = [JRunnable])]
+#[jvm(EntryPoint("demo"))]
+pub mod my_task {
+    pub fn new() {}
 
-## 4. Packaging a `.jar` or Offline AOT Patching (`JvmJarBuilder`)
-
-```rust
-use mocha_jvm::{JvmJarBuilder, NativeManifest, inject_hooks, register_natives};
-
-// Collect #[mocha_native] signatures for bridge class synthesis
-let manifest = NativeManifest::new();
-register_natives!(&manifest, hello, add)?;
-
-// A) Build a brand-new standalone JAR
-JvmJarBuilder::new()
-    .add_native_manifest(&manifest, Some("my_lib"))?
-    .add_class(math::class_builder())?
-    .add_class(TickState::class_builder_with_library("my_lib"))?
-    .write("target/my-lib.jar")?;
-
-// B) Offline AOT-patch an existing JAR (no runtime agent required)
-let hooks = inject_hooks!(guard_damage);
-JvmJarBuilder::open("input.jar")?
-    .apply_inject_hooks(&hooks, Some("my_lib"))?
-    .write("target/output-patched.jar")?;
+    pub fn run(&self) {
+        if super::Config::enabled() {
+            super::log_from_rust("hello from JVM bytecode");
+        }
+    }
+}
 ```
 
 ---
 
-## Full Guide & Using the Same Code Inside a Mocha Agent Plugin
+## 3. Pack with One Command
 
-- For the full 4-step walkthrough (setup, hybrid bytecode, JAR packaging, offline AOT patching, and migration), see the [Standalone Rust ↔ JVM Guide](../../docs/jvm/README.md).
+```powershell
+# Builds cdylib, synthesizes all .class files, merges resources/,
+# bundles native binary + NativeLoader, and writes the final .jar:
+mocha pack --release
+
+# Multi-platform Fat JAR (e.g. from CI matrix artifacts):
+mocha pack --release --native linux-x86_64=libmy_mod.so --native macos-aarch64=libmy_mod.dylib
+```
+
+See [`examples/neoforge-mod`](../../examples/neoforge-mod/README.md) for a
+complete runnable NeoForge 1.21+ hybrid mod.
+
+---
+
+## Full Guide & Migrating to Mocha Agent
+
+- Full 4-step walkthrough: [Standalone Rust ↔ JVM Guide](../../docs/jvm/README.md).
 - Need runtime `-agentpath` startup or live JVMTI Attach? Keep your exact same
   `#[mocha_native]`, `#[mocha_shared]`, `#[mocha_jvm_class]`, `#[mocha_inject]`,
   and `#[mocha_jvm_inject]` code and depend on [`mocha-plugin-sdk`](../mocha-plugin-sdk/README.md).

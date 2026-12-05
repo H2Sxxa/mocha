@@ -2,187 +2,140 @@
 
 [English](README.md) | 简体中文
 
-**基于 Rust 的通用 JVM 热补丁与混合织入工具链，原生支持 JDK 8–25。**
+**面向 JVM（JDK 8–25）的嵌入式 Rust 方言、独立 `.jar` 混编打包器与运行时热补丁工具链。**
 
-Mocha 能够自动发现运行中的 JVM，在启动期或运行时热注入版本化补丁包，并提供从 **零 JNI 纯 JVM 字节码** 到 **安全 Rust 原生桥接** 的三层混合织入模型——全程不污染目标 JVM 的 classpath。
+Mocha 让你在同一个 `.rs` 文件里同时编写 **零 JNI 纯 JVM 字节码** 与 **安全原生 Rust**——既可以通过 `mocha-jvm` + `mocha pack` 直接打包成**独立自包含的单文件 `.jar`**（零 `javac`、零 Agent），也可以通过 `mocha-agent` + `mocha-plugin-sdk` 在**启动期或运行时热 Attach 织入**（零 classpath 污染）。
 
 ---
 
-## 为什么选择 Mocha
+## 两种使用模式
 
-传统的 JVM 插桩与热修改往往陷入两难：要么往目标应用塞入一整套臃肿的 Java 侧框架（ASM / Mixin / Guava 等 jar，易与宿主冲突且仅支持启动期），要么手写脆弱的 C/C++ JVMTI 与裸 JNI 样板代码。
+| 模式 | 核心 Crate 与命令 | 运行时要求 | 适用场景 |
+| --- | --- | --- | --- |
+| **独立混编 `.jar`** | `mocha-jvm` + `mocha pack` | 仅需标准 `java`（无需 Agent） | Minecraft / NeoForge / Bukkit 模组、独立 JNI/混编库、构建期离线 AOT 改包 |
+| **启动期 / 运行时热 Attach** | `mocha-plugin-sdk` + `mocha-agent` | `-agentpath` 或 JVMTI Attach | 热修改运行中的 JVM、`ClassFileLoadHook` 拦截、`plugins/mixin`、`mocha/query` / `mocha/runtime` |
 
-Mocha 用一套 Rust 驱动的原生运行时同时解决这两个问题：
+两种模式共享**完全一致的编写宏**，业务代码零改动即可在“独立 `.jar`”与“动态 `mocha-agent`”之间切换。
 
-- **零 Classpath 污染**：字节码解析、`StackMapTable` 重算与织入全部在原生 JVMTI Agent 与 `cdylib` 插件内完成，不向目标 JVM 注入任何第三方 jar。
-- **同时支持 Launch 与运行时 Attach**：既支持启动期 `-agentpath` 注入（也支持无补丁包的纯插件启动），也支持通过 JVMTI `RetransformClasses` 直接热挂载到运行中的 JVM，覆盖 Windows / Linux / macOS 上的 **JDK 8、17、21、25**。
-- **三层混合开发模型**：按钩子场景自由选择性能模型——热路径用零 JNI 字节码（HotSpot C2 JIT 直接内联），冷路径用内联 `native!(...)` 或安全 Rust 桥接，高频状态共享用 `#[mocha_shared]` 无锁堆外内存。
-- **动态原生桥接类合成**：在 Rust 里注册 `#[mocha_native]` 后，Mocha 会在运行时自动于内存中合成并绑定对应的 Java 桥接类，无需手写 Java stub 或离线 `.chocolate` 文件。
-- **脱离 Agent 的独立模式（`mocha-jvm`）**：无需 `mocha-agent`，即可直接用整套 Rust ↔ JVM 语法（`#[mocha_native]`、`#[mocha_shared]`、`#[mocha_jvm_class]`、`#[mocha_jvm_inject]`、`native!(...)`）配合 `mocha_jni_onload!` 与 `JvmJarBuilder` 生成标准 `.jar` + `.dll/.so`，或构建期离线改写已有 `.jar`。详见 [`crates/mocha-jvm/README.md`](crates/mocha-jvm/README.md)。
-- **可复现、幂等的补丁包**：所有补丁包按内容计算确定性 SHA-256 哈希；重复应用相同补丁时自动检测并复用（也支持 `-f/--force` 强制重打）。
+---
+
+## 核心亮点
+
+- **面向 JVM 的嵌入式 Rust 方言**：直接用标准 Rust 语法（`mod`、`fn`、`if`/`while`、`pub fn new()`、`&self`、`extends`、`implements`、`#[mocha_annotation]`、`#[mocha_java]`）在编译期生成带 `StackMapTable` 的 `.class` 字节码（**0 JNI**，HotSpot C2 JIT 原生内联）。
+- **一行切回完整 Rust + 零 JNI 共享内存**：冷路径用内联 `native!(...)` 或 `#[mocha_native]` 调用完整 Rust 生态；高频状态共享用 `#[mocha_shared]`（堆外 `DirectByteBuffer` + 原子操作，**0 JNI / 0 GC**）。
+- **零样板一键出包（`mocha pack`）**：`lib.rs` 放一行 `mocha_jvm::export!()`、`Cargo.toml` 配 `[package.metadata.mocha]`，自动发现全项目所有类、共享状态与原生方法，内置自解压 `NativeLoader` 支持单 JAR 开箱加载（也支持 `--native` 多平台 Fat JAR；纯 JVM 项目自动跳过原生库）。
+- **Launch 与运行时 Attach 零 Classpath 污染**：`mocha-agent` 在原生 JVMTI 内完成字节码解析、栈映射重算、动态桥接类合成与织入，覆盖 Windows / Linux / macOS 上的 **JDK 8、17、21、25**。
+
+---
+
+## 示例：纯 Rust 编写 NeoForge 混编模组（零 `javac`、零 Agent）
+
+完整可运行项目见 [`examples/neoforge-mod`](examples/neoforge-mod/README.md)：
+
+```rust
+use mocha_jvm::{mocha_annotation, mocha_jvm_class, mocha_native, mocha_shared};
+
+mocha_jvm::export!(); // 一行自动导出 JNI_OnLoad 与 mocha pack 元数据
+
+#[mocha_annotation("net/neoforged/fml/common/Mod")]
+pub struct Mod(pub &'static str);
+
+#[mocha_annotation("net/neoforged/fml/common/EventBusSubscriber")]
+pub struct EventBusSubscriber { pub modid: &'static str }
+
+#[mocha_annotation("net/neoforged/bus/api/SubscribeEvent")]
+pub struct SubscribeEvent;
+
+#[mocha_jvm_class("dev/mocha/demo/MochaDemoMod")]
+#[jvm(Mod("mocha_demo"))]
+pub mod mocha_demo_mod {
+    pub fn new() { super::on_mod_init(); }
+}
+
+#[mocha_shared(class = "dev/mocha/demo/ModConfig")]
+pub struct ModConfig {
+    pub enabled: bool,
+    pub tick_count: i64,
+}
+
+#[mocha_native(class = "dev/mocha/demo/NativeBridge")]
+pub fn on_mod_init() { ModConfig::set_enabled(true); }
+
+#[mocha_native(class = "dev/mocha/demo/NativeBridge")]
+pub fn on_milestone_tick(tick: i64) { eprintln!("milestone tick: {tick}"); }
+
+#[mocha_jvm_class("dev/mocha/demo/ModEvents")]
+#[jvm(EventBusSubscriber { modid: "mocha_demo" })]
+pub mod mod_events {
+    #[jvm(SubscribeEvent)]
+    pub fn on_server_tick(_event: Object) {
+        if super::ModConfig::enabled() {
+            let next: i64 = super::ModConfig::tick_count() + 1i64;
+            super::ModConfig::set_tick_count(next);
+            if next % 1000i64 == 0i64 {
+                super::on_milestone_tick(next);
+            }
+        }
+    }
+}
+```
+
+一条命令打成自解压单文件 `.jar`：
+
+```powershell
+mocha pack examples/neoforge-mod --release
+```
 
 ---
 
 ## 三层混合织入能力
 
-### 1. 零 JNI：Rust 编译期直出 JVM 字节码（`#[mocha_jvm]`、`#[mocha_jvm_class]`、`#[mocha_jvm_inject]`）
-
-直接用标准 Rust 编写控制流、算术运算、`println!`、`#[mocha_java]` 绑定与 `#[mocha_shared]` 读取，在编译期翻译为经过校验的纯 JVM 字节码（**运行时 0 JNI**，由 HotSpot C2 JIT 原生内联）；冷分支可直接用 `native!(...)` 切回 Rust：
-
-```rust
-use mocha_plugin_sdk::{mocha_jvm_class, mocha_jvm_inject};
-
-#[mocha_jvm_class("acme/generated/MathHelper")]
-mod math {
-    pub fn double(x: i32) -> i32 { x * 2 }
-
-    pub fn sum_doubled(n: i32) -> i32 {
-        let mut acc = 0;
-        let mut i = 0;
-        while i < n {
-            acc += double(i);
-            i += 1;
-        }
-        acc
-    }
-}
-
-#[mocha_jvm_inject(
-    class = "com/example/Combat",
-    method = "applyDamage",
-    descriptor = "(I)I",
-    at = "head",
-)]
-fn guard_damage(damage: i32) -> i32 {
-    if damage > 1000 {
-        native!({ eprintln!("[Rust] anomaly detected"); });
-        let blocked: bool = native!(|damage| -> bool { damage > 5000 });
-        if blocked {
-            return 0;
-        }
-    }
-    damage
-}
-```
-
-### 2. 零 JNI：纯 Java Mixin 引擎（`plugins/mixin`）
-
-用纯 Java 注解编写 `@Mixin`、`@Inject`、`@Redirect`、`@ModifyReturnValue` 与 `@Overwrite`——由 Rust 在原生侧解析并织入，辅助类直接定义到目标类所属的 `ClassLoader`，自动支持实例方法 `this` 透传，且 **Launch 与 Attach 均完整支持**：
-
-```java
-@Mixin("com/example/Counter")
-public final class CounterMixin {
-    @Inject(method = "add", descriptor = "(I)I", at = "head")
-    public static void beforeAdd(Counter self, int delta) {
-        System.out.println("adding " + delta + " to " + self.value);
-    }
-
-    @ModifyReturnValue(method = "label", descriptor = "()Ljava/lang/String;")
-    public static String decorate(String original) {
-        return "[patched] " + original;
-    }
-}
-```
-
-### 3. 安全 Rust 原生处理器（`#[mocha_native]`、`#[mocha_inject]`、`#[mocha_shared]`）
-
-需要调用 Rust 生态库、系统 API 或执行原生重计算时，`mocha-plugin-sdk` 自动推导 JVM 方法描述符、生成带 panic 隔离的 `extern "system"` JNI thunk、将 `Result::Err` 转为 Java 异常、通过 `this: JvmObject` 透传实例引用，并由 Agent 在运行时自动合成桥接类：
-
-```rust
-use mocha_plugin_sdk::{
-    JvmObject, NativeContext, NativeError, PluginContext,
-    mocha_inject, mocha_native, mocha_plugin, register_injects, register_natives,
-};
-
-#[mocha_plugin(id = "acme.bridge", engines = ["acme-hooks"])]
-fn init(context: &PluginContext<'_>) -> Result<(), NativeError> {
-    register_natives!(context, hello, add)?;
-    register_injects!(context, "acme-hooks", on_tick)?;
-    Ok(())
-}
-
-#[mocha_native]
-fn hello() -> String { "hello from rust".to_string() }
-
-#[mocha_native]
-fn add(left: i32, right: i32) -> i32 { left + right }
-
-#[mocha_inject(class = "com/example/Entity", method = "tick", descriptor = "(F)V", at = "head")]
-fn on_tick(ctx: &mut NativeContext, this: JvmObject, delta: f32) -> Result<(), NativeError> {
-    let mut env = ctx.env()?;
-    this.with_jobject(|obj| {
-        let hp = env.get_field(obj, "health", "F")?.f()?;
-        eprintln!("entity hp={hp}, delta={delta}");
-        Ok(())
-    })
-}
-```
+1. **零 JNI Rust → JVM 字节码（`#[mocha_jvm_class]`、`#[mocha_jvm_inject]`、`native!`）**
+   - 支持 `extends`、`implements`（支持字符串或 `#[mocha_java]` 类型路径）、`pub fn new(...)` 构造器、`&self` 实例方法、`#[mocha_annotation]` / `#[jvm(...)]`、`#[mocha_shared]` 与内联 `native!(|x| -> bool { ... })`。
+2. **零 JNI 纯 Java Mixin 引擎（`plugins/mixin`）**
+   - 原生侧解析并织入 `@Mixin`、`@Inject`、`@Redirect`、`@ModifyReturnValue` 与 `@Overwrite`，辅助类定义到目标 `ClassLoader`，Launch 与 Attach 均完整支持。
+3. **安全 Rust 原生处理器（`#[mocha_native]`、`#[mocha_inject]`）**
+   - 自动推导 JVM 描述符（支持 `Vec<u8>` / `[B` 与 `this: JvmObject`）、panic 隔离、异常映射与运行时动态桥接类合成。
 
 ---
 
-## CLI 与核心能力
+## CLI 命令
 
-- **`mocha doctor`** — 一键诊断本机 `java` / `jps` / `jcmd`、`mocha_agent` 动态库与 `MOCHA_PLUGINS` 配置。
-- **`mocha sniff [FILTER]`** — 探测运行中 JVM（支持关键词过滤、`--pid` 与 `--json`），展示 Java 版本、JDWP/JMX、Attach/JVMTI 能力与 Mocha 激活状态。
-- **`mocha check <PATCH>`** — 校验 `mocha.json`、类覆盖与阶段顺序，输出确定性 SHA-256 哈希。
-- **`mocha apply <PID|keyword> <PATCH> [-f]`** — 按 PID 或主类关键词热挂载到运行中 JVM，支持幂等复用与 `-f/--force` 强制重打。
+- **`mocha pack [DIR] [--release] [--native <os-arch>=<path>]`** — 编译 `mocha-jvm` `cdylib` 并按 `[package.metadata.mocha]` 打包单文件 `.jar`。
+- **`mocha doctor`** — 诊断本机 `java` / `jps` / `jcmd`、`mocha_agent` 与 `MOCHA_PLUGINS`。
+- **`mocha sniff [FILTER]`** — 探测运行中 JVM（支持关键词过滤、`--pid`、`--json`）。
+- **`mocha check <PATCH>`** — 校验 `mocha.json`、类覆盖与确定性 SHA-256 哈希。
+- **`mocha apply <PID|keyword> <PATCH> [-f]`** — 按 PID 或主类关键词热挂载（幂等复用，`-f/--force` 强制重打）。
 - **`mocha launch [PATCH] -- <java-args...>`** — 以 `-agentpath` 启动 JVM（携带 `-p/--plugin` 时补丁目录可选）。
-- **`mocha plugin <DLL|DIR>`** — 无需启动 JVM，离线检查插件描述符（`id`、`abi`、`engines`、`modules`、`requires`）。
-- **`mocha init <DIR> [--id <ID>]`** — 快速生成最小可编译的 `cdylib` 插件骨架。
-- **内置宿主模块**：`mocha/query`（有界 JVMTI 类/成员元数据索引）与 `mocha/runtime`（Agent 状态、进程信息、JVM 属性与环境变量）。
+- **`mocha plugin <DLL|DIR>`** — 离线检查插件描述符。
+- **`mocha init <DIR> [--id <ID>]`** — 初始化最小插件项目骨架。
 
 ---
 
 ## 快速开始
 
 ```powershell
-# 1. 构建 CLI、JVMTI Agent 与插件模板
-$env:MOCHA_PLUGIN_TEMPLATE_OUT = '.\target\plugin-template-package'
-cargo build -p mocha-cli -p mocha-agent -p mocha-plugin-template
+# 构建 CLI 与 JVMTI Agent
+cargo build -p mocha-cli -p mocha-agent
 
-# 2. 诊断本机环境并离线检查构建出的插件
+# A) 一键打包独立的 NeoForge 混编模组（单文件自解压 JAR）
+.\target\debug\mocha.exe pack examples\neoforge-mod
+
+# B) 或检查本机 JDK 环境并探测运行中的 JVM
 .\target\debug\mocha.exe doctor
-.\target\debug\mocha.exe plugin .\target\debug\mocha_plugin_template.dll
-
-# 3. 校验补丁包并启动目标 JVM
-.\target\debug\mocha.exe check .\target\plugin-template-package\patch
-.\target\debug\mocha.exe -p .\target\debug\mocha_plugin_template.dll `
-  launch .\target\plugin-template-package\patch -- `
-  -cp .\target\plugin-template-package\sample\classes mocha.template.Harness
+.\target\debug\mocha.exe sniff
 ```
-
-也可以直接初始化一个新的插件项目：
-
-```powershell
-mocha init my-plugin --id acme.my-plugin
-```
-
----
-
-## Attach 能力边界
-
-运行时 `attach` 通过 JVMTI `RetransformClasses` 作用于已经加载的类，因此支持替换方法体但不能修改已加载类的 schema。
-
-**Launch 与 Attach 均支持：**
-- 方法体织入（`head`、`return`、`invoke`、`after-invoke`、`index`、`replace`、`overwrite`），自动重定位分支/异常表/调试表并按需重算 `StackMapTable`。
-- `plugins/mixin`（`@Inject`、`@Redirect`、`@ModifyReturnValue`、`@Overwrite`），辅助类自动定义到目标 `ClassLoader`。
-- `#[mocha_jvm]`、`#[mocha_jvm_class]`、`#[mocha_jvm_inject]`（含内联 `native!(...)`）、`#[mocha_native]`、`#[mocha_inject]`、`#[mocha_shared]` 以及运行时动态合成桥接类。
-- `provision` 阶段通过 `DefineClass` 定义新辅助类。
-- 指向已有 `implementation` 方法句柄的 `invoke-dynamic` 与 `lambda`。
-
-**仅限 Launch / 类加载期支持：**
-- 对已加载类做 schema 变更（增删字段/方法、修改方法描述符、继承关系或接口）。
-- 内联 `lambda` `body`（会在目标类上生成合成方法；Attach 场景请改用 `implementation` 或独立辅助类）。
 
 ---
 
 ## 文档导航
 
-- [独立混编指南（`mocha-jvm`）](docs/jvm/README.md) — 4 步教程：脱离 `mocha-agent` 生成 `.jar` + `JNI_OnLoad`、零 JNI 混编与离线 AOT 注入
-- [`mocha-jvm` README](crates/mocha-jvm/README.md) & [`mocha-plugin-sdk` README](crates/mocha-plugin-sdk/README.md)
+- [独立混编指南（`mocha-jvm`）](docs/jvm/README.md) — 4 步教程：`mocha_jvm::export!()`、`mocha pack`、`#[mocha_annotation]`、`extends`/`implements` 与离线 AOT 注入
+- [插件开发指南（`mocha-plugin-sdk`）](docs/plugin/README.md) — 5 步教程：`mocha-agent` 插件、`Engine`、`Module` 与 `plugins/mixin`
+- [NeoForge 混编模组示例](examples/neoforge-mod/README.md) — 零 `javac` 的 NeoForge 1.21+ 完整示例
 - [Getting Started](docs/getting-started.md) — 构建、CLI 命令、探测 JVM、Launch 与 Attach
-- [Plugin Authoring Guide](docs/plugin/README.md) — 5 步插件开发指南（`#[mocha_native]`、`#[mocha_inject]`、`#[mocha_jvm_inject]`、`native!`、`#[mocha_shared]`、`Engine`、`Module`、`plugins/mixin`）
 - [Architecture](docs/architecture.md) — Workspace 分层、Agent DAG、执行链路与版本契约
 - [Patch Packages](docs/patch-packages.md) — `mocha.patch/v1` 清单、`provision` 阶段与字节码指令 DSL
 - [Plugins & Host ABI](docs/plugins.md) — 插件加载、C ABI v1 与内置 `mocha/query` / `mocha/runtime` 模块
 - [Backends](docs/backends.md) — JVM 探测、Native Agent、栈映射重算与 JDWP
+- Crate 说明：[`mocha-jvm`](crates/mocha-jvm/README.md) | [`mocha-plugin-sdk`](crates/mocha-plugin-sdk/README.md)

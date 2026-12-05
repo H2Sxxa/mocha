@@ -1,58 +1,55 @@
-# Step 3: JAR Packaging & Offline AOT Injection
+# Step 3: `mocha pack`, Multi-Platform Fat JARs & Offline AOT Injection
 
-## 1. Packaging a Standalone `.jar` (`JvmJarBuilder`)
+## 1. One-Command Packaging (`mocha pack`)
 
-Add a small binary target (e.g. `src/bin/build_jar.rs`) that packages your
-bridge classes, `#[mocha_jvm_class]` classes, and `#[mocha_shared]` classes
-into a standard `.jar` — no `javac` or `jar` command needed:
-
-```rust
-use mocha_jvm::JvmJarBuilder;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let manifest = my_hybrid::collect_natives();
-
-    JvmJarBuilder::new()
-        // Synthesizes demo/Bridge.class with static { System.loadLibrary("my_hybrid"); }
-        .add_native_manifest(&manifest, Some("my_hybrid"))?
-        .add_class(my_hybrid::fast_math::class_builder())?
-        .add_class(my_hybrid::Config::class_builder_with_library("my_hybrid"))?
-        .write("target/my-hybrid.jar")?;
-
-    Ok(())
-}
-```
-
-Build and run with standard `java`:
+With `mocha_jvm::export!()` in `src/lib.rs` and `[package.metadata.mocha]` in
+`Cargo.toml`, pack your crate with a single command:
 
 ```powershell
-cargo build --release --lib
-cargo run --bin build_jar
-
-java -Djava.library.path=target/release -cp "target/my-hybrid.jar;app.jar" com.app.Main
+mocha pack --release
 ```
 
-> [!TIP]
-> If you only need a **compile-time API stub `.jar`** for Java/Kotlin IDE
-> autocomplete (`compileOnly`), pass `None` instead of `Some("my_hybrid")` to
-> `add_native_manifest`.
+`mocha pack` automatically:
+1. Builds the `cdylib` via `cargo build --lib`.
+2. Calls `mocha_pack_jar_v1` to synthesize every `#[mocha_jvm_class]`,
+   `#[mocha_shared]`, and `#[mocha_native]` bridge class.
+3. Merges `[package.metadata.mocha].resources` (e.g.
+   `META-INF/neoforge.mods.toml`, `pack.mcmeta`).
+4. When `bundle_native = true` and the crate has native methods, embeds the
+   native binary at `META-INF/natives/<os>-<arch>/<lib>` together with a
+   self-extracting `NativeLoader` class so `java -cp out.jar ...` works with
+   **no `-Djava.library.path`**.
+5. For pure-JVM crates with no native methods, skips native bundling
+   automatically and emits a platform-independent `.jar`.
+
+### Multi-Platform Fat JARs
+
+Merge pre-built native libraries from other platforms (e.g. a CI matrix) into
+the same Fat JAR with repeatable `--native <os>-<arch>=<path>`:
+
+```sh
+mocha pack --release \
+  --native linux-x86_64=artifacts/libmy_hybrid.so \
+  --native macos-aarch64=artifacts/libmy_hybrid.dylib
+```
+
+See [`examples/neoforge-mod`](../../examples/neoforge-mod/README.md) for a
+complete working project.
 
 ## 2. Offline AOT Injection into an Existing `.jar`
 
 You can also weave `#[mocha_jvm_inject]` (including inline `native!(...)`
 blocks) and `#[mocha_inject]` (including `this: JvmObject`) directly into an
-existing `.jar` at build time — producing a patched `.jar` that runs with **no
-JVMTI agent at runtime**:
+existing `.jar` at build time via `JvmJarBuilder::open(...).apply_inject_hooks(...)`:
 
 ```rust
-// In src/lib.rs:
-use mocha_jvm::{mocha_jni_onload, mocha_jvm_inject, inject_hooks, register_inject_natives};
+use mocha_jvm::{JvmJarBuilder, inject_hooks, mocha_jvm_inject};
 
 #[mocha_jvm_inject(
     class = "com/app/Combat",
     method = "applyDamage",
     descriptor = "(I)I",
-    at = "head",
+    at = "overwrite",
 )]
 pub fn guard_damage(damage: i32) -> i32 {
     if damage > 1000 {
@@ -64,39 +61,27 @@ pub fn guard_damage(damage: i32) -> i32 {
     damage
 }
 
-mocha_jni_onload!(|reg| {
+pub fn patch_app_jar() -> Result<(), Box<dyn std::error::Error>> {
     let hooks = inject_hooks!(guard_damage);
-    register_inject_natives(reg, &hooks)?;
-    Ok(())
-});
-```
-
-Then patch the JAR offline in `src/bin/build_jar.rs`:
-
-```rust
-use mocha_jvm::{JvmJarBuilder, inject_hooks};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let hooks = inject_hooks!(my_hybrid::guard_damage);
-
     JvmJarBuilder::open("app.jar")?
         .apply_inject_hooks(&hooks, Some("my_hybrid"))?
         .write("target/app-patched.jar")?;
-
     Ok(())
 }
 ```
 
-`apply_inject_hooks` automatically:
-1. Weaves every matching `#[mocha_jvm_inject]` / `#[mocha_inject]` hook into
-   the target `.class` entries (relocating branches, exception tables, and
-   recomputing `StackMapTable`).
-2. Synthesizes any required native bridge `.class` files (for `#[mocha_inject]`
-   or inline `native!(...)` blocks) with `System.loadLibrary("my_hybrid")` and
-   adds them into the output JAR.
+Or pass raw class bytes from a Java loader (`IClassTransformer` /
+`ClassFileTransformer`) at runtime using `Vec<u8>` (`[B`) +
+`apply_inject_hooks_to_bytes`:
 
-> [!NOTE]
-> `JvmJarBuilder::open` currently reads uncompressed (ZIP Store) `.jar`
-> archives (e.g., produced by `JvmJarBuilder` or `jar cf0`).
+```rust
+#[mocha_native(class = "demo/TransformerBridge")]
+pub fn transform(class_bytes: Vec<u8>) -> Result<Vec<u8>, mocha_jvm::NativeError> {
+    let hooks = mocha_jvm::collect_all_inject_hooks();
+    mocha_jvm::apply_inject_hooks_to_bytes(&class_bytes, &hooks)
+        .map(|updated| updated.unwrap_or(class_bytes))
+        .map_err(mocha_jvm::NativeError::runtime)
+}
+```
 
 Next: [Step 4: Migrating to Mocha Agent](04-migrating-to-agent.md).

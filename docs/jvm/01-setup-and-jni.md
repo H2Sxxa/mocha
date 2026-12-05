@@ -1,10 +1,9 @@
-# Step 1: Setup, `#[mocha_native]` & `JNI_OnLoad`
+# Step 1: Setup, `#[mocha_native]` & `mocha_jvm::export!()`
 
-## 1. Create a Hybrid Crate (`cdylib` + `rlib`)
+## 1. Create a `cdylib` Crate with `[package.metadata.mocha]`
 
-Configure your crate with both `cdylib` (produces the `.dll`/`.so`/`.dylib`
-loaded by the JVM) and `rlib` (lets a small `bin` tool or `xtask` in the same
-package read your metadata and emit the `.jar`):
+Configure your crate as a `cdylib` and declare packaging metadata directly in
+`Cargo.toml` (no `build.rs` and no `bin` target required):
 
 ```toml
 [package]
@@ -13,18 +12,20 @@ version = "0.1.0"
 edition = "2024"
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib"]
+
+[package.metadata.mocha]
+resources = "resources"   # optional: directory merged into the JAR root
+bundle_native = true      # optional: embeds the cdylib + self-extracting NativeLoader
 
 [dependencies]
 mocha-jvm = { path = "../mocha/crates/mocha-jvm" }
-mocha-bytecode = { path = "../mocha/crates/mocha-bytecode" }
 ```
 
 > [!NOTE]
 > `mocha-jvm` has **zero dependency** on `mocha-agent` or `mocha-plugin-abi`.
-> In `[profile.release]`, keep `panic = "unwind"` so `#[mocha_native]` can catch
-> panics and convert them into `java/lang/RuntimeException` instead of aborting
-> the JVM.
+> Keep `panic = "unwind"` in `[profile.release]` so `#[mocha_native]` catches
+> panics and converts them into `java/lang/RuntimeException`.
 
 ## 2. Write Panic-Safe Native Functions (`#[mocha_native]`)
 
@@ -34,6 +35,8 @@ Annotate normal Rust functions with `#[mocha_native(class = "...")]`.
 
 ```rust
 use mocha_jvm::{NativeContext, NativeError, mocha_native};
+
+mocha_jvm::export!();
 
 #[mocha_native(class = "demo/Bridge")]
 pub fn hello() -> String {
@@ -53,41 +56,20 @@ pub fn check_class(ctx: &mut NativeContext, name: String) -> Result<bool, Native
 ```
 
 Supported Rust ↔ JVM types: `()`, `bool`, `i8`, `i16`, `u16` (`char`), `i32`,
-`i64`, `f32`, `f64`, `String`, and `JvmObject` (plus optional `&mut NativeContext`
-as the first parameter).
+`i64`, `f32`, `f64`, `String`, `Vec<u8>` (`[B`), and `JvmObject` (plus optional
+`&mut NativeContext` as the first parameter).
 
-## 3. Bind via Standard `JNI_OnLoad` (`mocha_jni_onload!`)
+## 3. Zero-Boilerplate Auto-Registration (`mocha_jvm::export!()`)
 
-When the JVM loads your native library via `System.loadLibrary("my_hybrid")`,
-it calls `JNI_OnLoad`. Use `mocha_jni_onload!` + `register_natives!` to bind
-every handler via standard JNI `RegisterNatives`:
+Every `#[mocha_native]`, `#[mocha_shared]`, `#[mocha_jvm_class]`,
+`#[mocha_inject]`, and `#[mocha_jvm_inject]` across all modules in your crate
+automatically registers itself into a lock-free linker registry.
 
-```rust
-use mocha_jvm::{mocha_jni_onload, register_natives};
+Adding `mocha_jvm::export!();` at your crate root exports both:
+- **`JNI_OnLoad`** — binds every native method via `Class.forName(name, false, loader)` + `RegisterNatives` (avoiding premature `<clinit>` re-entry).
+- **`mocha_pack_jar_v1`** — feeds all synthesized `.class` files directly to `mocha pack`.
 
-mocha_jni_onload!(|reg| {
-    register_natives!(reg, hello, add, check_class)?;
-    Ok(())
-});
-```
+> For manual control without auto-registration, `mocha_jni_onload!`,
+> `register_natives!`, and `NativeManifest` remain available.
 
-Inside `mocha_jni_onload!`, `reg` is a `&JniRegistrar<'_>` implementing
-`NativeRegistrar`. If any registration fails, `mocha_jni_onload!` logs the
-error and returns `JNI_ERR`.
-
-## 4. Export a `NativeManifest` for JAR Generation
-
-The exact same `register_natives!` macro also works on `NativeManifest` to
-collect `(class, name, descriptor)` metadata offline for `JvmJarBuilder`:
-
-```rust
-use mocha_jvm::{NativeManifest, register_natives};
-
-pub fn collect_natives() -> NativeManifest {
-    let manifest = NativeManifest::new();
-    register_natives!(&manifest, hello, add, check_class).expect("collect natives");
-    manifest
-}
-```
-
-Next: [Step 2: Zero-JNI Bytecode & `#[mocha_shared]`](02-hybrid-bytecode.md).
+Next: [Step 2: Zero-JNI Bytecode, `#[mocha_annotation]` & `#[mocha_shared]`](02-hybrid-bytecode.md).
