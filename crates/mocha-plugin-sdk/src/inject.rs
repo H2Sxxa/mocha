@@ -7,7 +7,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use mocha_bytecode::{ClassPatcher, CodeBuilder, InsertPoint, MethodSig};
+use mocha_bytecode::{ClassPatcher, CodeBuilder, InsertPoint};
 use mocha_plugin_abi::versions::v1::{
     ABI_VERSION, MochaAsset, MochaBuffer, MochaEngineProvider, MochaHostApi, MochaModuleContext,
     MochaSlice, MochaTransformRequest, STATUS_ERROR, STATUS_OK, buffer_from_string,
@@ -63,6 +63,9 @@ impl InjectPoint {
     }
 }
 
+/// Function pointer that registers a generated native method with the host.
+pub type NativeRegistrar = fn(&PluginContext<'_>) -> Result<(), NativeError>;
+
 /// Action performed at the injection site.
 #[derive(Clone)]
 pub enum InjectAction {
@@ -71,13 +74,16 @@ pub enum InjectAction {
         bridge_class: String,
         bridge_method: String,
         bridge_descriptor: String,
+        pass_this: bool,
         arg_count: usize,
-        register_native: fn(&PluginContext<'_>) -> Result<(), NativeError>,
+        register_native: NativeRegistrar,
     },
-    /// Weaves pure JVM bytecode produced by `#[mocha_inject(..., translate = true)]` (0 JNI).
+    /// Weaves pure JVM bytecode produced by `#[mocha_jvm_inject(...)]` (0 JNI),
+    /// plus any inline `native!(...)` block registrars lifted from its body.
     Bytecode {
         hook_name: &'static str,
         build_code: fn() -> CodeBuilder,
+        native_registrars: Vec<NativeRegistrar>,
     },
 }
 
@@ -140,11 +146,19 @@ pub(crate) fn register_inject_engine(
     hooks: Vec<InjectHook>,
 ) -> Result<(), NativeError> {
     for hook in &hooks {
-        if let InjectAction::NativeBridge {
-            register_native, ..
-        } = &hook.action
-        {
-            register_native(context)?;
+        match &hook.action {
+            InjectAction::NativeBridge {
+                register_native, ..
+            } => {
+                register_native(context)?;
+            }
+            InjectAction::Bytecode {
+                native_registrars, ..
+            } => {
+                for register_native in native_registrars {
+                    register_native(context)?;
+                }
+            }
         }
     }
     {
@@ -341,30 +355,26 @@ fn apply_inject_hook(
             bridge_class,
             bridge_method,
             bridge_descriptor,
+            pass_this,
             arg_count,
             ..
         } => {
             let mut code = CodeBuilder::new();
-            if !hook.replace && *arg_count > 0 {
+            if !hook.replace && (*pass_this || *arg_count > 0) {
                 let target_is_static = patcher
                     .method_is_static(&hook.target_method, &hook.target_descriptor)
                     .map_err(|error| error.to_string())?;
-                let resolved_desc = patcher
-                    .method_descriptor(&hook.target_method, &hook.target_descriptor)
-                    .map_err(|error| error.to_string())?;
-                let target_param_count = MethodSig::parse(&resolved_desc)
-                    .map_err(|error| error.to_string())?
-                    .parameters()
-                    .len();
-                if !target_is_static && *arg_count == target_param_count + 1 {
+                if *pass_this {
+                    if target_is_static {
+                        return Err(format!(
+                            "inject hook `{bridge_class}.{bridge_method}` requested `this` on static method `{class_name}.{}{}`",
+                            hook.target_method, hook.target_descriptor
+                        ));
+                    }
                     code.load_this();
-                    for index in 0..target_param_count {
-                        code.load_arg(index);
-                    }
-                } else {
-                    for index in 0..*arg_count {
-                        code.load_arg(index);
-                    }
+                }
+                for index in 0..*arg_count {
+                    code.load_arg(index);
                 }
             }
             code.invoke_static(bridge_class, bridge_method, bridge_descriptor);
@@ -373,6 +383,7 @@ fn apply_inject_hook(
         InjectAction::Bytecode {
             hook_name,
             build_code,
+            ..
         } => ((*hook_name).to_string(), build_code(), true),
     };
 

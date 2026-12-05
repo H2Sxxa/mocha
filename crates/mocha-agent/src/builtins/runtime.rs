@@ -139,7 +139,7 @@ fn agent_json() -> serde_json::Value {
         "abi_version": ABI_VERSION,
         "mode": crate::jvm::state::agent_mode(),
         "persistent": crate::jvm::state::is_startup_mode(),
-        "endpoint": crate::jvm::state::startup_state().map(|state| state.endpoint.as_str()),
+        "endpoint": crate::jvm::state::startup_state().and_then(|state| state.endpoint.as_deref()),
         "status": jvm_property("mocha.agent.status"),
         "patch_id": jvm_property("mocha.agent.patch_id"),
         "patch_hash": jvm_property("mocha.agent.patch_hash"),

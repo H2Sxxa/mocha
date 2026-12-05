@@ -1,5 +1,7 @@
 use std::ffi::{CStr, c_char};
 
+use mocha_core::model::PatchPackage;
+
 use crate::{
     JNI_ERR,
     error::AgentError,
@@ -8,7 +10,7 @@ use crate::{
         state,
     },
     plugin,
-    transform::hook,
+    transform::{apply, hook},
 };
 
 use super::{bootstrap, control};
@@ -43,14 +45,25 @@ pub(crate) unsafe fn on_attach(vm: *mut JavaVm, options: *mut c_char) -> i32 {
         eprintln!("mocha-agent: {error}");
         return JNI_ERR;
     }
-    let endpoint = parsed.control;
-
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: `vm` was checked non-null and is valid for the duration of `Agent_OnAttach`.
         let jvmti = unsafe { hook::prepare_jvmti(vm, None) }?;
         let persistent = state::is_startup_mode();
-        // SAFETY: `vm` and `jvmti` are live and valid on the attach thread.
-        unsafe { control::run(vm, jvmti, &endpoint, persistent, false) }.map(|_| ())
+        if let Some(endpoint) = parsed.control.as_deref() {
+            // SAFETY: `vm` and `jvmti` are live and valid on the attach thread.
+            unsafe { control::run(vm, jvmti, endpoint, persistent, false) }.map(|_| ())
+        } else if let Some(patch_path) = parsed.patch.as_deref() {
+            let package = PatchPackage::load(patch_path, None)?;
+            // SAFETY: `vm` and `jvmti` are live and valid on the attach thread.
+            unsafe { apply::apply_package(vm, jvmti, &package, persistent, false) }?;
+            let _ = state::publish_state(vm, &package);
+            Ok(())
+        } else {
+            plugin::set_java_vm(vm)?;
+            let _ = plugin::registry()?;
+            let _ = state::publish_ready(vm);
+            Ok(())
+        }
     }))
     .unwrap_or(Err(AgentError::Panic("native agent panicked")));
 

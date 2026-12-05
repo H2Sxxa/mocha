@@ -3,6 +3,8 @@ use std::{
     io::Write,
 };
 
+use mocha_core::model::PatchPackage;
+
 use crate::{
     JNI_ERR,
     error::{AgentError, AgentResult},
@@ -11,7 +13,10 @@ use crate::{
         jvmti, state,
     },
     plugin,
-    transform::{apply::AgentReport, hook},
+    transform::{
+        apply::{self, AgentReport},
+        hook,
+    },
 };
 
 use super::{bootstrap, control};
@@ -50,6 +55,10 @@ pub(crate) unsafe fn on_load(vm: *mut JavaVm, options: *mut c_char) -> i32 {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: `vm` was checked non-null and is valid for the duration of `Agent_OnLoad`.
         let jvmti = unsafe { hook::prepare_jvmti(vm, Some(vm_init)) }?;
+        if !parsed.plugins.is_empty() {
+            plugin::set_java_vm(vm)?;
+            let _ = plugin::registry()?;
+        }
         // SAFETY: `jvmti` is the active `JvmtiEnv` returned by `prepare_jvmti`.
         unsafe { jvmti::set_event_enabled(jvmti, ffi::JVMTI_EVENT_VM_INIT, true) }?;
         Ok::<(), String>(())
@@ -67,7 +76,7 @@ pub(crate) unsafe fn on_load(vm: *mut JavaVm, options: *mut c_char) -> i32 {
         }
     }
 
-    if let Err(message) = state::record_startup(vm, parsed.control) {
+    if let Err(message) = state::record_startup(vm, parsed.control, parsed.patch) {
         eprintln!("mocha-agent: {message}");
     }
     JNI_OK
@@ -103,6 +112,30 @@ unsafe fn run_startup(_jvmti: JvmtiEnv) -> AgentResult<AgentReport> {
     let vm = startup.vm();
     // SAFETY: `vm` is the process-lifetime `JavaVM` recorded in `Agent_OnLoad`.
     let jvmti = unsafe { hook::prepare_jvmti(vm, None) }?;
-    // SAFETY: `vm` and `jvmti` are live and valid on the `VMInit` thread.
-    unsafe { control::run(vm, jvmti, &startup.endpoint, true, true) }
+    if let Some(endpoint) = startup.endpoint.as_deref() {
+        // SAFETY: `vm` and `jvmti` are live and valid on the `VMInit` thread.
+        return unsafe { control::run(vm, jvmti, endpoint, true, true) };
+    }
+    if let Some(patch_path) = startup.patch.as_deref() {
+        let package = PatchPackage::load(patch_path, None)?;
+        // SAFETY: `vm` and `jvmti` are live and valid on the `VMInit` thread.
+        let report = unsafe { apply::apply_package(vm, jvmti, &package, true, true) }?;
+        if let Err(error) = state::publish_state(vm, &package) {
+            let _ = writeln!(
+                std::io::stderr(),
+                "mocha-agent: failed to publish agent state: {error}"
+            );
+        }
+        return Ok(report);
+    }
+    if let Err(error) = state::publish_ready(vm) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "mocha-agent: failed to publish agent state: {error}"
+        );
+    }
+    Ok(AgentReport {
+        applied: Vec::new(),
+        message: "startup plugins initialized".to_string(),
+    })
 }

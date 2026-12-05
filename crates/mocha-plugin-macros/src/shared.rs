@@ -145,6 +145,15 @@ impl FieldKind {
         }
     }
 
+    fn java_value_kind(self) -> TokenStream2 {
+        match self {
+            Self::Bool | Self::I32 => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Int),
+            Self::F32 => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Float),
+            Self::I64 => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Long),
+            Self::F64 => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Double),
+        }
+    }
+
     fn emit_jvm_getter(self, class_name: &str, offset: i32) -> TokenStream2 {
         match self {
             Self::Bool => quote! {
@@ -261,6 +270,14 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
         let set_fn = kind.state_setter();
         let setter_ident = format_ident!("set_{}", field_ident);
 
+        let field_name = field_ident.to_string();
+        let setter_name = format!("set_{field_name}");
+        let getter_desc = kind.jvm_getter_descriptor();
+        let setter_desc = kind.jvm_setter_descriptor();
+        let emit_get_ident = format_ident!("__mocha_emit_{field_name}");
+        let emit_set_ident = format_ident!("__mocha_emit_set_{field_name}");
+        let get_kind = kind.java_value_kind();
+
         rust_accessors.push(quote! {
             pub fn #field_ident() -> #rust_ty {
                 Self::state().#get_fn(#offset)
@@ -269,12 +286,26 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
             pub fn #setter_ident(value: #rust_ty) {
                 Self::state().#set_fn(#offset, value);
             }
+
+            #[doc(hidden)]
+            #[allow(dead_code, non_snake_case)]
+            pub fn #emit_get_ident(
+                code: &mut ::mocha_bytecode::CodeBuilder,
+            ) -> ::mocha_plugin_sdk::__private::JavaValueKind {
+                code.invoke_static(Self::CLASS_NAME, #field_name, #getter_desc);
+                #get_kind
+            }
+
+            #[doc(hidden)]
+            #[allow(dead_code, non_snake_case)]
+            pub fn #emit_set_ident(
+                code: &mut ::mocha_bytecode::CodeBuilder,
+            ) -> ::mocha_plugin_sdk::__private::JavaValueKind {
+                code.invoke_static(Self::CLASS_NAME, #setter_name, #setter_desc);
+                ::mocha_plugin_sdk::__private::JavaValueKind::Void
+            }
         });
 
-        let field_name = field_ident.to_string();
-        let setter_name = format!("set_{field_name}");
-        let getter_desc = kind.jvm_getter_descriptor();
-        let setter_desc = kind.jvm_setter_descriptor();
         let offset_i32 = i32::try_from(offset)
             .map_err(|_| syn::Error::new_spanned(field, "shared state offset exceeds i32::MAX"))?;
         let getter_code = kind.emit_jvm_getter(&class_name, offset_i32);

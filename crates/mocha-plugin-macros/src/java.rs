@@ -1,7 +1,7 @@
 //! `#[mocha_java("pkg/Class")]` / `#[mocha_java(interface = "pkg/Iface")]`
 //! macro for declaring reusable, cross-module Java method and field bindings
 //! (with optional access widening rules) consumed by `#[mocha_jvm]`,
-//! `#[mocha_jvm_class]`, and `#[mocha_inject(..., jvm = true)]`.
+//! `#[mocha_jvm_class]`, and `#[mocha_jvm_inject]`.
 
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::{format_ident, quote};
@@ -342,7 +342,7 @@ pub(crate) fn expand_java_binding(
 
         emitters.push(quote! {
             #[doc(hidden)]
-            #[allow(non_snake_case)]
+            #[allow(dead_code, non_snake_case)]
             pub fn #emit_ident(
                 code: &mut ::mocha_bytecode::CodeBuilder,
             ) -> ::mocha_plugin_sdk::__private::JavaValueKind {

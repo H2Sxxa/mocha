@@ -10,7 +10,7 @@ custom engines, modules, and distributable packages.
 | --- | --- | --- | --- |
 | Call Rust from Java (`std`, OS APIs, native libs) | `#[mocha_native]` + dynamic bridge synthesis | JNI boundary | Yes |
 | Hook a Java method with a Rust function in one attribute | `#[mocha_inject]` + `register_injects!` | JNI boundary | Yes |
-| Zero-JNI lightweight hook or method overwrite in Rust | `#[mocha_jvm]`, `#[mocha_jvm_class]`, `#[mocha_inject(..., jvm = true)]` | **0 JNI** (JIT-inlined) | Yes |
+| Zero-JNI lightweight hook or method overwrite in Rust | `#[mocha_jvm]`, `#[mocha_jvm_class]`, `#[mocha_jvm_inject]` | **0 JNI** (JIT-inlined) | Yes |
 | Complex Java/Kotlin hot-path hooks | `plugins/mixin` (`@Mixin`, `@Inject`, `@Redirect`, `@ModifyReturnValue`, `@Overwrite`) | **0 JNI** (JIT-inlined) | Yes |
 | Full custom bytecode pipeline / custom config format | `mocha_plugin_sdk::Engine` + `ClassPatcher` | **0 JNI** (weaving runs once at load/retransform) | Yes |
 | Expose reusable APIs to other plugins | `mocha_plugin_sdk::Module` + `HostClient` | Native host call | Yes |

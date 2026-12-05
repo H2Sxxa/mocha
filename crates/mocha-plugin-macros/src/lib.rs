@@ -52,6 +52,19 @@ pub fn mocha_jvm(_attribute: TokenStream, item: TokenStream) -> TokenStream {
     }
 }
 
+/// Compiles a Rust function into zero-JNI JVM bytecode and weaves it directly
+/// into a target JVM method. Supports inline `native!(...)` blocks and
+/// `at = "overwrite"`. Register via [`register_injects!`].
+#[proc_macro_attribute]
+pub fn mocha_jvm_inject(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attribute as inject::InjectArgs);
+    let function = parse_macro_input!(item as ItemFn);
+    match inject::expand_jvm_inject(args, function) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
 /// Compiles an inline Rust module into a pure-JVM helper class (`ClassBuilder`),
 /// allowing sibling functions in the module to call each other directly via
 /// `invokestatic` with zero JNI overhead.
@@ -67,7 +80,7 @@ pub fn mocha_jvm_class(attribute: TokenStream, item: TokenStream) -> TokenStream
 
 /// Declares reusable, cross-module Java method and field bindings (with optional
 /// access widening) on a `trait` for use inside `#[mocha_jvm]`,
-/// `#[mocha_jvm_class]`, and `#[mocha_inject(..., jvm = true)]`.
+/// `#[mocha_jvm_class]`, and `#[mocha_jvm_inject]`.
 #[proc_macro_attribute]
 pub fn mocha_java(attribute: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attribute as java::JavaClassArgs);

@@ -26,7 +26,7 @@ mocha-patch-schema = { path = "crates/mocha-patch-schema" }
 mocha-plugin-abi = { path = "crates/mocha-plugin-abi" }
 mocha-plugin-macros = { path = "crates/mocha-plugin-macros" }
 mocha-plugin-sdk = { path = "crates/mocha-plugin-sdk" }
-clap = { version = "4.5", features = ["derive"] }
+clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 jni = "0.21"
 libloading = "0.8"
 proc-macro2 = "1"
@@ -47,11 +47,10 @@ ristretto_classfile = { git = "https://github.com/H2Sxxa/ristretto", branch = "f
 # `#[optimize(speed)]` can be used for spot optimizations, but does not work
 # on intrinsics such as memset.
 [profile.release]
-codegen-units = 1           # reduces binary size by ~2%
-debug = "full"              # keeps release artifacts debuggable
-lto = true                  # reduces binary size by ~14%
-opt-level = "s"             # reduces binary size by ~25%
+codegen-units = 1           # reduces binary size
+debug = "full"              # keeps release artifacts debuggable via split .pdb/.dwp
+lto = true                  # enables full cross-crate dead-code elimination
+opt-level = "z"             # aggressively optimizes for binary size
 panic = "unwind"            # native callbacks must not abort the host JVM
-split-debuginfo = "packed"  # emits a separate *.dwp/*.dSYM so the binary can be stripped
-strip = "symbols"           # see split-debuginfo; drops symbols from the executable
-incremental = true          # improves re-compile times
+split-debuginfo = "packed"  # emits a separate *.pdb/*.dwp/*.dSYM so the binary can be stripped
+strip = "symbols"           # drops symbols from the executable/DLL

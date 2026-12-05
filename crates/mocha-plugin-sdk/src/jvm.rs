@@ -1,6 +1,9 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, mem::ManuallyDrop};
 
-use jni::{objects::JString, sys};
+use jni::{
+    objects::{JObject, JString},
+    sys,
+};
 
 use crate::{NativeContext, NativeError};
 
@@ -15,6 +18,9 @@ pub unsafe trait JvmType: Sized {
 
     const DESCRIPTOR: &'static str;
 
+    #[doc(hidden)]
+    const JAVA_VALUE_KIND: crate::__private::JavaValueKind;
+
     /// # Safety
     ///
     /// `raw` must be a valid value of this JVM type for the current native call.
@@ -24,11 +30,13 @@ pub unsafe trait JvmType: Sized {
 }
 
 macro_rules! primitive_jvm_type {
-    ($ty:ty, $raw:ty, $descriptor:literal) => {
+    ($ty:ty, $raw:ty, $descriptor:literal, $kind:ident) => {
         unsafe impl JvmType for $ty {
             type Raw = $raw;
 
             const DESCRIPTOR: &'static str = $descriptor;
+            const JAVA_VALUE_KIND: crate::__private::JavaValueKind =
+                crate::__private::JavaValueKind::$kind;
 
             unsafe fn from_jvm(
                 _ctx: &mut NativeContext,
@@ -44,18 +52,19 @@ macro_rules! primitive_jvm_type {
     };
 }
 
-primitive_jvm_type!(i8, sys::jbyte, "B");
-primitive_jvm_type!(i16, sys::jshort, "S");
-primitive_jvm_type!(i32, sys::jint, "I");
-primitive_jvm_type!(i64, sys::jlong, "J");
-primitive_jvm_type!(u16, sys::jchar, "C");
-primitive_jvm_type!(f32, sys::jfloat, "F");
-primitive_jvm_type!(f64, sys::jdouble, "D");
+primitive_jvm_type!(i8, sys::jbyte, "B", Int);
+primitive_jvm_type!(i16, sys::jshort, "S", Int);
+primitive_jvm_type!(i32, sys::jint, "I", Int);
+primitive_jvm_type!(i64, sys::jlong, "J", Long);
+primitive_jvm_type!(u16, sys::jchar, "C", Int);
+primitive_jvm_type!(f32, sys::jfloat, "F", Float);
+primitive_jvm_type!(f64, sys::jdouble, "D", Double);
 
 unsafe impl JvmType for bool {
     type Raw = sys::jboolean;
 
     const DESCRIPTOR: &'static str = "Z";
+    const JAVA_VALUE_KIND: crate::__private::JavaValueKind = crate::__private::JavaValueKind::Int;
 
     unsafe fn from_jvm(_ctx: &mut NativeContext, raw: Self::Raw) -> Result<Self, NativeError> {
         Ok(raw != 0)
@@ -70,6 +79,7 @@ unsafe impl JvmType for () {
     type Raw = ();
 
     const DESCRIPTOR: &'static str = "V";
+    const JAVA_VALUE_KIND: crate::__private::JavaValueKind = crate::__private::JavaValueKind::Void;
 
     unsafe fn from_jvm(_ctx: &mut NativeContext, raw: Self::Raw) -> Result<Self, NativeError> {
         Ok(raw)
@@ -84,6 +94,8 @@ unsafe impl JvmType for String {
     type Raw = sys::jstring;
 
     const DESCRIPTOR: &'static str = "Ljava/lang/String;";
+    const JAVA_VALUE_KIND: crate::__private::JavaValueKind =
+        crate::__private::JavaValueKind::String;
 
     unsafe fn from_jvm(ctx: &mut NativeContext, raw: Self::Raw) -> Result<Self, NativeError> {
         if raw.is_null() {
@@ -101,6 +113,65 @@ unsafe impl JvmType for String {
     fn into_jvm(self, ctx: &mut NativeContext) -> Result<Self::Raw, NativeError> {
         let env = ctx.env()?;
         Ok(env.new_string(self)?.into_raw())
+    }
+}
+
+/// Borrowed JVM object reference (`Ljava/lang/Object;`) passed to or returned
+/// from a `#[mocha_native]` or `#[mocha_inject]` handler (including `this`).
+///
+/// Use [`JvmObject::with_jobject`] to safely inspect fields or invoke methods
+/// via `JNIEnv` without deleting the JVM-owned parameter local reference.
+#[derive(Clone, Copy, Debug)]
+pub struct JvmObject(sys::jobject);
+
+impl JvmObject {
+    /// Creates a null [`JvmObject`] reference.
+    pub fn null() -> Self {
+        Self(std::ptr::null_mut())
+    }
+
+    /// Wraps a raw JNI `jobject` pointer.
+    ///
+    /// # Safety
+    ///
+    /// `raw` must be null or a valid JNI object reference for the current call.
+    pub unsafe fn from_raw(raw: sys::jobject) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the underlying raw JNI `jobject` pointer.
+    pub fn raw(&self) -> sys::jobject {
+        self.0
+    }
+
+    /// Returns `true` when the reference is Java `null`.
+    pub fn is_null(&self) -> bool {
+        self.0.is_null()
+    }
+
+    /// Borrows this reference as a [`jni::objects::JObject`] without freeing
+    /// the JVM-owned local reference on drop.
+    pub fn with_jobject<R>(&self, f: impl FnOnce(&JObject<'_>) -> R) -> R {
+        // SAFETY: `self.0` is a live JNI reference for the current native call,
+        // and `ManuallyDrop` ensures we do not call `DeleteLocalRef` on it.
+        let obj = ManuallyDrop::new(unsafe { JObject::from_raw(self.0) });
+        f(&obj)
+    }
+}
+
+unsafe impl JvmType for JvmObject {
+    type Raw = sys::jobject;
+
+    const DESCRIPTOR: &'static str = "Ljava/lang/Object;";
+    const JAVA_VALUE_KIND: crate::__private::JavaValueKind =
+        crate::__private::JavaValueKind::Object;
+
+    unsafe fn from_jvm(_ctx: &mut NativeContext, raw: Self::Raw) -> Result<Self, NativeError> {
+        Ok(Self(raw))
+    }
+
+    fn into_jvm(self, _ctx: &mut NativeContext) -> Result<Self::Raw, NativeError> {
+        Ok(self.0)
     }
 }
 

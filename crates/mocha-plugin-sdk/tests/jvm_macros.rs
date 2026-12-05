@@ -1,5 +1,5 @@
 use mocha_bytecode::{ClassBuilder, MethodSig, MethodSpec, Type};
-use mocha_plugin_sdk::{InjectAction, mocha_inject, mocha_jvm, mocha_jvm_class};
+use mocha_plugin_sdk::{InjectAction, mocha_inject, mocha_jvm, mocha_jvm_class, mocha_jvm_inject};
 
 mod java_bindings {
     use mocha_plugin_sdk::mocha_java;
@@ -54,12 +54,11 @@ fn greet_and_return(#[rust] message: &str, x: i32) -> i32 {
     x + 1
 }
 
-#[mocha_inject(
+#[mocha_jvm_inject(
     class = "demo/Target",
     method = "answer",
     descriptor = "()I",
-    at = "overwrite",
-    jvm = true
+    at = "overwrite"
 )]
 fn overwrite_answer() -> i32 {
     42
@@ -219,4 +218,107 @@ fn mocha_java_widen_and_field_bindings_apply_to_class_patcher() {
         .build()
         .expect("caller bytecode using #[mocha_java] field/method bindings should assemble");
     assert!(!caller.is_empty());
+}
+
+#[mocha_plugin_sdk::mocha_native]
+fn report_anomaly(value: i32) -> bool {
+    value > 100
+}
+
+#[mocha_jvm]
+fn direct_hybrid_call(x: i32) -> i32 {
+    let doubled: i32 = math::double(x);
+    let enabled: bool = SharedTickState::enabled();
+    if enabled {
+        let flagged: bool = report_anomaly(doubled);
+        if flagged {
+            SharedTickState::set_count(doubled);
+            return 0;
+        }
+    }
+    doubled
+}
+
+#[test]
+fn mocha_jvm_calls_native_shared_and_jvm_class_without_mocha_java() {
+    assert!(report_anomaly(200));
+    let bytes = ClassBuilder::new("mocha/generated/DirectHybridCaller")
+        .method(
+            MethodSpec::public_static("run", MethodSig::new([Type::Int], Type::Int))
+                .code(direct_hybrid_call()),
+        )
+        .build()
+        .expect("direct hybrid caller without #[mocha_java] should assemble");
+    assert!(!bytes.is_empty());
+}
+
+#[mocha_inject(
+    class = "demo/Entity",
+    method = "tick",
+    descriptor = "(F)V",
+    at = "head"
+)]
+fn on_entity_tick(this: mocha_plugin_sdk::JvmObject, delta: f32) {
+    let _ = (this.is_null(), delta);
+}
+
+#[test]
+fn mocha_inject_native_supports_this_receiver() {
+    let spec = __mocha_inject_spec_on_entity_tick();
+    match spec.action {
+        InjectAction::NativeBridge {
+            bridge_descriptor,
+            pass_this,
+            arg_count,
+            ..
+        } => {
+            assert!(pass_this);
+            assert_eq!(arg_count, 1);
+            assert_eq!(bridge_descriptor, "(Ljava/lang/Object;F)V");
+        }
+        InjectAction::Bytecode { .. } => panic!("expected NativeBridge action"),
+    }
+    on_entity_tick(mocha_plugin_sdk::JvmObject::null(), 0.05);
+}
+
+#[mocha_jvm_inject(
+    class = "demo/Combat",
+    method = "applyDamage",
+    descriptor = "(I)I",
+    at = "head"
+)]
+fn guard_damage_inline_native(damage: i32) -> i32 {
+    if damage > 1000 {
+        native!({
+            let _ = "logged anomaly";
+        });
+        let blocked: bool = native!(|damage| -> bool { damage > 5000 });
+        if blocked {
+            return 0;
+        }
+    }
+    damage
+}
+
+#[test]
+fn mocha_jvm_inline_native_blocks_lift_and_register_automatically() {
+    let spec = __mocha_inject_spec_guard_damage_inline_native();
+    match spec.action {
+        InjectAction::Bytecode {
+            build_code,
+            native_registrars,
+            ..
+        } => {
+            assert_eq!(native_registrars.len(), 2);
+            let bytes = ClassBuilder::new("mocha/generated/InlineNativeTest")
+                .method(
+                    MethodSpec::public_static("guard", MethodSig::new([Type::Int], Type::Int))
+                        .code(build_code()),
+                )
+                .build()
+                .expect("inline native!() bytecode should assemble");
+            assert!(!bytes.is_empty());
+        }
+        InjectAction::NativeBridge { .. } => panic!("expected Bytecode action"),
+    }
 }

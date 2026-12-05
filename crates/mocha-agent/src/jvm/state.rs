@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::{path::PathBuf, sync::OnceLock};
 
 use mocha_core::model::PatchPackage;
 
@@ -9,7 +9,8 @@ use super::{
 
 pub(crate) struct StartupState {
     vm: usize,
-    pub(crate) endpoint: String,
+    pub(crate) endpoint: Option<String>,
+    pub(crate) patch: Option<PathBuf>,
 }
 
 impl StartupState {
@@ -21,11 +22,16 @@ impl StartupState {
 static STARTUP: OnceLock<StartupState> = OnceLock::new();
 static PRIMARY_JVMTI: OnceLock<usize> = OnceLock::new();
 
-pub(crate) fn record_startup(vm: *mut JavaVm, endpoint: String) -> Result<(), &'static str> {
+pub(crate) fn record_startup(
+    vm: *mut JavaVm,
+    endpoint: Option<String>,
+    patch: Option<PathBuf>,
+) -> Result<(), &'static str> {
     STARTUP
         .set(StartupState {
             vm: vm as usize,
             endpoint,
+            patch,
         })
         .map_err(|_| "startup state was already initialized")
 }
@@ -71,6 +77,19 @@ pub(crate) fn publish_state(vm: *mut JavaVm, package: &PatchPackage) -> Result<(
             ("mocha.agent.status", "ok"),
             ("mocha.agent.patch_id", package.id.as_str()),
             ("mocha.agent.patch_hash", package.content_hash.as_str()),
+            ("mocha.agent.version", env!("CARGO_PKG_VERSION")),
+        ],
+    )
+}
+
+pub(crate) fn publish_ready(vm: *mut JavaVm) -> Result<(), String> {
+    let persistent = if is_startup_mode() { "true" } else { "false" };
+    java::set_system_properties(
+        vm,
+        &[
+            ("mocha.agent.mode", agent_mode()),
+            ("mocha.agent.persistent", persistent),
+            ("mocha.agent.status", "ok"),
             ("mocha.agent.version", env!("CARGO_PKG_VERSION")),
         ],
     )

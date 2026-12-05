@@ -41,12 +41,14 @@ impl Parse for NativeArgs {
                 }
             }
         }
-        let Some(class) = class else {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                "mocha_native requires `class = \"internal/ClassName\"`",
-            ));
-        };
+        let class = class.unwrap_or_else(|| {
+            let pkg = std::env::var("CARGO_PKG_NAME")
+                .unwrap_or_else(|_| "Plugin".to_string())
+                .chars()
+                .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+                .collect::<String>();
+            LitStr::new(&format!("mocha/generated/{pkg}_NativeBridge"), Span::call_site())
+        });
         Ok(Self {
             class,
             name,
@@ -83,6 +85,7 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
     let ident_text = ident_text.trim_start_matches("r#");
     let thunk_ident = format_ident!("__mocha_native_thunk_{ident_text}");
     let register_ident = format_ident!("__mocha_native_register_{ident_text}");
+    let emit_ident = format_ident!("__mocha_emit_{ident_text}");
     let visibility = &function.vis;
     let class = &args.class;
     let name = args
@@ -204,6 +207,16 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
                     ::core::default::Default::default()
                 }
             }
+        }
+
+        #[doc(hidden)]
+        #[allow(dead_code, non_snake_case)]
+        #visibility fn #emit_ident(
+            code: &mut ::mocha_bytecode::CodeBuilder,
+        ) -> ::mocha_plugin_sdk::__private::JavaValueKind {
+            let __mocha_descriptor: ::std::string::String = #descriptor;
+            code.invoke_static(#class, #name, &__mocha_descriptor);
+            <#value_type as ::mocha_plugin_sdk::JvmType>::JAVA_VALUE_KIND
         }
 
         #[doc(hidden)]

@@ -32,15 +32,15 @@ pub use engine::{
 pub use error::{NativeError, PluginError};
 pub use host::{HostClient, ModuleHandle, ModuleScope, ModuleValue, ModuleValueRef};
 pub use inject::{InjectAction, InjectHook, InjectPoint};
-pub use jvm::JvmType;
+pub use jvm::{JvmObject, JvmType};
 pub use module::{Module, ModuleContext, module_provider};
 pub use plugin::PluginContext;
 pub use shared::SharedState;
 
 pub use jni;
 pub use mocha_plugin_macros::{
-    mocha_inject, mocha_java, mocha_jvm, mocha_jvm_class, mocha_native, mocha_plugin, mocha_shared,
-    register_injects, register_natives,
+    mocha_inject, mocha_java, mocha_jvm, mocha_jvm_class, mocha_jvm_inject, mocha_native,
+    mocha_plugin, mocha_shared, register_injects, register_natives,
 };
 
 /// Builds a [`ModuleValue::Json`] from a `serde_json::json!` literal without

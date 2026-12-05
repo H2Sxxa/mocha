@@ -20,7 +20,6 @@ pub(crate) struct InjectArgs {
     invoke_name: Option<LitStr>,
     invoke_descriptor: Option<LitStr>,
     replace: bool,
-    jvm: bool,
     bridge: Option<LitStr>,
 }
 
@@ -34,7 +33,6 @@ impl Parse for InjectArgs {
         let mut invoke_name = None;
         let mut invoke_descriptor = None;
         let mut replace = false;
-        let mut jvm = false;
         let mut bridge = None;
 
         for meta in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
@@ -54,11 +52,16 @@ impl Parse for InjectArgs {
                 "invoke_descriptor" => invoke_descriptor = Some(expression_string(&value.value)?),
                 "bridge" => bridge = Some(expression_string(&value.value)?),
                 "replace" => replace = parse_bool(&value.value)?,
-                "jvm" => jvm = parse_bool(&value.value)?,
+                "jvm" => {
+                    return Err(syn::Error::new_spanned(
+                        value.path,
+                        "`jvm = true` was replaced by `#[mocha_jvm_inject(...)]`",
+                    ));
+                }
                 _ => {
                     return Err(syn::Error::new_spanned(
                         value.path,
-                        format!("unknown mocha_inject option `{ident}`"),
+                        format!("unknown inject option `{ident}`"),
                     ));
                 }
             }
@@ -67,13 +70,13 @@ impl Parse for InjectArgs {
         let class = class.ok_or_else(|| {
             syn::Error::new(
                 Span::call_site(),
-                "mocha_inject requires `class = \"internal/TargetClass\"`",
+                "inject attribute requires `class = \"internal/TargetClass\"`",
             )
         })?;
         let method = method.ok_or_else(|| {
             syn::Error::new(
                 Span::call_site(),
-                "mocha_inject requires `method = \"targetMethod\"`",
+                "inject attribute requires `method = \"targetMethod\"`",
             )
         })?;
         let descriptor = descriptor.unwrap_or_else(|| LitStr::new("", Span::call_site()));
@@ -88,7 +91,6 @@ impl Parse for InjectArgs {
             invoke_name,
             invoke_descriptor,
             replace,
-            jvm,
             bridge,
         })
     }
@@ -123,11 +125,47 @@ impl Parse for RegisterInjectsInput {
     }
 }
 
+pub(crate) fn expand_jvm_inject(args: InjectArgs, function: ItemFn) -> syn::Result<TokenStream2> {
+    let ident = function.sig.ident.clone();
+    let ident_text = ident.to_string();
+    let visibility = function.vis.clone();
+    let spec_ident = format_ident!("__mocha_inject_spec_{ident_text}");
+
+    let point_tokens = build_point_tokens(&args)?;
+    let target_class = &args.class;
+    let target_method = &args.method;
+    let target_descriptor = &args.descriptor;
+    let replace = args.replace;
+    let bridge_class = args.bridge.map(|lit| lit.value());
+    let (jvm_fn, native_registrars) =
+        crate::jvm::expand_jvm_fn_with_natives(function, bridge_class)?;
+
+    Ok(quote! {
+        #jvm_fn
+
+        #[doc(hidden)]
+        #visibility fn #spec_ident() -> ::mocha_plugin_sdk::InjectHook {
+            ::mocha_plugin_sdk::InjectHook {
+                target_class: ::std::string::String::from(#target_class),
+                target_method: ::std::string::String::from(#target_method),
+                target_descriptor: ::std::string::String::from(#target_descriptor),
+                point: #point_tokens,
+                replace: #replace,
+                action: ::mocha_plugin_sdk::InjectAction::Bytecode {
+                    hook_name: #ident_text,
+                    build_code: #ident,
+                    native_registrars: ::std::vec![#(#native_registrars),*],
+                },
+            }
+        }
+    })
+}
+
 pub(crate) fn expand_inject(args: InjectArgs, function: ItemFn) -> syn::Result<TokenStream2> {
     let ident = function.sig.ident.clone();
     let ident_text = ident.to_string();
     let visibility = function.vis.clone();
-    let register_ident = format_ident!("__mocha_register_{ident_text}");
+    let register_ident = format_ident!("__mocha_native_register_{ident_text}");
     let spec_ident = format_ident!("__mocha_inject_spec_{ident_text}");
 
     let point_tokens = build_point_tokens(&args)?;
@@ -136,48 +174,33 @@ pub(crate) fn expand_inject(args: InjectArgs, function: ItemFn) -> syn::Result<T
     let target_descriptor = &args.descriptor;
     let replace = args.replace;
 
-    if args.jvm {
-        let jvm_fn = crate::jvm::expand_jvm_fn(function)?;
-        return Ok(quote! {
-            #jvm_fn
-
-            #[doc(hidden)]
-            #visibility fn #spec_ident() -> ::mocha_plugin_sdk::InjectHook {
-                ::mocha_plugin_sdk::InjectHook {
-                    target_class: ::std::string::String::from(#target_class),
-                    target_method: ::std::string::String::from(#target_method),
-                    target_descriptor: ::std::string::String::from(#target_descriptor),
-                    point: #point_tokens,
-                    replace: #replace,
-                    action: ::mocha_plugin_sdk::InjectAction::Bytecode {
-                        hook_name: #ident_text,
-                        build_code: #ident,
-                    },
-                }
-            }
-        });
-    }
-
     if args.at.value() == "overwrite" {
         return Err(syn::Error::new_spanned(
             &args.at,
-            "`at = \"overwrite\"` requires `jvm = true` (zero-JNI bytecode overwrite)",
+            "`at = \"overwrite\"` requires `#[mocha_jvm_inject(...)]` (zero-JNI bytecode overwrite)",
         ));
     }
 
     let mut java_parameters = Vec::new();
+    let mut pass_this = false;
     for input in &function.sig.inputs {
         let FnArg::Typed(parameter) = input else {
             return Err(syn::Error::new_spanned(
                 input,
-                "mocha_inject handlers cannot take `self`",
+                "mocha_inject handlers cannot take `self`; use `this: JvmObject` instead",
             ));
         };
-        if !is_native_context(&parameter.ty) {
-            java_parameters.push((*parameter.ty).clone());
+        if is_native_context(&parameter.ty) {
+            continue;
         }
+        if java_parameters.is_empty()
+            && matches!(parameter.pat.as_ref(), syn::Pat::Ident(pat) if pat.ident == "this")
+        {
+            pass_this = true;
+        }
+        java_parameters.push((*parameter.ty).clone());
     }
-    let arg_count = java_parameters.len();
+    let arg_count = java_parameters.len() - usize::from(pass_this);
     let return_ty = return_type(&function.sig.output);
     let value_ty = result_value_type(&return_ty).unwrap_or(&return_ty).clone();
 
@@ -225,6 +248,7 @@ pub(crate) fn expand_inject(args: InjectArgs, function: ItemFn) -> syn::Result<T
                     bridge_class: ::std::string::String::from(#bridge_class),
                     bridge_method: ::std::string::String::from(#bridge_method),
                     bridge_descriptor: __bridge_desc,
+                    pass_this: #pass_this,
                     arg_count: #arg_count,
                     register_native: #register_ident,
                 },

@@ -7,7 +7,10 @@ use syn::{
     ExprParen, ExprPath, ExprReturn, ExprUnary, ExprWhile, Lit, Pat, Stmt, UnOp,
 };
 
-use super::types::{JvmValType, descriptor_type, parse_val_type, return_descriptor_type};
+use super::{
+    native_block::{LiftedNatives, NativeBlockInput, parse_return_types, rust_type_for_val},
+    types::{JvmValType, descriptor_type, parse_val_type, return_descriptor_type},
+};
 
 #[derive(Clone)]
 pub(super) enum Binding {
@@ -26,6 +29,7 @@ pub(super) struct SiblingMethod {
 pub(super) struct Translator<'a> {
     bindings: HashMap<String, Binding>,
     siblings: &'a HashMap<String, SiblingMethod>,
+    lifted: &'a mut LiftedNatives,
     next_local: u16,
     expected_return: JvmValType,
     ops: Vec<TokenStream2>,
@@ -35,12 +39,14 @@ impl<'a> Translator<'a> {
     pub(super) fn new(
         bindings: HashMap<String, Binding>,
         siblings: &'a HashMap<String, SiblingMethod>,
+        lifted: &'a mut LiftedNatives,
         next_local: u16,
         expected_return: JvmValType,
     ) -> Self {
         Self {
             bindings,
             siblings,
+            lifted,
             next_local,
             expected_return,
             ops: Vec::new(),
@@ -240,84 +246,126 @@ impl<'a> Translator<'a> {
             }
             return Ok(());
         }
+        if mac.path.is_ident("native") {
+            let ty = self.emit_native_block(mac)?;
+            if ty != JvmValType::Void {
+                if matches!(ty, JvmValType::Long | JvmValType::Double) {
+                    self.ops.push(quote! { __code.raw(::mocha_bytecode::Instruction::Pop2); });
+                } else {
+                    self.ops.push(quote! { __code.pop(); });
+                }
+            }
+            return Ok(());
+        }
         Err(syn::Error::new_spanned(
             mac,
-            "unsupported macro invocation in #[mocha_jvm] (supported: `println!`)",
+            "unsupported macro invocation in #[mocha_jvm] (supported: `println!`, `native!`)",
         ))
     }
 
-    fn emit_if(&mut self, expr_if: &ExprIf) -> syn::Result<()> {
-        let mut then_tr = Translator::new(
-            self.bindings.clone(),
-            self.siblings,
-            self.next_local,
-            self.expected_return,
-        );
-        then_tr.emit_stmts(&expr_if.then_branch.stmts)?;
-        let then_ops = then_tr.ops;
+    fn emit_native_block(&mut self, mac: &syn::Macro) -> syn::Result<JvmValType> {
+        let input: NativeBlockInput = syn::parse2(mac.tokens.clone())?;
+        let mut captures = Vec::with_capacity(input.captures.len());
+        for capture in input.captures {
+            let ident = capture.ident;
+            let expr: Expr = syn::parse_quote!(#ident);
+            let inferred = self.emit_expr(&expr)?;
+            let rust_ty = match capture.ty {
+                Some(explicit) => explicit,
+                None => rust_type_for_val(inferred)?,
+            };
+            captures.push((ident, rust_ty));
+        }
+        let (ret_val_ty, ret_rust_ty) = parse_return_types(&input.return_type)?;
+        let invoke_op = self.lifted.lift(captures, ret_rust_ty, input.body)?;
+        self.ops.push(invoke_op);
+        Ok(ret_val_ty)
+    }
 
-        if let Some((_, else_branch)) = &expr_if.else_branch {
-            let mut else_tr = Translator::new(
+    fn emit_if(&mut self, expr_if: &ExprIf) -> syn::Result<()> {
+        let branch_false = self.emit_condition_jump_if_false(&expr_if.cond)?;
+
+        let then_ops = {
+            let mut then_tr = Translator::new(
                 self.bindings.clone(),
                 self.siblings,
+                self.lifted,
                 self.next_local,
                 self.expected_return,
             );
-            else_tr.emit_expr_stmt(else_branch, true)?;
-            let else_ops = else_tr.ops;
+            then_tr.emit_stmts(&expr_if.then_branch.stmts)?;
+            then_tr.ops
+        };
 
-            let branch_false = self.emit_condition_jump_if_false(&expr_if.cond)?;
-            self.ops.push(quote! {
+        if let Some((_, else_branch)) = &expr_if.else_branch {
+            let else_ops = {
+                let mut else_tr = Translator::new(
+                    self.bindings.clone(),
+                    self.siblings,
+                    self.lifted,
+                    self.next_local,
+                    self.expected_return,
+                );
+                else_tr.emit_expr_stmt(else_branch, true)?;
+                else_tr.ops
+            };
+
+            self.ops.push(quote! {{
                 let __else_label = __code.new_label();
                 let __end_label = __code.new_label();
                 __code.branch(#branch_false, __else_label);
-                #(#then_ops)*
+                { #(#then_ops)* }
                 __code.goto(__end_label);
                 __code.place(__else_label);
-                #(#else_ops)*
+                { #(#else_ops)* }
                 __code.place(__end_label);
-            });
+            }});
         } else {
-            let branch_false = self.emit_condition_jump_if_false(&expr_if.cond)?;
-            self.ops.push(quote! {
+            self.ops.push(quote! {{
                 let __end_label = __code.new_label();
                 __code.branch(#branch_false, __end_label);
-                #(#then_ops)*
+                { #(#then_ops)* }
                 __code.place(__end_label);
-            });
+            }});
         }
         Ok(())
     }
 
     fn emit_while(&mut self, expr_while: &ExprWhile) -> syn::Result<()> {
-        let mut cond_tr = Translator::new(
-            self.bindings.clone(),
-            self.siblings,
-            self.next_local,
-            self.expected_return,
-        );
-        let branch_false = cond_tr.emit_condition_jump_if_false(&expr_while.cond)?;
-        let cond_ops = cond_tr.ops;
+        let (branch_false, cond_ops) = {
+            let mut cond_tr = Translator::new(
+                self.bindings.clone(),
+                self.siblings,
+                self.lifted,
+                self.next_local,
+                self.expected_return,
+            );
+            let branch_false = cond_tr.emit_condition_jump_if_false(&expr_while.cond)?;
+            (branch_false, cond_tr.ops)
+        };
 
-        let mut body_tr = Translator::new(
-            self.bindings.clone(),
-            self.siblings,
-            self.next_local,
-            self.expected_return,
-        );
-        body_tr.emit_stmts(&expr_while.body.stmts)?;
-        let body_ops = body_tr.ops;
+        let body_ops = {
+            let mut body_tr = Translator::new(
+                self.bindings.clone(),
+                self.siblings,
+                self.lifted,
+                self.next_local,
+                self.expected_return,
+            );
+            body_tr.emit_stmts(&expr_while.body.stmts)?;
+            body_tr.ops
+        };
 
-        self.ops.push(quote! {
+        self.ops.push(quote! {{
             let __loop_start = __code.new_label();
             let __loop_end = __code.new_label();
             __code.place(__loop_start);
-            #(#cond_ops)*
+            { #(#cond_ops)* }
             __code.branch(#branch_false, __loop_end);
-            #(#body_ops)*
+            { #(#body_ops)* }
             __code.goto(__loop_start);
             __code.place(__loop_end);
-        });
+        }});
         Ok(())
     }
 
@@ -452,6 +500,9 @@ impl<'a> Translator<'a> {
                         )),
                     },
                 }
+            }
+            Expr::Macro(ExprMacro { mac, .. }) if mac.path.is_ident("native") => {
+                self.emit_native_block(mac)
             }
             Expr::Unary(ExprUnary {
                 op: UnOp::Neg(_),
@@ -737,10 +788,16 @@ impl<'a> Translator<'a> {
                 self.ops.push(quote! { __code.instance_of(#class); });
                 Ok(JvmValType::Int)
             }
-            _ => Err(syn::Error::new_spanned(
-                call,
-                format!("unknown call `{name}` in #[mocha_jvm]"),
-            )),
+            _ => {
+                for arg in &args {
+                    self.emit_expr(arg)?;
+                }
+                let emit_ident = quote::format_ident!("__mocha_emit_{name}");
+                self.ops.push(quote! {
+                    let __last_java_kind = #emit_ident(&mut __code);
+                });
+                Ok(JvmValType::Dynamic)
+            }
         }
     }
 }

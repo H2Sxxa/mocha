@@ -74,17 +74,33 @@ Supported `#[mocha_inject]` options:
 - `class`: internal target class name (`com/example/Service`).
 - `method`: target method name.
 - `descriptor`: optional JVM descriptor (empty matches any single overload).
-- `at`: `"head"` (default), `"return"`, `"invoke"`, `"after-invoke"`, or `"overwrite"` (with `jvm = true`).
+- `at`: `"head"` (default), `"return"`, `"invoke"`, or `"after-invoke"` (for `"overwrite"`, use `#[mocha_jvm_inject]`).
 - `invoke_owner` / `invoke_name` / `invoke_descriptor`: target call filter for `"invoke"` / `"after-invoke"`.
 - `replace = true`: replaces the matched site instead of inserting before it.
 - `bridge = "acme/generated/CustomBridge"`: optional custom bridge class (defaults to `mocha/generated/<CARGO_PKG_NAME>_InjectBridge` so plugins do not collide).
-- `jvm = true`: compiles the body to zero-JNI JVM bytecode instead of a native JNI handler (see Step 3).
+- For zero-JNI JVM bytecode injection (without a native JNI call), use `#[mocha_jvm_inject]` (see Step 3).
 
 ### Instance Method `this` Passthrough
 
-When hooking an instance method with `N` explicit parameters:
-- Taking `0` parameters passes nothing.
-- Taking `1..=N` parameters forwards explicit arguments (`load_arg`).
-- Taking `N + 1` parameters automatically forwards `this` as parameter 0, followed by all `N` explicit arguments.
+To receive the target instance (`this`) in a `#[mocha_inject]` handler, name
+the first non-`NativeContext` parameter `this` with type `JvmObject`:
+
+```rust
+use mocha_plugin_sdk::{JvmObject, NativeContext, NativeError, mocha_inject};
+
+#[mocha_inject(class = "com/example/Entity", method = "tick", descriptor = "(F)V", at = "head")]
+fn on_tick(ctx: &mut NativeContext, this: JvmObject, delta: f32) -> Result<(), NativeError> {
+    let mut env = ctx.env()?;
+    this.with_jobject(|obj| {
+        let hp = env.get_field(obj, "health", "F")?.f()?;
+        eprintln!("entity hp={hp}, delta={delta}");
+        Ok(())
+    })
+}
+```
+
+`#[mocha_native]` also makes `class = "..."` optional (defaulting to
+`mocha/generated/<CARGO_PKG_NAME>_NativeBridge`) and can be called directly from
+`#[mocha_jvm]` / `#[mocha_jvm_inject]` without writing a `#[mocha_java]` trait.
 
 Next: [Step 3: Zero-JNI Bytecode (`#[mocha_jvm]`)](03-zero-jni-jvm.md).

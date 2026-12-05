@@ -1,3 +1,4 @@
+mod native_block;
 mod translator;
 mod types;
 
@@ -5,16 +6,28 @@ use std::collections::HashMap;
 
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
-use syn::{FnArg, Item, ItemFn, ItemMod, LitStr, Pat, ReturnType};
+use syn::{FnArg, Ident, Item, ItemFn, ItemMod, LitStr, Pat, ReturnType};
 
+use native_block::LiftedNatives;
 use translator::{Binding, SiblingMethod, Translator};
 pub(crate) use types::{JvmValType, parse_val_type};
 
 /// Expands `#[mocha_jvm]` on a Rust function into a zero-JNI builder function
 /// returning `mocha_bytecode::CodeBuilder`.
 pub(crate) fn expand_jvm_fn(function: ItemFn) -> syn::Result<TokenStream2> {
+    let (tokens, _) = expand_jvm_fn_with_natives(function, None)?;
+    Ok(tokens)
+}
+
+/// Expands a `#[mocha_jvm]` function and returns both its generated tokens
+/// (including any lifted inline `native!(...)` functions) and the registrar
+/// function identifiers for auto-registration by `#[mocha_inject]`.
+pub(crate) fn expand_jvm_fn_with_natives(
+    function: ItemFn,
+    bridge_class: Option<String>,
+) -> syn::Result<(TokenStream2, Vec<Ident>)> {
     let empty_siblings = HashMap::new();
-    expand_jvm_fn_with_siblings(function, &empty_siblings)
+    expand_jvm_fn_with_siblings(function, &empty_siblings, bridge_class)
 }
 
 /// Expands `#[mocha_jvm_class("pkg/Helper")] mod helper { ... }` so every
@@ -57,21 +70,37 @@ pub(crate) fn expand_jvm_class(class_name: LitStr, module: ItemMod) -> syn::Resu
                 return_type,
             },
         );
-        method_entries.push((fn_ident, fn_name, descriptor));
+        method_entries.push((fn_ident, fn_name, descriptor, return_type));
         functions.push(function);
     }
 
     let mut expanded_fns = Vec::with_capacity(functions.len());
     for function in functions {
-        expanded_fns.push(expand_jvm_fn_with_siblings(function, &siblings)?);
+        let (tokens, _) = expand_jvm_fn_with_siblings(function, &siblings, None)?;
+        expanded_fns.push(tokens);
     }
 
-    let method_registrations = method_entries.iter().map(|(ident, name, descriptor)| {
+    let method_registrations = method_entries.iter().map(|(ident, name, descriptor, _)| {
         quote! {
             .method(
                 ::mocha_bytecode::MethodSpec::public_static(#name, #descriptor)
                     .code(#ident()),
             )
+        }
+    });
+
+    let method_emitters = method_entries.iter().map(|(_, name, descriptor, ret_ty)| {
+        let emit_ident = quote::format_ident!("__mocha_emit_{name}");
+        let ret_kind = ret_ty.java_value_kind_tokens();
+        quote! {
+            #[doc(hidden)]
+            #[allow(dead_code, non_snake_case)]
+            pub fn #emit_ident(
+                code: &mut ::mocha_bytecode::CodeBuilder,
+            ) -> ::mocha_plugin_sdk::__private::JavaValueKind {
+                code.invoke_static(CLASS_NAME, #name, #descriptor);
+                #ret_kind
+            }
         }
     });
 
@@ -83,6 +112,7 @@ pub(crate) fn expand_jvm_class(class_name: LitStr, module: ItemMod) -> syn::Resu
             pub const CLASS_NAME: &str = #internal_name;
 
             #(#expanded_fns)*
+            #(#method_emitters)*
 
             pub fn class_builder() -> ::mocha_bytecode::ClassBuilder {
                 ::mocha_bytecode::ClassBuilder::new(CLASS_NAME)
@@ -130,7 +160,8 @@ fn derive_class_method_descriptor(function: &ItemFn) -> syn::Result<(String, Jvm
 fn expand_jvm_fn_with_siblings(
     function: ItemFn,
     siblings: &HashMap<String, SiblingMethod>,
-) -> syn::Result<TokenStream2> {
+    bridge_class: Option<String>,
+) -> syn::Result<(TokenStream2, Vec<Ident>)> {
     let vis = &function.vis;
     let ident = &function.sig.ident;
 
@@ -188,16 +219,32 @@ fn expand_jvm_fn_with_siblings(
         ReturnType::Type(_, ty) => parse_val_type(ty)?,
     };
 
-    let mut translator = Translator::new(bindings, siblings, next_local, expected_return);
-    translator.emit_stmts(&function.block.stmts)?;
-    let ops = translator.into_ops();
+    let mut lifted = LiftedNatives::new(ident.to_string(), bridge_class);
+    let ops = {
+        let mut translator = Translator::new(
+            bindings,
+            siblings,
+            &mut lifted,
+            next_local,
+            expected_return,
+        );
+        translator.emit_stmts(&function.block.stmts)?;
+        translator.into_ops()
+    };
+    let lifted_items = lifted.items;
+    let registrars = lifted.registrars;
 
-    Ok(quote! {
-        #[allow(unused_variables)]
-        #vis fn #ident(#(#rust_params),*) -> ::mocha_bytecode::CodeBuilder {
-            let mut __code = ::mocha_bytecode::CodeBuilder::new();
-            #(#ops)*
-            __code
-        }
-    })
+    Ok((
+        quote! {
+            #(#lifted_items)*
+
+            #[allow(unused_variables)]
+            #vis fn #ident(#(#rust_params),*) -> ::mocha_bytecode::CodeBuilder {
+                let mut __code = ::mocha_bytecode::CodeBuilder::new();
+                #(#ops)*
+                __code
+            }
+        },
+        registrars,
+    ))
 }
