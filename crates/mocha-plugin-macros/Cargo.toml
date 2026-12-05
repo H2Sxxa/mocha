@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Entry-point procedural macro (#[mocha_plugin]) for mocha-agent cdylib plugins"
 keywords = ["jvm", "jvmti", "plugin", "proc-macro", "mocha"]
 categories = ["development-tools::procedural-macro-helpers"]

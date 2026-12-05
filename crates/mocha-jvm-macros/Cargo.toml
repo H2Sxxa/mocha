@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Procedural macros for compiling Rust subsets to JVM bytecode, typed JNI bridges, and annotations"
 keywords = ["jvm", "jni", "bytecode", "proc-macro", "mocha"]
 categories = ["development-tools::procedural-macro-helpers"]

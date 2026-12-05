@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Shared mocha.patch/v1 manifest, bytecode transform DSL, and provisioning schema types"
 keywords = ["jvm", "bytecode", "schema", "hot-patch", "mocha"]
 categories = ["development-tools", "encoding"]

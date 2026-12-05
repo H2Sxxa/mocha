@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "../../README.md"
 description = "CLI for discovering live JVMs, hot-patching bytecode, and packing standalone mocha-jvm JARs"
 keywords = ["jvm", "cli", "bytecode", "jar", "mocha"]
