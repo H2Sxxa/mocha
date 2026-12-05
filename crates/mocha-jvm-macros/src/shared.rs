@@ -327,10 +327,32 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
 
     let total_bytes = cursor.max(8).div_ceil(8) * 8;
     let bind_thunk_ident = format_ident!("__mocha_shared_bind_{}", struct_ident);
+    let bind_reg_ident = format_ident!("__mocha_shared_reg_{}", struct_ident);
+    let auto_bind = crate::parse::emit_auto_submit(
+        &rt,
+        &format!("shared_bind_{struct_ident}"),
+        quote!(#rt::__private::AutoItem::Native(#bind_reg_ident)),
+    );
+    let auto_class = crate::parse::emit_auto_submit(
+        &rt,
+        &format!("shared_class_{struct_ident}"),
+        quote!(#rt::__private::AutoItem::SharedClass(#struct_ident::class_builder_with_library)),
+    );
 
     Ok(quote! {
         #(#attrs)*
         #vis struct #struct_ident;
+
+        #[doc(hidden)]
+        #[allow(non_snake_case)]
+        fn #bind_reg_ident(
+            ctx: &dyn #rt::NativeRegistrar,
+        ) -> ::std::result::Result<(), #rt::NativeError> {
+            #struct_ident::register(ctx)
+        }
+
+        #auto_bind
+        #auto_class
 
         #[allow(non_snake_case)]
         unsafe extern "system" fn #bind_thunk_ident(
@@ -391,13 +413,7 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
             ) -> ::mocha_bytecode::ClassBuilder {
                 let mut clinit = ::mocha_bytecode::CodeBuilder::new();
                 if let ::core::option::Option::Some(lib) = library_name {
-                    clinit
-                        .string(lib)
-                        .invoke_static(
-                            "java/lang/System",
-                            "loadLibrary",
-                            "(Ljava/lang/String;)V",
-                        );
+                    #rt::emit_native_loader_call(&mut clinit, lib);
                 }
                 clinit
                     .invoke_static(Self::CLASS_NAME, Self::BIND_METHOD, "()Ljava/nio/ByteBuffer;")

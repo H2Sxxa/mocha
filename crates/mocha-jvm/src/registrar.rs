@@ -96,10 +96,8 @@ impl NativeManifest {
             let mut builder = ClassBuilder::new(class_name.as_str());
             if let Some(lib) = library_name {
                 let mut clinit = CodeBuilder::new();
-                clinit
-                    .string(lib)
-                    .invoke_static("java/lang/System", "loadLibrary", "(Ljava/lang/String;)V")
-                    .return_void();
+                crate::loader::emit_native_loader_call(&mut clinit, lib);
+                clinit.return_void();
                 builder = builder.method(
                     MethodSpec::new("<clinit>", "()V", MethodAccessFlags::STATIC).code(clinit),
                 );

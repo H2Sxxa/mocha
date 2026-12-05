@@ -42,11 +42,7 @@ impl NativeRegistrar for JniRegistrar<'_> {
         })?;
 
         let mut env = self.env.borrow_mut();
-        let jclass = env.find_class(&internal_class).map_err(|error| {
-            NativeError::runtime(format!(
-                "JNI_OnLoad failed to find class `{internal_class}`: {error}"
-            ))
-        })?;
+        let jclass = find_class_without_init(&mut env, &internal_class)?;
         let method = NativeMethod {
             name: name_c.to_string_lossy().into_owned().into(),
             sig: desc_c.to_string_lossy().into_owned().into(),
@@ -60,6 +56,56 @@ impl NativeRegistrar for JniRegistrar<'_> {
             })?;
         Ok(())
     }
+}
+
+/// Resolves a `JClass` without running its `<clinit>` (`Class.forName(name, false, loader)`),
+/// preventing re-entrant static initializers from calling unbound native methods during `JNI_OnLoad`.
+fn find_class_without_init<'local>(
+    env: &mut JNIEnv<'local>,
+    internal_class: &str,
+) -> Result<jni::objects::JClass<'local>, NativeError> {
+    use jni::objects::{JClass, JValue};
+
+    let dot_name = env.new_string(internal_class.replace('/', "."))?;
+    let thread = env
+        .call_static_method(
+            "java/lang/Thread",
+            "currentThread",
+            "()Ljava/lang/Thread;",
+            &[],
+        )?
+        .l()?;
+    let loader = env
+        .call_method(
+            &thread,
+            "getContextClassLoader",
+            "()Ljava/lang/ClassLoader;",
+            &[],
+        )?
+        .l()?;
+    if !loader.is_null()
+        && let Ok(val) = env.call_static_method(
+            "java/lang/Class",
+            "forName",
+            "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
+            &[
+                JValue::Object(&dot_name),
+                JValue::Bool(0),
+                JValue::Object(&loader),
+            ],
+        )
+        && let Ok(obj) = val.l()
+    {
+        return Ok(JClass::from(obj));
+    }
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    env.find_class(internal_class).map_err(|error| {
+        NativeError::runtime(format!(
+            "JNI_OnLoad failed to find class `{internal_class}`: {error}"
+        ))
+    })
 }
 
 /// Entry-point helper invoked by [`mocha_jni_onload!`](crate::mocha_jni_onload).

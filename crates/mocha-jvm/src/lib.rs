@@ -19,8 +19,11 @@ mod error;
 mod inject;
 mod jar;
 mod jvm;
+mod loader;
 mod onload;
+mod pack;
 mod registrar;
+mod registry;
 mod shared;
 
 pub use context::NativeContext;
@@ -31,8 +34,13 @@ pub use inject::{
 };
 pub use jar::JvmJarBuilder;
 pub use jvm::{JvmObject, JvmType};
+pub use loader::{build_native_loader_class, emit_native_loader_call, native_loader_class_name};
 pub use onload::{JniRegistrar, run_jni_onload};
+pub use pack::{MochaPackBuffer, free_mocha_pack_buffer, run_mocha_pack};
 pub use registrar::{NativeManifest, NativeRegistrar, NativeRegistrarFn, NativeSignature};
+pub use registry::{
+    AutoItem, build_auto_jar, collect_all_inject_hooks, register_all_natives,
+};
 pub use shared::SharedState;
 
 pub use jni;
@@ -53,6 +61,7 @@ pub mod __private {
         JNIEnv as RawJniEnv, jboolean, jbyte, jchar, jdouble, jfloat, jint, jlong, jobject, jshort,
         jstring,
     };
+    pub use crate::registry::{AutoItem, RegistryNode, submit as submit_registry_node};
     pub use crate::shared::bind_shared_state_thunk;
 
     use crate::NativeError;

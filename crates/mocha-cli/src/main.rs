@@ -73,5 +73,12 @@ fn run(cli: Cli) -> Result<(), MochaError> {
         Command::Doctor => commands::doctor::run(&context),
         Command::Plugin { path, json } => commands::plugin::run(path, json),
         Command::Init { dir, id } => commands::init::run(dir, id),
+        Command::Pack {
+            path,
+            output,
+            release,
+            extra_natives,
+            offline,
+        } => commands::pack::run(path, output, release, extra_natives, offline),
     }
 }

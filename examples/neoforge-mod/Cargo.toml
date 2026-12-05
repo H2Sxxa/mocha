@@ -1,0 +1,17 @@
+[package]
+name = "mocha-neoforge-mod-example"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "mocha_demo_mod"
+crate-type = ["cdylib"]
+
+[package.metadata.mocha]
+resources = "resources"
+bundle_native = true
+
+[dependencies]
+mocha-bytecode.workspace = true
+mocha-jvm.workspace = true

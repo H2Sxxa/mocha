@@ -160,8 +160,16 @@ pub(crate) fn expand_jvm_inject(args: InjectArgs, function: ItemFn) -> syn::Resu
     let (jvm_fn, native_registrars) =
         crate::jvm::expand_jvm_fn_with_natives(function, bridge_class)?;
 
+    let auto_inject = crate::parse::emit_auto_submit(
+        &rt,
+        &format!("jvm_inject_{ident_text}"),
+        quote!(#rt::__private::AutoItem::Inject(#spec_ident)),
+    );
+
     Ok(quote! {
         #jvm_fn
+
+        #auto_inject
 
         #[doc(hidden)]
         #visibility fn #spec_ident() -> #rt::InjectHook {
@@ -239,8 +247,16 @@ pub(crate) fn expand_inject(args: InjectArgs, function: ItemFn) -> syn::Result<T
         function,
     )?;
 
+    let auto_inject = crate::parse::emit_auto_submit(
+        &rt,
+        &format!("inject_{ident_text}"),
+        quote!(#rt::__private::AutoItem::Inject(#spec_ident)),
+    );
+
     Ok(quote! {
         #native_tokens
+
+        #auto_inject
 
         #[doc(hidden)]
         #visibility fn #spec_ident() -> #rt::InjectHook {

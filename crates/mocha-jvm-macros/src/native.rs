@@ -162,8 +162,16 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
         }),
     };
 
+    let auto_submit = crate::parse::emit_auto_submit(
+        &rt,
+        &format!("native_{ident}"),
+        quote!(#rt::__private::AutoItem::Native(#register_ident)),
+    );
+
     let expanded = quote! {
         #function
+
+        #auto_submit
 
         #[allow(improper_ctypes_definitions, clippy::too_many_arguments)]
         unsafe extern "system" fn #thunk_ident(

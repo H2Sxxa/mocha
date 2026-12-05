@@ -10,6 +10,7 @@ members = [
     "crates/mocha-jvm",
     "crates/mocha-plugin-macros",
     "crates/mocha-plugin-sdk",
+    "examples/neoforge-mod",
     "examples/plugin-template",
     "plugins/asm",
     "plugins/mixin",

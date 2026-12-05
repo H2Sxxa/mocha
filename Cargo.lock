@@ -379,6 +379,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "libloading",
+ "mocha-bytecode",
  "mocha-core",
  "mocha-plugin-abi",
  "serde",
@@ -430,6 +431,14 @@ dependencies = [
  "ristretto_classfile",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "mocha-neoforge-mod-example"
+version = "0.1.0"
+dependencies = [
+ "mocha-bytecode",
+ "mocha-jvm",
 ]
 
 [[package]]

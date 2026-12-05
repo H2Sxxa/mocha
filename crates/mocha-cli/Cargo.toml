@@ -9,6 +9,7 @@ name = "mocha"
 path = "src/main.rs"
 
 [dependencies]
+mocha-bytecode.workspace = true
 mocha-core.workspace = true
 mocha-plugin-abi.workspace = true
 clap.workspace = true

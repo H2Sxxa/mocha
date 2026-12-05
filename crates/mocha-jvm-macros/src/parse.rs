@@ -1,8 +1,40 @@
 use proc_macro2::TokenStream as TokenStream2;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::{
     Expr, ExprLit, GenericArgument, ItemFn, Lit, LitStr, PathArguments, ReturnType, Type,
 };
+
+/// Emits a zero-allocation, lock-free linker constructor that registers
+/// `item_expr` into `mocha_jvm`'s distributed registry at library load time.
+pub(crate) fn emit_auto_submit(
+    rt: &TokenStream2,
+    tag: &str,
+    item_expr: TokenStream2,
+) -> TokenStream2 {
+    let node_ident = format_ident!("__MOCHA_AUTO_NODE_{tag}");
+    let init_ident = format_ident!("__mocha_auto_init_{tag}");
+    let ctor_ident = format_ident!("__MOCHA_AUTO_CTOR_{tag}");
+    quote! {
+        #[doc(hidden)]
+        #[allow(non_upper_case_globals)]
+        static #node_ident: #rt::__private::RegistryNode =
+            #rt::__private::RegistryNode::new(#item_expr);
+
+        #[doc(hidden)]
+        #[allow(non_snake_case)]
+        extern "C" fn #init_ident() {
+            #rt::__private::submit_registry_node(&#node_ident);
+        }
+
+        #[doc(hidden)]
+        #[used]
+        #[allow(non_upper_case_globals)]
+        #[cfg_attr(target_os = "windows", unsafe(link_section = ".CRT$XCU"))]
+        #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+        #[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
+        static #ctor_ident: extern "C" fn() = #init_ident;
+    }
+}
 
 /// Resolves the runtime crate path (`::mocha_jvm` or `::mocha_plugin_sdk`) based
 /// on the invoking crate's `Cargo.toml` so macros work both standalone with

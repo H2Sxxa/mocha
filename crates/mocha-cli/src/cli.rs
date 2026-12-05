@@ -118,6 +118,29 @@ pub(crate) enum Command {
         #[arg(long)]
         id: Option<String>,
     },
+
+    /// Build a mocha-jvm cdylib crate and package its `.jar` using `[package.metadata.mocha]`.
+    Pack {
+        /// Path to the crate directory or `Cargo.toml` (defaults to current directory).
+        #[arg(default_value = ".")]
+        path: PathBuf,
+
+        /// Override output `.jar` path (overrides `[package.metadata.mocha].output`).
+        #[arg(short = 'o', long)]
+        output: Option<PathBuf>,
+
+        /// Build the native `cdylib` in release mode.
+        #[arg(long)]
+        release: bool,
+
+        /// Bundle extra platform native binaries as `<os>-<arch>=<path>` (repeatable, e.g. `linux-x86_64=libfoo.so`).
+        #[arg(long = "native", value_name = "OS-ARCH=PATH")]
+        extra_natives: Vec<String>,
+
+        /// Pass `--offline` to Cargo.
+        #[arg(long)]
+        offline: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]

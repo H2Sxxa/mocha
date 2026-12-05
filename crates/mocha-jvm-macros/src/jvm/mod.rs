@@ -28,7 +28,7 @@ pub(crate) fn expand_jvm_fn_with_natives(
     bridge_class: Option<String>,
 ) -> syn::Result<(TokenStream2, Vec<Ident>)> {
     let empty_siblings = HashMap::new();
-    expand_jvm_fn_with_siblings(function, &empty_siblings, bridge_class)
+    expand_jvm_fn_with_siblings(function, &empty_siblings, bridge_class, false)
 }
 
 /// Expands `#[mocha_jvm_class("pkg/Helper")] mod helper { ... }` so every
@@ -68,6 +68,13 @@ pub(crate) fn expand_jvm_class(
         let fn_ident = function.sig.ident.clone();
         let fn_name = fn_ident.to_string();
         let (descriptor, return_type) = derive_class_method_descriptor(&function)?;
+        let is_ctor = fn_name == "new";
+        if is_ctor && return_type != JvmValType::Void {
+            return Err(syn::Error::new_spanned(
+                &function.sig.output,
+                "#[mocha_jvm_class] constructor `fn new(...)` must return `()`",
+            ));
+        }
         siblings.insert(
             fn_name.clone(),
             SiblingMethod {
@@ -76,31 +83,59 @@ pub(crate) fn expand_jvm_class(
                 return_type,
             },
         );
-        method_entries.push((fn_ident, fn_name, descriptor, return_type, method_annotations));
-        functions.push(function);
+        method_entries.push((
+            fn_ident,
+            fn_name,
+            descriptor,
+            return_type,
+            method_annotations,
+            is_ctor,
+        ));
+        functions.push((function, is_ctor));
     }
 
     let mut expanded_fns = Vec::with_capacity(functions.len());
-    for function in functions {
-        let (tokens, _) = expand_jvm_fn_with_siblings(function, &siblings, None)?;
+    for (function, is_ctor) in functions {
+        let (tokens, _) = expand_jvm_fn_with_siblings(function, &siblings, None, is_ctor)?;
         expanded_fns.push(tokens);
     }
 
-    let method_registrations =
-        method_entries
-            .iter()
-            .map(|(ident, name, descriptor, _, method_annotations)| {
+    let method_registrations = method_entries.iter().map(
+        |(ident, name, descriptor, ret_ty, method_annotations, is_ctor)| {
+            if *is_ctor {
                 quote! {
                     .method(
-                        ::mocha_bytecode::MethodSpec::public_static(#name, #descriptor)
+                        ::mocha_bytecode::MethodSpec::public_instance("<init>", #descriptor)
                             #(#method_annotations)*
                             .code(self::#ident()),
                     )
                 }
-            });
+            } else {
+                let code_expr = if *ret_ty == JvmValType::Void {
+                    quote! {{
+                        let mut __method_code = self::#ident();
+                        __method_code.return_void();
+                        __method_code
+                    }}
+                } else {
+                    quote!(self::#ident())
+                };
+                quote! {
+                    .method(
+                        ::mocha_bytecode::MethodSpec::public_static(#name, #descriptor)
+                            #(#method_annotations)*
+                            .code(#code_expr),
+                    )
+                }
+            }
+        },
+    );
 
     let rt = crate::parse::runtime_crate();
-    let method_emitters = method_entries.iter().map(|(_, name, descriptor, ret_ty, _)| {
+    let method_emitters = method_entries
+        .iter()
+        .filter(|(_, _, _, _, _, is_ctor)| !*is_ctor)
+        .map(|(_, name, descriptor, ret_ty, _, _)| {
         let emit_ident = quote::format_ident!("__mocha_emit_{name}");
         let ret_kind = ret_ty.java_value_kind_tokens();
         quote! {
@@ -118,8 +153,15 @@ pub(crate) fn expand_jvm_class(
     let vis = &module.vis;
     let mod_ident = &module.ident;
     let mod_attrs = &module.attrs;
+    let auto_class = crate::parse::emit_auto_submit(
+        &rt,
+        &format!("jvm_class_{mod_ident}"),
+        quote!(#rt::__private::AutoItem::JvmClass(#mod_ident::class_builder)),
+    );
 
     Ok(quote! {
+        #auto_class
+
         #(#mod_attrs)*
         #vis mod #mod_ident {
             pub const CLASS_NAME: &str = #internal_name;
@@ -177,6 +219,7 @@ fn expand_jvm_fn_with_siblings(
     function: ItemFn,
     siblings: &HashMap<String, SiblingMethod>,
     bridge_class: Option<String>,
+    is_instance: bool,
 ) -> syn::Result<(TokenStream2, Vec<Ident>)> {
     let vis = &function.vis;
     let ident = &function.sig.ident;
@@ -184,7 +227,7 @@ fn expand_jvm_fn_with_siblings(
     let mut bindings = HashMap::new();
     let mut rust_params = Vec::new();
     let mut jvm_arg_index = 0usize;
-    let mut next_local = 0u16;
+    let mut next_local = u16::from(is_instance);
 
     for input in &function.sig.inputs {
         let FnArg::Typed(pat_type) = input else {
@@ -250,6 +293,21 @@ fn expand_jvm_fn_with_siblings(
     let lifted_items = lifted.items;
     let registrars = lifted.registrars;
 
+    let ctor_prelude = if is_instance {
+        quote! {
+            __code
+                .load_this()
+                .invoke_special("java/lang/Object", "<init>", "()V");
+        }
+    } else {
+        quote!()
+    };
+    let ctor_epilogue = if is_instance {
+        quote! { __code.return_void(); }
+    } else {
+        quote!()
+    };
+
     Ok((
         quote! {
             #(#lifted_items)*
@@ -257,7 +315,9 @@ fn expand_jvm_fn_with_siblings(
             #[allow(unused_variables)]
             #vis fn #ident(#(#rust_params),*) -> ::mocha_bytecode::CodeBuilder {
                 let mut __code = ::mocha_bytecode::CodeBuilder::new();
+                #ctor_prelude
                 #(#ops)*
+                #ctor_epilogue
                 __code
             }
         },

@@ -387,8 +387,32 @@ impl<'a> Translator<'a> {
                     )),
                 };
             }
-            self.emit_expr(left)?;
-            self.emit_expr(right)?;
+            let lty = self.emit_expr(left)?;
+            let rty = self.emit_expr(right)?;
+            let cmp_ty = if lty == JvmValType::Dynamic { rty } else { lty };
+            if matches!(
+                cmp_ty,
+                JvmValType::Long | JvmValType::Float | JvmValType::Double
+            ) {
+                match cmp_ty {
+                    JvmValType::Long => self.ops.push(quote! { __code.lcmp(); }),
+                    JvmValType::Float => self.ops.push(quote! { __code.fcmpl(); }),
+                    JvmValType::Double => self.ops.push(quote! { __code.dcmpl(); }),
+                    _ => unreachable!(),
+                }
+                return match op {
+                    BinOp::Eq(_) => Ok(quote!(::mocha_bytecode::BranchOp::Ne)),
+                    BinOp::Ne(_) => Ok(quote!(::mocha_bytecode::BranchOp::Eq)),
+                    BinOp::Lt(_) => Ok(quote!(::mocha_bytecode::BranchOp::Ge)),
+                    BinOp::Le(_) => Ok(quote!(::mocha_bytecode::BranchOp::Gt)),
+                    BinOp::Gt(_) => Ok(quote!(::mocha_bytecode::BranchOp::Le)),
+                    BinOp::Ge(_) => Ok(quote!(::mocha_bytecode::BranchOp::Lt)),
+                    _ => Err(syn::Error::new_spanned(
+                        cond,
+                        "unsupported comparison operator in #[mocha_jvm] condition",
+                    )),
+                };
+            }
             return match op {
                 BinOp::Eq(_) => Ok(quote!(::mocha_bytecode::BranchOp::ICmpNe)),
                 BinOp::Ne(_) => Ok(quote!(::mocha_bytecode::BranchOp::ICmpEq)),

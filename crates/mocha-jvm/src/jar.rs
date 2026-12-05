@@ -62,15 +62,22 @@ impl JvmJarBuilder {
         self
     }
 
-    /// Synthesizes and adds all native bridge classes recorded in `manifest`.
-    /// When `library_name` is `Some("my_lib")`, each bridge class emits
-    /// `static { System.loadLibrary("my_lib"); }` in `<clinit>`.
+    /// Synthesizes and adds all native bridge classes recorded in `manifest`
+    /// (plus the self-extracting `NativeLoader` class when `library_name` is `Some`).
     pub fn add_native_manifest(
         mut self,
         manifest: &NativeManifest,
         library_name: Option<&str>,
     ) -> Result<Self, JarError> {
-        for bridge in manifest.build_bridge_classes(library_name) {
+        let bridges = manifest.build_bridge_classes(library_name);
+        if !bridges.is_empty()
+            && let Some(lib) = library_name
+        {
+            self.inner = self
+                .inner
+                .add_class(crate::loader::build_native_loader_class(lib))?;
+        }
+        for bridge in bridges {
             self.inner = self.inner.add_class(bridge)?;
         }
         Ok(self)
