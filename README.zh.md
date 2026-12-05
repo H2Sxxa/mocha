@@ -130,7 +130,7 @@ cargo build -p mocha-cli -p mocha-agent
 
 ## 文档导航
 
-- [独立混编指南（`mocha-jvm`）](docs/jvm/README.md) — 4 步教程：`mocha_jvm::export!()`、`mocha pack`、`#[mocha_annotation]`、`extends`/`implements` 与离线 AOT 注入
+- [独立混编指南（`mocha-jvm`）](docs/jvm/README.md) — 5 步教程：`mocha_jvm::export!()`、`mocha pack`、`#[mocha_annotation]`、`extends`/`implements`、与 `.java` 双向混编及离线 AOT 注入
 - [插件开发指南（`mocha-plugin-sdk`）](docs/plugin/README.md) — 5 步教程：`mocha-agent` 插件、`Engine`、`Module` 与 `plugins/mixin`
 - [NeoForge 混编模组示例](examples/neoforge-mod/README.md) — 零 `javac` 的 NeoForge 1.21+ 完整示例
 - [Getting Started](docs/getting-started.md) — 构建、CLI 命令、探测 JVM、Launch 与 Attach

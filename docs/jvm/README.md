@@ -26,7 +26,8 @@ Both crates share the exact same authoring macros (`#[mocha_native]`,
 
 ## Steps
 
-1. [Setup, `#[mocha_native]` & `JNI_OnLoad`](01-setup-and-jni.md) — configure `cdylib` + `rlib`, write panic-safe JNI handlers, and bind them with `mocha_jni_onload!`.
-2. [Zero-JNI Bytecode & `#[mocha_shared]`](02-hybrid-bytecode.md) — compile hot paths to JVM bytecode (`#[mocha_jvm_class]`, `#[mocha_java]`) and share lock-free off-heap state (`#[mocha_shared]`).
-3. [JAR Packaging & Offline AOT Injection](03-jar-and-aot-inject.md) — package standalone `.jar`s with `JvmJarBuilder`, and AOT-patch existing `.jar`s with `#[mocha_jvm_inject]` / `#[mocha_inject]` + inline `native!(...)`.
-4. [Migrating to Mocha Agent](04-migrating-to-agent.md) — switch the exact same code to dynamic startup/attach hot-patching when needed.
+1. [Setup, `#[mocha_native]` & `mocha_jvm::export!()`](01-setup-and-jni.md) — configure `cdylib` + `[package.metadata.mocha]`, write panic-safe JNI handlers, and auto-export `JNI_OnLoad` + `mocha pack`.
+2. [Zero-JNI Bytecode, `#[mocha_annotation]` & `#[mocha_shared]`](02-hybrid-bytecode.md) — compile hot paths to JVM bytecode (`#[mocha_jvm_class]` with `extends`/`implements`/`new()`/`&self`), typed annotations, and off-heap shared state.
+3. [`mocha pack`, Multi-Platform Fat JARs & Offline AOT Injection](03-jar-and-aot-inject.md) — one-command self-extracting `.jar` packaging, `--native` multi-platform merging, and offline AOT patching.
+4. [Mixing Rust with Existing `.java` Sources](04-java-interop.md) — two-way interop between `.java` and `mocha-jvm`, Gradle integration, and `IClassTransformer` / `ClassFileTransformer` runtime hooks.
+5. [Migrating to Mocha Agent](05-migrating-to-agent.md) — switch the exact same code to dynamic startup/attach hot-patching when needed.

@@ -1,4 +1,4 @@
-# Step 4: Migrating to Mocha Agent
+# Step 5: Migrating to Mocha Agent
 
 If your project later needs **startup `-agentpath` injection** or **live JVMTI
 Attach** (without modifying `.jar` files on disk), you do **not** need to

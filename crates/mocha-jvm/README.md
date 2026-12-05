@@ -86,7 +86,7 @@ complete runnable NeoForge 1.21+ hybrid mod.
 
 ## Full Guide & Migrating to Mocha Agent
 
-- Full 4-step walkthrough: [Standalone Rust ↔ JVM Guide](../../docs/jvm/README.md).
+- Full 5-step walkthrough (including `.java` / Gradle interop): [Standalone Rust ↔ JVM Guide](../../docs/jvm/README.md).
 - Need runtime `-agentpath` startup or live JVMTI Attach? Keep your exact same
   `#[mocha_native]`, `#[mocha_shared]`, `#[mocha_jvm_class]`, `#[mocha_inject]`,
   and `#[mocha_jvm_inject]` code and depend on [`mocha-plugin-sdk`](../mocha-plugin-sdk/README.md).

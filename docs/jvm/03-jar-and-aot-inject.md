@@ -84,4 +84,4 @@ pub fn transform(class_bytes: Vec<u8>) -> Result<Vec<u8>, mocha_jvm::NativeError
 }
 ```
 
-Next: [Step 4: Migrating to Mocha Agent](04-migrating-to-agent.md).
+Next: [Step 4: Mixing Rust with Existing `.java` Sources](04-java-interop.md).
