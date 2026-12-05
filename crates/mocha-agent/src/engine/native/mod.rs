@@ -56,7 +56,7 @@ impl EngineFactory for NativeEngineFactory {
                 stage.id
             ));
         }
-        let hierarchy = crate::query::observed_hierarchy();
+        let hierarchy = crate::builtins::query::observed_hierarchy();
         {
             let mut known = hierarchy
                 .write()

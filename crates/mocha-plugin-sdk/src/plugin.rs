@@ -39,6 +39,16 @@ impl<'a> PluginContext<'a> {
         HostClient::from_host(self.host)
     }
 
+    /// Returns a typed shortcut client for the built-in `mocha/runtime` module.
+    pub fn runtime(&self) -> crate::RuntimeClient<'a> {
+        self.client().runtime()
+    }
+
+    /// Returns a typed shortcut client for the built-in `mocha/query` module.
+    pub fn query(&self) -> crate::QueryClient<'a> {
+        self.client().query()
+    }
+
     /// Logs an error through the host agent.
     pub fn log_error(&self, error: &NativeError) {
         self.client().log_error(&error.to_string());

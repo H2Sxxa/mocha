@@ -1,6 +1,7 @@
 mod apply;
 mod attach;
 mod bootstrap;
+mod builtins;
 mod control;
 mod engine;
 mod error;
@@ -13,7 +14,6 @@ mod native;
 mod pipeline;
 mod plugin;
 mod provision;
-mod query;
 mod startup;
 mod state;
 

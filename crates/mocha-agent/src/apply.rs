@@ -237,7 +237,6 @@ unsafe fn loaded_class_index(
     for &class in loaded.as_slice() {
         // SAFETY: `jvmti` is live and `class` comes from `loaded`.
         let signature = unsafe { jvmti::get_class_signature(jvmti, class) }?;
-        crate::query::record_loaded_signature(&signature);
         index
             .entry(signature)
             .and_modify(|slot| *slot = None)

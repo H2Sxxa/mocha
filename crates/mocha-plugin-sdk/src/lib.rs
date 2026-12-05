@@ -9,6 +9,7 @@
 //! - RAII host value management through [`HostClient`], [`ModuleValue`], and
 //!   [`ModuleValueRef`].
 
+mod builtins;
 mod context;
 mod engine;
 mod error;
@@ -18,6 +19,11 @@ mod jvm;
 mod module;
 mod plugin;
 
+pub use builtins::{
+    AgentInfo, ClassQueryRecord, ClassQueryResult, ClassesQueryResult, FieldQueryResult, JvmInfo,
+    MethodQueryResult, ProcessInfo, QueriedClassEntry, QueriedField, QueriedFieldMatch,
+    QueriedMethod, QueriedMethodMatch, QueryClient, RuntimeClient, RuntimeInfo,
+};
 pub use context::NativeContext;
 pub use engine::{
     Engine, EngineContext, StageAssets, StageInfo, TransformRequest, engine_provider,

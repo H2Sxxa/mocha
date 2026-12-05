@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::{
-    index::{ClassRecord, index, lookup, normalize},
+    index::{self, ClassRecord, lookup, normalize},
     request::QueryRequest,
 };
 
@@ -97,7 +97,7 @@ pub(super) fn field(request: &QueryRequest) -> Result<String, String> {
 }
 
 pub(super) fn classes() -> Result<String, String> {
-    let classes = index().classes()?;
+    let classes = index::classes()?;
     Ok(json!({
         "classes": classes
             .iter()

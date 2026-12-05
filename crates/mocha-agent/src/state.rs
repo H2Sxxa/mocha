@@ -38,6 +38,10 @@ pub(crate) fn is_startup_mode() -> bool {
     STARTUP.get().is_some()
 }
 
+pub(crate) fn primary_jvmti() -> Option<JvmtiEnv> {
+    PRIMARY_JVMTI.get().map(|&ptr| ptr as JvmtiEnv)
+}
+
 pub(crate) fn agent_mode() -> &'static str {
     if is_startup_mode() {
         "startup"

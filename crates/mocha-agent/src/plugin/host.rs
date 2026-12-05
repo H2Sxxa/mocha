@@ -1,9 +1,9 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ffi::c_void,
     path::PathBuf,
     sync::{
-        Arc, Mutex, OnceLock, RwLock,
+        Arc, OnceLock, RwLock,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -28,7 +28,6 @@ use super::{
 pub(super) struct PluginHostState {
     pub(super) modules: RwLock<ModuleRegistry>,
     pub(super) engines: RwLock<Vec<EngineRegistration>>,
-    error: Mutex<Option<String>>,
     host_api: usize,
     java_vm: AtomicUsize,
 }
@@ -38,20 +37,18 @@ impl PluginHostState {
         Self {
             modules: RwLock::new(ModuleRegistry::new()),
             engines: RwLock::new(Vec::new()),
-            error: Mutex::new(None),
             host_api: 0,
             java_vm: AtomicUsize::new(0),
         }
     }
 
     pub(super) fn set_error(&self, message: impl Into<String>) {
-        if let Ok(mut error) = self.error.lock() {
-            *error = Some(message.into());
-        }
+        let message = message.into();
+        LAST_HOST_ERROR.with(|slot| *slot.borrow_mut() = Some(message));
     }
 
     pub(super) fn take_error(&self) -> Option<String> {
-        self.error.lock().ok().and_then(|mut error| error.take())
+        LAST_HOST_ERROR.with(|slot| slot.borrow_mut().take())
     }
 
     pub(super) fn host_api(&self) -> *const MochaHostApi {
@@ -67,7 +64,7 @@ pub struct PluginHost {
     state: Box<PluginHostState>,
     host_api: Box<MochaHostApi>,
     _libraries: Vec<Library>,
-    shutdowns: Mutex<Vec<PluginShutdownFn>>,
+    shutdowns: OnceLock<Vec<PluginShutdownFn>>,
     paths: Vec<PathBuf>,
 }
 
@@ -80,6 +77,7 @@ static PLUGIN_HOST: OnceLock<Result<Arc<PluginHost>, String>> = OnceLock::new();
 
 thread_local! {
     static CURRENT_JNI_ENV: Cell<usize> = const { Cell::new(0) };
+    static LAST_HOST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 pub(super) struct JniEnvScope {
@@ -177,7 +175,7 @@ impl PluginHost {
             state,
             host_api,
             _libraries: libraries,
-            shutdowns: Mutex::new(Vec::new()),
+            shutdowns: OnceLock::new(),
             paths: paths.to_vec(),
         });
         let mut initialized_shutdowns: Vec<PluginShutdownFn> = Vec::new();
@@ -198,11 +196,7 @@ impl PluginHost {
                 initialized_shutdowns.push(shutdown);
             }
         }
-        *host
-            .shutdowns
-            .lock()
-            .map_err(|_| "plugin shutdown registry lock was poisoned".to_string())? =
-            initialized_shutdowns;
+        let _ = host.shutdowns.set(initialized_shutdowns);
 
         validate_capabilities(&host, &descriptors)?;
         Ok(host)
@@ -251,26 +245,27 @@ fn register_builtin_modules(
     state: &PluginHostState,
     host_api: &MochaHostApi,
 ) -> Result<(), String> {
-    let provider = crate::query::provider();
     let mut modules = state
         .modules
         .write()
         .map_err(|_| "module registry lock was poisoned".to_string())?;
-    let reserved = modules.reserve(&provider)?;
-    let mut context = module_context(host_api as *const MochaHostApi, std::ptr::null_mut());
-    context.jni_env = current_jni_env();
-    let instance = match provider.create {
-        Some(create) => unsafe { create(&context) },
-        None => std::ptr::null_mut(),
-    };
-    modules.complete(reserved, instance);
+    for provider in crate::builtins::providers() {
+        let reserved = modules.reserve(&provider)?;
+        let mut context = module_context(host_api as *const MochaHostApi, std::ptr::null_mut());
+        context.jni_env = current_jni_env();
+        let instance = match provider.create {
+            Some(create) => unsafe { create(&context) },
+            None => std::ptr::null_mut(),
+        };
+        modules.complete(reserved, instance);
+    }
     Ok(())
 }
 
 impl Drop for PluginHost {
     fn drop(&mut self) {
-        if let Ok(shutdowns) = self.shutdowns.lock() {
-            for shutdown in shutdowns.iter() {
+        if let Some(shutdowns) = self.shutdowns.get() {
+            for shutdown in shutdowns {
                 unsafe { shutdown() };
             }
         }

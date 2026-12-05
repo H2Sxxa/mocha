@@ -130,37 +130,27 @@ unsafe fn transform_in_hook(
         return Ok(());
     }
 
-    let class_name = unsafe { CStr::from_ptr(name) }
-        .to_string_lossy()
-        .into_owned();
+    let class_name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
     let original = unsafe { std::slice::from_raw_parts(class_data, class_data_len as usize) };
     let loader_id = loader as usize as u64;
-    if crate::plugin::has_loaded_plugins() {
-        crate::query::record(
-            &class_name,
-            loader_id,
-            mocha_core::classfile::parse_class_file(original).ok(),
-        );
-    } else {
-        crate::query::record_hierarchy(
-            &class_name,
-            loader_id,
-            mocha_core::classfile::parse_class_hierarchy(original).ok(),
-        );
-    }
-    let pipeline = pipeline_slot()
-        .read()
-        .map_err(|_| "pipeline lock was poisoned".to_string())?
-        .clone();
-    let Some(pipeline) = pipeline else {
-        return Ok(());
+    crate::builtins::query::record_hierarchy(
+        mocha_core::classfile::parse_class_hierarchy(original).ok(),
+    );
+    let pipeline = {
+        let guard = pipeline_slot()
+            .read()
+            .map_err(|_| "pipeline lock was poisoned".to_string())?;
+        let Some(pipeline) = guard.as_ref() else {
+            return Ok(());
+        };
+        if !pipeline.matches(class_name.as_ref()) {
+            return Ok(());
+        }
+        Arc::clone(pipeline)
     };
-    if !pipeline.matches(&class_name) {
-        return Ok(());
-    }
     HOOK_HITS.fetch_add(1, Ordering::SeqCst);
 
-    let output = match pipeline.transform(&class_name, loader_id, jni_env, original) {
+    let output = match pipeline.transform(class_name.as_ref(), loader_id, jni_env, original) {
         Ok(Some(output)) => output,
         Ok(None) => return Ok(()),
         Err(error) => {
@@ -174,6 +164,7 @@ unsafe fn transform_in_hook(
     if output == original {
         return Ok(());
     }
+    crate::builtins::query::invalidate(class_name.as_ref());
 
     let output_len = i32::try_from(output.len())
         .map_err(|_| "transformed class exceeds the JVMTI size limit".to_string())?;

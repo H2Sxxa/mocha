@@ -196,6 +196,16 @@ impl<'a> HostClient<'a> {
         self.host
     }
 
+    /// Returns a typed shortcut client for the built-in `mocha/runtime` module.
+    pub fn runtime(&self) -> crate::RuntimeClient<'a> {
+        crate::RuntimeClient::new(*self)
+    }
+
+    /// Returns a typed shortcut client for the built-in `mocha/query` module.
+    pub fn query(&self) -> crate::QueryClient<'a> {
+        crate::QueryClient::new(*self)
+    }
+
     /// Logs an error message through the host agent.
     pub fn log_error(&self, message: &str) {
         let Some(log) = self.host.log else {

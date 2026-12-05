@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -16,6 +16,7 @@ pub struct Pipeline {
     provisions: Vec<ProvisionedClass>,
     replacements: HashMap<String, Arc<[u8]>>,
     target_names: BTreeSet<String>,
+    target_lookup: HashSet<String>,
     open_targets: bool,
 }
 
@@ -68,22 +69,20 @@ impl Pipeline {
             .map(|class| (class.internal_name.clone(), Arc::clone(&class.bytes)))
             .collect::<HashMap<_, _>>();
         target_names.extend(replacements.keys().cloned());
+        let target_lookup = target_names.iter().cloned().collect::<HashSet<_>>();
 
         Ok(Self {
             stages,
             provisions,
             replacements,
             target_names,
+            target_lookup,
             open_targets,
         })
     }
 
     pub fn matches(&self, class_name: &str) -> bool {
-        self.replacements.contains_key(class_name)
-            || self
-                .stages
-                .iter()
-                .any(|stage| stage.targets.matches(class_name))
+        self.open_targets || self.target_lookup.contains(class_name)
     }
 
     pub fn transform(
