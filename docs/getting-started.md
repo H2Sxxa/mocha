@@ -86,6 +86,21 @@ mocha -p target/debug/mocha_plugin_template.dll \
 mocha -p target/debug/my_plugin.dll launch -- -jar app.jar
 ```
 
+## Pack a Standalone `mocha-jvm` JAR
+
+Build a `mocha-jvm` `cdylib` crate and package its synthesized `.class` files,
+`[package.metadata.mocha].resources`, and optional self-extracting native
+library into a single `.jar` (no `mocha-agent` required at runtime):
+
+```sh
+mocha pack examples/neoforge-mod --release
+
+# Merge extra platform native libraries into a multi-platform Fat JAR:
+mocha pack examples/neoforge-mod --release \
+  --native linux-x86_64=libmocha_demo_mod.so \
+  --native macos-aarch64=libmocha_demo_mod.dylib
+```
+
 ## Scaffold a New Plugin
 
 ```sh

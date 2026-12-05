@@ -136,6 +136,7 @@ cargo build -p mocha-cli -p mocha-agent
 - [Getting Started](docs/getting-started.md) — 构建、CLI 命令、探测 JVM、Launch 与 Attach
 - [Architecture](docs/architecture.md) — Workspace 分层、Agent DAG、执行链路与版本契约
 - [Patch Packages 指南](docs/patch/README.md) — 3 步指南：`mocha.patch/v1`、`.chocolate` 说明、`PatchBuilder` 程序化生成与 `native` 字节码 DSL
+- [Cookbook 实用配方](docs/cookbook/README.md) — Access Widening、`QueryClient` / `RuntimeClient` 与 `plugins/mixin` 专题用法
 - [Plugins & Host ABI](docs/plugins.md) — 插件加载、C ABI v1 与内置 `mocha/query` / `mocha/runtime` 模块
 - [Backends](docs/backends.md) — JVM 探测、Native Agent、栈映射重算与 JDWP
 - Crate 说明：[`mocha-jvm`](crates/mocha-jvm/README.md) | [`mocha-plugin-sdk`](crates/mocha-plugin-sdk/README.md)

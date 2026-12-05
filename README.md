@@ -161,6 +161,7 @@ cargo build -p mocha-cli -p mocha-agent
 - [Getting Started](docs/getting-started.md) — build, CLI commands, discovery, launch, and attach
 - [Architecture](docs/architecture.md) — workspace crates, layered agent DAG, execution paths, and versioned contracts
 - [Patch Packages Guide](docs/patch/README.md) — 3-step guide for `mocha.patch/v1`, `.chocolate` files, `PatchBuilder` / `PluginPackageBuilder`, and the `native` bytecode DSL
+- [Cookbook](docs/cookbook/README.md) — focused recipes for Access Widening, `QueryClient` / `RuntimeClient`, and `plugins/mixin`
 - [Plugins & Host ABI](docs/plugins.md) — plugin loading, C ABI v1, and built-in `mocha/query` & `mocha/runtime` modules
 - [Backends](docs/backends.md) — discovery, native-agent startup/attach, stack-map recomputation, and JDWP
 - Crate READMEs: [`mocha-jvm`](crates/mocha-jvm/README.md) | [`mocha-plugin-sdk`](crates/mocha-plugin-sdk/README.md)
