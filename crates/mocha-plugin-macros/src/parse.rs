@@ -87,10 +87,6 @@ pub(crate) fn result_value_type(ty: &Type) -> Option<&Type> {
     }
 }
 
-pub(crate) fn is_native_context(ty: &Type) -> bool {
-    reference_path(ty, "NativeContext")
-}
-
 pub(crate) fn reference_path(ty: &Type, name: &str) -> bool {
     let Type::Reference(reference) = ty else {
         return false;

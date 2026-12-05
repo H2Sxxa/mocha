@@ -1,0 +1,131 @@
+mod inject;
+mod java;
+mod jvm;
+mod native;
+mod parse;
+mod shared;
+
+use proc_macro::TokenStream;
+use syn::{ItemFn, ItemMod, ItemStruct, ItemTrait, LitStr, parse_macro_input};
+
+#[proc_macro_attribute]
+pub fn mocha_native(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attribute as native::NativeArgs);
+    let function = parse_macro_input!(item as ItemFn);
+    match native::expand_native(args, function) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+#[proc_macro]
+pub fn register_natives(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as native::RegisterNativesInput);
+    match native::expand_register_natives(input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Compiles a Rust function at build time into a zero-JNI
+/// `mocha_bytecode::CodeBuilder` builder function.
+///
+/// Normal parameters map to JVM method arguments (`load_arg`); parameters marked
+/// with `#[rust]` remain Rust builder arguments embedded as JVM constants.
+#[proc_macro_attribute]
+pub fn mocha_jvm(_attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let function = parse_macro_input!(item as ItemFn);
+    match jvm::expand_jvm_fn(function) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Compiles a Rust function into zero-JNI JVM bytecode and weaves it directly
+/// into a target JVM method. Supports inline `native!(...)` blocks and
+/// `at = "overwrite"`. Register via [`register_injects!`] or collect for
+/// offline JAR patching via [`inject_hooks!`].
+#[proc_macro_attribute]
+pub fn mocha_jvm_inject(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attribute as inject::InjectArgs);
+    let function = parse_macro_input!(item as ItemFn);
+    match inject::expand_jvm_inject(args, function) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Compiles an inline Rust module into a pure-JVM helper class (`ClassBuilder`),
+/// allowing sibling functions in the module to call each other directly via
+/// `invokestatic` with zero JNI overhead.
+#[proc_macro_attribute]
+pub fn mocha_jvm_class(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let class_name = parse_macro_input!(attribute as LitStr);
+    let module = parse_macro_input!(item as ItemMod);
+    match jvm::expand_jvm_class(class_name, module) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Declares reusable, cross-module Java method and field bindings (with optional
+/// access widening) on a `trait` for use inside `#[mocha_jvm]`,
+/// `#[mocha_jvm_class]`, and `#[mocha_jvm_inject]`.
+#[proc_macro_attribute]
+pub fn mocha_java(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attribute as java::JavaClassArgs);
+    let item = parse_macro_input!(item as ItemTrait);
+    match java::expand_java_binding(args, item) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Declares a Rust native hook and its target bytecode injection site in one
+/// attribute. Register via [`register_injects!`] or collect for offline JAR
+/// patching via [`inject_hooks!`].
+#[proc_macro_attribute]
+pub fn mocha_inject(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attribute as inject::InjectArgs);
+    let function = parse_macro_input!(item as ItemFn);
+    match inject::expand_inject(args, function) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Declares a zero-JNI shared state struct backed by aligned off-heap memory
+/// (`SharedState`) and generates a companion JVM class with typed static
+/// getters and setters.
+#[proc_macro_attribute]
+pub fn mocha_shared(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attribute as shared::SharedArgs);
+    let item = parse_macro_input!(item as ItemStruct);
+    match shared::expand_shared(args, item) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Registers one or more [`mocha_inject`] / [`mocha_jvm_inject`] handlers with
+/// a Mocha `PluginContext`.
+#[proc_macro]
+pub fn register_injects(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as inject::RegisterInjectsInput);
+    match inject::expand_register_injects(input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Collects one or more [`mocha_inject`] / [`mocha_jvm_inject`] handlers into
+/// a `Vec<InjectHook>` for offline JAR patching (`JarBuilder`) or standalone
+/// `JNI_OnLoad` registration.
+#[proc_macro]
+pub fn inject_hooks(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as inject::CollectInjectsInput);
+    match inject::expand_collect_injects(input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}

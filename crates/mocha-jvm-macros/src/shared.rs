@@ -145,12 +145,12 @@ impl FieldKind {
         }
     }
 
-    fn java_value_kind(self) -> TokenStream2 {
+    fn java_value_kind(self, rt: &TokenStream2) -> TokenStream2 {
         match self {
-            Self::Bool | Self::I32 => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Int),
-            Self::F32 => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Float),
-            Self::I64 => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Long),
-            Self::F64 => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Double),
+            Self::Bool | Self::I32 => quote!(#rt::__private::JavaValueKind::Int),
+            Self::F32 => quote!(#rt::__private::JavaValueKind::Float),
+            Self::I64 => quote!(#rt::__private::JavaValueKind::Long),
+            Self::F64 => quote!(#rt::__private::JavaValueKind::Double),
         }
     }
 
@@ -248,6 +248,7 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
     };
 
     let vis = &item.vis;
+    let rt = crate::parse::runtime_crate();
     let struct_ident = &item.ident;
     let attrs = &item.attrs;
 
@@ -276,7 +277,7 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
         let setter_desc = kind.jvm_setter_descriptor();
         let emit_get_ident = format_ident!("__mocha_emit_{field_name}");
         let emit_set_ident = format_ident!("__mocha_emit_set_{field_name}");
-        let get_kind = kind.java_value_kind();
+        let get_kind = kind.java_value_kind(&rt);
 
         rust_accessors.push(quote! {
             pub fn #field_ident() -> #rust_ty {
@@ -291,7 +292,7 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
             #[allow(dead_code, non_snake_case)]
             pub fn #emit_get_ident(
                 code: &mut ::mocha_bytecode::CodeBuilder,
-            ) -> ::mocha_plugin_sdk::__private::JavaValueKind {
+            ) -> #rt::__private::JavaValueKind {
                 code.invoke_static(Self::CLASS_NAME, #field_name, #getter_desc);
                 #get_kind
             }
@@ -300,9 +301,9 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
             #[allow(dead_code, non_snake_case)]
             pub fn #emit_set_ident(
                 code: &mut ::mocha_bytecode::CodeBuilder,
-            ) -> ::mocha_plugin_sdk::__private::JavaValueKind {
+            ) -> #rt::__private::JavaValueKind {
                 code.invoke_static(Self::CLASS_NAME, #setter_name, #setter_desc);
-                ::mocha_plugin_sdk::__private::JavaValueKind::Void
+                #rt::__private::JavaValueKind::Void
             }
         });
 
@@ -333,12 +334,12 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
 
         #[allow(non_snake_case)]
         unsafe extern "system" fn #bind_thunk_ident(
-            env: *mut ::mocha_plugin_sdk::__private::RawJniEnv,
-            _class: ::mocha_plugin_sdk::__private::jobject,
-        ) -> ::mocha_plugin_sdk::__private::jobject {
+            env: *mut #rt::__private::RawJniEnv,
+            _class: #rt::__private::jobject,
+        ) -> #rt::__private::jobject {
             // SAFETY: Called by the JVM from `<clinit>` with a live `JNIEnv`.
             unsafe {
-                ::mocha_plugin_sdk::__private::bind_shared_state_thunk(env, #struct_ident::state())
+                #rt::__private::bind_shared_state_thunk(env, #struct_ident::state())
             }
         }
 
@@ -347,18 +348,19 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
             pub const BYTE_LEN: usize = #total_bytes;
             pub const BIND_METHOD: &'static str = "__mocha_bind";
 
-            /// Returns the process-lifetime [`SharedState`](::mocha_plugin_sdk::SharedState)
-            /// backing this struct.
-            pub fn state() -> ::mocha_plugin_sdk::SharedState {
-                static STATE: ::std::sync::OnceLock<::mocha_plugin_sdk::SharedState> =
+            /// Returns the process-lifetime `SharedState` backing this struct.
+            pub fn state() -> #rt::SharedState {
+                static STATE: ::std::sync::OnceLock<#rt::SharedState> =
                     ::std::sync::OnceLock::new();
-                *STATE.get_or_init(|| ::mocha_plugin_sdk::SharedState::new(Self::BYTE_LEN))
+                *STATE.get_or_init(|| #rt::SharedState::new(Self::BYTE_LEN))
             }
 
-            /// Registers the one-time `<clinit>` native buffer binder with the host.
+            /// Registers the one-time `<clinit>` native buffer binder with any
+            /// [`NativeRegistrar`](mocha_jvm::NativeRegistrar) (`PluginContext`,
+            /// `JniRegistrar`, or `NativeManifest`).
             pub fn register(
-                ctx: &::mocha_plugin_sdk::PluginContext<'_>,
-            ) -> ::std::result::Result<(), ::mocha_plugin_sdk::NativeError> {
+                ctx: &(impl #rt::NativeRegistrar + ?Sized),
+            ) -> ::std::result::Result<(), #rt::NativeError> {
                 // SAFETY: `#bind_thunk_ident` has the exact JNI signature
                 // `()Ljava/nio/ByteBuffer;` and lives for the process lifetime.
                 unsafe {
@@ -372,9 +374,31 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
             }
 
             /// Builds the companion JVM class (`BUF` + `<clinit>` + zero-JNI
-            /// typed getters and setters) for provisioning via `PatchBuilder`.
+            /// typed getters and setters) for Mocha Agent provisioning.
             pub fn class_builder() -> ::mocha_bytecode::ClassBuilder {
+                Self::build_class_with_optional_lib(::core::option::Option::None)
+            }
+
+            /// Builds the companion JVM class for standalone JAR usage, loading
+            /// `library_name` via `System.loadLibrary` in `<clinit>` before
+            /// binding the shared off-heap buffer.
+            pub fn class_builder_with_library(library_name: &str) -> ::mocha_bytecode::ClassBuilder {
+                Self::build_class_with_optional_lib(::core::option::Option::Some(library_name))
+            }
+
+            fn build_class_with_optional_lib(
+                library_name: ::core::option::Option<&str>,
+            ) -> ::mocha_bytecode::ClassBuilder {
                 let mut clinit = ::mocha_bytecode::CodeBuilder::new();
+                if let ::core::option::Option::Some(lib) = library_name {
+                    clinit
+                        .string(lib)
+                        .invoke_static(
+                            "java/lang/System",
+                            "loadLibrary",
+                            "(Ljava/lang/String;)V",
+                        );
+                }
                 clinit
                     .invoke_static(Self::CLASS_NAME, Self::BIND_METHOD, "()Ljava/nio/ByteBuffer;")
                     .put_static(Self::CLASS_NAME, "BUF", "Ljava/nio/ByteBuffer;")

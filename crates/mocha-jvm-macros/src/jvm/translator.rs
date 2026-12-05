@@ -137,8 +137,9 @@ impl<'a> Translator<'a> {
                 if !has_semi && self.expected_return != JvmValType::Void {
                     self.emit_return_for_type(self.expected_return);
                 } else if has_semi && ty == JvmValType::Dynamic {
+                    let rt = crate::parse::runtime_crate();
                     self.ops.push(quote! {
-                        ::mocha_plugin_sdk::__private::emit_pop_for_kind(&mut __code, __last_java_kind);
+                        #rt::__private::emit_pop_for_kind(&mut __code, __last_java_kind);
                     });
                 } else if has_semi && ty != JvmValType::Void {
                     self.ops.push(quote! { __code.pop(); });
@@ -235,8 +236,9 @@ impl<'a> Translator<'a> {
             let arg: Expr = syn::parse2(mac.tokens.clone())?;
             let ty = self.emit_expr(&arg)?;
             if ty == JvmValType::Dynamic {
+                let rt = crate::parse::runtime_crate();
                 self.ops.push(quote! {
-                    ::mocha_plugin_sdk::__private::emit_println_for_kind(&mut __code, __last_java_kind);
+                    #rt::__private::emit_println_for_kind(&mut __code, __last_java_kind);
                 });
             } else {
                 let desc = ty.println_descriptor();

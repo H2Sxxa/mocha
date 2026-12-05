@@ -125,13 +125,33 @@ impl Parse for RegisterInjectsInput {
     }
 }
 
+pub(crate) struct CollectInjectsInput {
+    handlers: Vec<syn::Path>,
+}
+
+impl Parse for CollectInjectsInput {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let handlers = Punctuated::<syn::Path, Token![,]>::parse_terminated(input)?
+            .into_iter()
+            .collect::<Vec<_>>();
+        if handlers.is_empty() {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "inject_hooks! requires at least one handler",
+            ));
+        }
+        Ok(Self { handlers })
+    }
+}
+
 pub(crate) fn expand_jvm_inject(args: InjectArgs, function: ItemFn) -> syn::Result<TokenStream2> {
+    let rt = crate::parse::runtime_crate();
     let ident = function.sig.ident.clone();
     let ident_text = ident.to_string();
     let visibility = function.vis.clone();
     let spec_ident = format_ident!("__mocha_inject_spec_{ident_text}");
 
-    let point_tokens = build_point_tokens(&args)?;
+    let point_tokens = build_point_tokens(&args, &rt)?;
     let target_class = &args.class;
     let target_method = &args.method;
     let target_descriptor = &args.descriptor;
@@ -144,14 +164,14 @@ pub(crate) fn expand_jvm_inject(args: InjectArgs, function: ItemFn) -> syn::Resu
         #jvm_fn
 
         #[doc(hidden)]
-        #visibility fn #spec_ident() -> ::mocha_plugin_sdk::InjectHook {
-            ::mocha_plugin_sdk::InjectHook {
+        #visibility fn #spec_ident() -> #rt::InjectHook {
+            #rt::InjectHook {
                 target_class: ::std::string::String::from(#target_class),
                 target_method: ::std::string::String::from(#target_method),
                 target_descriptor: ::std::string::String::from(#target_descriptor),
                 point: #point_tokens,
                 replace: #replace,
-                action: ::mocha_plugin_sdk::InjectAction::Bytecode {
+                action: #rt::InjectAction::Bytecode {
                     hook_name: #ident_text,
                     build_code: #ident,
                     native_registrars: ::std::vec![#(#native_registrars),*],
@@ -162,13 +182,14 @@ pub(crate) fn expand_jvm_inject(args: InjectArgs, function: ItemFn) -> syn::Resu
 }
 
 pub(crate) fn expand_inject(args: InjectArgs, function: ItemFn) -> syn::Result<TokenStream2> {
+    let rt = crate::parse::runtime_crate();
     let ident = function.sig.ident.clone();
     let ident_text = ident.to_string();
     let visibility = function.vis.clone();
     let register_ident = format_ident!("__mocha_native_register_{ident_text}");
     let spec_ident = format_ident!("__mocha_inject_spec_{ident_text}");
 
-    let point_tokens = build_point_tokens(&args)?;
+    let point_tokens = build_point_tokens(&args, &rt)?;
     let target_class = &args.class;
     let target_method = &args.method;
     let target_descriptor = &args.descriptor;
@@ -222,23 +243,23 @@ pub(crate) fn expand_inject(args: InjectArgs, function: ItemFn) -> syn::Result<T
         #native_tokens
 
         #[doc(hidden)]
-        #visibility fn #spec_ident() -> ::mocha_plugin_sdk::InjectHook {
+        #visibility fn #spec_ident() -> #rt::InjectHook {
             let mut __bridge_desc = ::std::string::String::from("(");
             #(
                 __bridge_desc.push_str(
-                    <#java_parameters as ::mocha_plugin_sdk::JvmType>::DESCRIPTOR,
+                    <#java_parameters as #rt::JvmType>::DESCRIPTOR,
                 );
             )*
             __bridge_desc.push(')');
-            __bridge_desc.push_str(<#value_ty as ::mocha_plugin_sdk::JvmType>::DESCRIPTOR);
+            __bridge_desc.push_str(<#value_ty as #rt::JvmType>::DESCRIPTOR);
 
-            ::mocha_plugin_sdk::InjectHook {
+            #rt::InjectHook {
                 target_class: ::std::string::String::from(#target_class),
                 target_method: ::std::string::String::from(#target_method),
                 target_descriptor: ::std::string::String::from(#target_descriptor),
                 point: #point_tokens,
                 replace: #replace,
-                action: ::mocha_plugin_sdk::InjectAction::NativeBridge {
+                action: #rt::InjectAction::NativeBridge {
                     bridge_class: ::std::string::String::from(#bridge_class),
                     bridge_method: ::std::string::String::from(#bridge_method),
                     bridge_descriptor: __bridge_desc,
@@ -249,6 +270,18 @@ pub(crate) fn expand_inject(args: InjectArgs, function: ItemFn) -> syn::Result<T
             }
         }
     })
+}
+
+pub(crate) fn expand_collect_injects(input: CollectInjectsInput) -> syn::Result<TokenStream2> {
+    let mut specs = Vec::with_capacity(input.handlers.len());
+    for mut handler in input.handlers {
+        let Some(last) = handler.segments.last_mut() else {
+            return Err(syn::Error::new_spanned(handler, "empty handler path"));
+        };
+        last.ident = format_ident!("__mocha_inject_spec_{}", last.ident);
+        specs.push(handler);
+    }
+    Ok(quote!(::std::vec![ #( #specs() ),* ]))
 }
 
 pub(crate) fn expand_register_injects(input: RegisterInjectsInput) -> syn::Result<TokenStream2> {
@@ -276,11 +309,11 @@ pub(crate) fn expand_register_injects(input: RegisterInjectsInput) -> syn::Resul
     }})
 }
 
-fn build_point_tokens(args: &InjectArgs) -> syn::Result<TokenStream2> {
+fn build_point_tokens(args: &InjectArgs, rt: &TokenStream2) -> syn::Result<TokenStream2> {
     match args.at.value().as_str() {
-        "head" => Ok(quote!(::mocha_plugin_sdk::InjectPoint::Head)),
-        "return" => Ok(quote!(::mocha_plugin_sdk::InjectPoint::Return)),
-        "overwrite" => Ok(quote!(::mocha_plugin_sdk::InjectPoint::Overwrite)),
+        "head" => Ok(quote!(#rt::InjectPoint::Head)),
+        "return" => Ok(quote!(#rt::InjectPoint::Return)),
+        "overwrite" => Ok(quote!(#rt::InjectPoint::Overwrite)),
         "invoke" | "after-invoke" => {
             let Some(name) = &args.invoke_name else {
                 return Err(syn::Error::new_spanned(
@@ -301,13 +334,13 @@ fn build_point_tokens(args: &InjectArgs) -> syn::Result<TokenStream2> {
                 None => quote!(::core::option::Option::None),
             };
             if args.at.value() == "after-invoke" {
-                Ok(quote!(::mocha_plugin_sdk::InjectPoint::AfterInvoke {
+                Ok(quote!(#rt::InjectPoint::AfterInvoke {
                     owner: #owner,
                     name: ::std::string::String::from(#name),
                     descriptor: #desc,
                 }))
             } else {
-                Ok(quote!(::mocha_plugin_sdk::InjectPoint::Invoke {
+                Ok(quote!(#rt::InjectPoint::Invoke {
                     owner: #owner,
                     name: ::std::string::String::from(#name),
                     descriptor: #desc,

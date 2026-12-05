@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 jni.workspace = true
 mocha-bytecode.workspace = true
+mocha-jvm.workspace = true
 mocha-plugin-abi.workspace = true
 mocha-plugin-macros.workspace = true
 serde.workspace = true

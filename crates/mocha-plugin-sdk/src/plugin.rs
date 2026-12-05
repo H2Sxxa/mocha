@@ -136,3 +136,16 @@ impl<'a> PluginContext<'a> {
         ))
     }
 }
+
+impl mocha_jvm::NativeRegistrar for PluginContext<'_> {
+    unsafe fn register_native_raw(
+        &self,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+        function: *mut c_void,
+    ) -> Result<(), NativeError> {
+        // SAFETY: Delegates to `PluginContext::register_native_raw` with identical invariants.
+        unsafe { PluginContext::register_native_raw(self, class, name, descriptor, function) }
+    }
+}

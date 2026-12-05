@@ -89,6 +89,7 @@ pub(crate) fn expand_jvm_class(class_name: LitStr, module: ItemMod) -> syn::Resu
         }
     });
 
+    let rt = crate::parse::runtime_crate();
     let method_emitters = method_entries.iter().map(|(_, name, descriptor, ret_ty)| {
         let emit_ident = quote::format_ident!("__mocha_emit_{name}");
         let ret_kind = ret_ty.java_value_kind_tokens();
@@ -97,7 +98,7 @@ pub(crate) fn expand_jvm_class(class_name: LitStr, module: ItemMod) -> syn::Resu
             #[allow(dead_code, non_snake_case)]
             pub fn #emit_ident(
                 code: &mut ::mocha_bytecode::CodeBuilder,
-            ) -> ::mocha_plugin_sdk::__private::JavaValueKind {
+            ) -> #rt::__private::JavaValueKind {
                 code.invoke_static(CLASS_NAME, #name, #descriptor);
                 #ret_kind
             }

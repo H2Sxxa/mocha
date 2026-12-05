@@ -83,6 +83,7 @@ impl Parse for RegisterNativesInput {
 
 pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<TokenStream2> {
     validate_function(&function)?;
+    let rt = crate::parse::runtime_crate();
 
     let ident = &function.sig.ident;
     let ident_text = ident.to_string();
@@ -122,10 +123,10 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
         let ty = &parameter.ty;
         let raw_ident = format_ident!("__mocha_arg_{index}");
         java_parameters.push((*ty).clone());
-        raw_parameters.push(quote!(#raw_ident: <#ty as ::mocha_plugin_sdk::JvmType>::Raw));
+        raw_parameters.push(quote!(#raw_ident: <#ty as #rt::JvmType>::Raw));
         conversions.push(quote! {
             let #raw_ident = unsafe {
-                <#ty as ::mocha_plugin_sdk::JvmType>::from_jvm(&mut __mocha_ctx, #raw_ident)
+                <#ty as #rt::JvmType>::from_jvm(&mut __mocha_ctx, #raw_ident)
             }?;
         });
         call_arguments.push(quote!(#raw_ident));
@@ -138,7 +139,7 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
     let value = if is_result {
         quote! {
             (#call).map_err(|__mocha_error| {
-                ::core::convert::Into::<::mocha_plugin_sdk::NativeError>::into(__mocha_error)
+                ::core::convert::Into::<#rt::NativeError>::into(__mocha_error)
             })?
         }
     } else {
@@ -150,12 +151,12 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
             let mut descriptor = ::std::string::String::from("(");
             #(
                 descriptor.push_str(
-                    <#java_parameters as ::mocha_plugin_sdk::JvmType>::DESCRIPTOR,
+                    <#java_parameters as #rt::JvmType>::DESCRIPTOR,
                 );
             )*
             descriptor.push(')');
             descriptor.push_str(
-                <#value_type as ::mocha_plugin_sdk::JvmType>::DESCRIPTOR,
+                <#value_type as #rt::JvmType>::DESCRIPTOR,
             );
             descriptor
         }),
@@ -166,27 +167,27 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
 
         #[allow(improper_ctypes_definitions, clippy::too_many_arguments)]
         unsafe extern "system" fn #thunk_ident(
-            __mocha_raw_env: *mut ::mocha_plugin_sdk::__private::RawJniEnv,
-            _class: ::mocha_plugin_sdk::__private::jobject,
+            __mocha_raw_env: *mut #rt::__private::RawJniEnv,
+            _class: #rt::__private::jobject,
             #(#raw_parameters),*
-        ) -> <#value_type as ::mocha_plugin_sdk::JvmType>::Raw {
+        ) -> <#value_type as #rt::JvmType>::Raw {
             let __mocha_outcome = ::std::panic::catch_unwind(
                 ::std::panic::AssertUnwindSafe(
                     || -> ::core::result::Result<
-                        <#value_type as ::mocha_plugin_sdk::JvmType>::Raw,
-                        ::mocha_plugin_sdk::NativeError,
+                        <#value_type as #rt::JvmType>::Raw,
+                        #rt::NativeError,
                     > {
                         let mut __mocha_ctx = unsafe {
-                            ::mocha_plugin_sdk::NativeContext::from_raw(__mocha_raw_env)
+                            #rt::NativeContext::from_raw(__mocha_raw_env)
                         }
                         .ok_or_else(|| {
-                            ::mocha_plugin_sdk::NativeError::runtime(
+                            #rt::NativeError::runtime(
                                 "JVM supplied a null JNIEnv",
                             )
                         })?;
                         #(#conversions)*
                         let __mocha_value = #value;
-                        <#value_type as ::mocha_plugin_sdk::JvmType>::into_jvm(
+                        <#value_type as #rt::JvmType>::into_jvm(
                             __mocha_value,
                             &mut __mocha_ctx,
                         )
@@ -197,15 +198,15 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
                 ::core::result::Result::Ok(::core::result::Result::Ok(value)) => value,
                 ::core::result::Result::Ok(::core::result::Result::Err(error)) => {
                     unsafe {
-                        ::mocha_plugin_sdk::__private::throw(__mocha_raw_env, &error);
+                        #rt::__private::throw(__mocha_raw_env, &error);
                     }
                     ::core::default::Default::default()
                 }
                 ::core::result::Result::Err(payload) => {
                     unsafe {
-                        ::mocha_plugin_sdk::__private::throw(
+                        #rt::__private::throw(
                             __mocha_raw_env,
-                            &::mocha_plugin_sdk::__private::panic_error(payload),
+                            &#rt::__private::panic_error(payload),
                         );
                     }
                     ::core::default::Default::default()
@@ -217,16 +218,16 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
         #[allow(dead_code, non_snake_case)]
         #visibility fn #emit_ident(
             code: &mut ::mocha_bytecode::CodeBuilder,
-        ) -> ::mocha_plugin_sdk::__private::JavaValueKind {
+        ) -> #rt::__private::JavaValueKind {
             let __mocha_descriptor: ::std::string::String = #descriptor;
             code.invoke_static(#class, #name, &__mocha_descriptor);
-            <#value_type as ::mocha_plugin_sdk::JvmType>::JAVA_VALUE_KIND
+            <#value_type as #rt::JvmType>::JAVA_VALUE_KIND
         }
 
         #[doc(hidden)]
         #visibility fn #register_ident(
-            __mocha_ctx: &::mocha_plugin_sdk::PluginContext<'_>,
-        ) -> ::core::result::Result<(), ::mocha_plugin_sdk::NativeError> {
+            __mocha_ctx: &dyn #rt::NativeRegistrar,
+        ) -> ::core::result::Result<(), #rt::NativeError> {
             let __mocha_descriptor: ::std::string::String = #descriptor;
             unsafe {
                 __mocha_ctx.register_native_raw(
@@ -242,16 +243,17 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
 }
 
 pub(crate) fn expand_register_natives(input: RegisterNativesInput) -> syn::Result<TokenStream2> {
+    let rt = crate::parse::runtime_crate();
     let context = input.context;
     let mut registrations = Vec::with_capacity(input.handlers.len());
     for handler in input.handlers {
         registrations.push(register_function_path(handler)?);
     }
     Ok(quote! {{
-        let __mocha_plugin_context = #context;
-        (|| -> ::core::result::Result<(), ::mocha_plugin_sdk::NativeError> {
+        let __mocha_registrar = #context;
+        (|| -> ::core::result::Result<(), #rt::NativeError> {
             #(
-                #registrations(__mocha_plugin_context)?;
+                #registrations(&__mocha_registrar)?;
             )*
             ::core::result::Result::Ok(())
         })()

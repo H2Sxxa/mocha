@@ -191,6 +191,7 @@ pub(crate) fn expand_java_binding(
         _ => quote! { ::core::option::Option::None },
     };
 
+    let rt = crate::parse::runtime_crate();
     let mut emitters = Vec::new();
     let mut widen_methods = Vec::new();
     let mut widen_fields = Vec::new();
@@ -287,7 +288,7 @@ pub(crate) fn expand_java_binding(
                 #[allow(non_snake_case)]
                 pub fn #emit_ident(
                     code: &mut ::mocha_bytecode::CodeBuilder,
-                ) -> ::mocha_plugin_sdk::__private::JavaValueKind {
+                ) -> #rt::__private::JavaValueKind {
                     #op_tokens
                     #ret_kind
                 }
@@ -345,7 +346,7 @@ pub(crate) fn expand_java_binding(
             #[allow(dead_code, non_snake_case)]
             pub fn #emit_ident(
                 code: &mut ::mocha_bytecode::CodeBuilder,
-            ) -> ::mocha_plugin_sdk::__private::JavaValueKind {
+            ) -> #rt::__private::JavaValueKind {
                 #invoke_tokens
                 #ret_kind
             }

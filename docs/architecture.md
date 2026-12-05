@@ -10,11 +10,13 @@ agent, bytecode engine, plugin ABI/macros/SDK, and external plugins.
 | `crates/mocha-cli` | CLI (`sniff`, `check`, `apply`, `launch`, `doctor`, `plugin`, `init`). |
 | `crates/mocha-core` | Process discovery, patch loading & SHA-256 hashing, control channel (`mocha-control/v1`), and backends (`native-agent`, `jdwp`, `mock`). |
 | `crates/mocha-patch-schema` | Shared `mocha.patch/v1` manifest and stage schema types. |
-| `crates/mocha-bytecode` | Fluent `ClassBuilder` / `CodeBuilder` synthesis, `ClassPatcher` native bytecode editor, and `PluginPackageBuilder`. |
+| `crates/mocha-bytecode` | Fluent `ClassBuilder` / `CodeBuilder` synthesis, `ClassPatcher` native bytecode editor, `JarBuilder`, and `PluginPackageBuilder`. |
 | `crates/mocha-agent` | Native JVMTI agent (`cdylib`) running inside the target JVM. |
 | `crates/mocha-plugin-abi` | Versioned C ABI (`ABI_VERSION = 1`) between agent and external plugins. |
-| `crates/mocha-plugin-macros` | Proc-macros (`#[mocha_plugin]`, `#[mocha_native]`, `#[mocha_inject]`, `#[mocha_jvm]`, `#[mocha_jvm_class]`, `#[mocha_jvm_inject]`, `#[mocha_shared]`, `#[mocha_java]`). |
-| `crates/mocha-plugin-sdk` | Safe Rust authoring layer wrapping `mocha-plugin-abi` and re-exporting `mocha-plugin-macros`. |
+| `crates/mocha-jvm-macros` | Standalone proc-macros (`#[mocha_native]`, `#[mocha_shared]`, `#[mocha_jvm]`, `#[mocha_jvm_class]`, `#[mocha_jvm_inject]`, `#[mocha_inject]`, `#[mocha_java]`, `register_natives!`, `inject_hooks!`). |
+| `crates/mocha-jvm` | Standalone Rust ↔ JVM hybrid authoring crate (`NativeContext`, `NativeRegistrar`, `SharedState`, `mocha_jni_onload!`, `JvmJarBuilder`, offline AOT patching) with zero `mocha-agent` dependency. |
+| `crates/mocha-plugin-macros` | Mocha Agent plugin entry-point macro (`#[mocha_plugin]`). |
+| `crates/mocha-plugin-sdk` | Thin Mocha Agent plugin host layer on top of `mocha-jvm` + `mocha-plugin-abi` (`PluginContext`, `Engine`, `Module`, `HostClient`, `QueryClient`, `RuntimeClient`). |
 | `plugins/mixin` | Pure-Java `@Mixin` / `@Inject` / `@Redirect` / `@ModifyReturnValue` / `@Overwrite` engine plugin. |
 | `plugins/asm` | External ASM engine plugin backed by a JVM host class. |
 | `examples/plugin-template` | Starter plugin demonstrating native handlers, custom engine, module, and `PluginPackageBuilder`. |

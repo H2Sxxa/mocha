@@ -18,6 +18,7 @@ Mocha 用一套 Rust 驱动的原生运行时同时解决这两个问题：
 - **同时支持 Launch 与运行时 Attach**：既支持启动期 `-agentpath` 注入（也支持无补丁包的纯插件启动），也支持通过 JVMTI `RetransformClasses` 直接热挂载到运行中的 JVM，覆盖 Windows / Linux / macOS 上的 **JDK 8、17、21、25**。
 - **三层混合开发模型**：按钩子场景自由选择性能模型——热路径用零 JNI 字节码（HotSpot C2 JIT 直接内联），冷路径用内联 `native!(...)` 或安全 Rust 桥接，高频状态共享用 `#[mocha_shared]` 无锁堆外内存。
 - **动态原生桥接类合成**：在 Rust 里注册 `#[mocha_native]` 后，Mocha 会在运行时自动于内存中合成并绑定对应的 Java 桥接类，无需手写 Java stub 或离线 `.chocolate` 文件。
+- **脱离 Agent 的独立模式（`mocha-jvm`）**：无需 `mocha-agent`，即可直接用整套 Rust ↔ JVM 语法（`#[mocha_native]`、`#[mocha_shared]`、`#[mocha_jvm_class]`、`#[mocha_jvm_inject]`、`native!(...)`）配合 `mocha_jni_onload!` 与 `JvmJarBuilder` 生成标准 `.jar` + `.dll/.so`，或构建期离线改写已有 `.jar`。详见 [`crates/mocha-jvm/README.md`](crates/mocha-jvm/README.md)。
 - **可复现、幂等的补丁包**：所有补丁包按内容计算确定性 SHA-256 哈希；重复应用相同补丁时自动检测并复用（也支持 `-f/--force` 强制重打）。
 
 ---
@@ -177,6 +178,8 @@ mocha init my-plugin --id acme.my-plugin
 
 ## 文档导航
 
+- [独立混编指南（`mocha-jvm`）](docs/jvm/README.md) — 4 步教程：脱离 `mocha-agent` 生成 `.jar` + `JNI_OnLoad`、零 JNI 混编与离线 AOT 注入
+- [`mocha-jvm` README](crates/mocha-jvm/README.md) & [`mocha-plugin-sdk` README](crates/mocha-plugin-sdk/README.md)
 - [Getting Started](docs/getting-started.md) — 构建、CLI 命令、探测 JVM、Launch 与 Attach
 - [Plugin Authoring Guide](docs/plugin/README.md) — 5 步插件开发指南（`#[mocha_native]`、`#[mocha_inject]`、`#[mocha_jvm_inject]`、`native!`、`#[mocha_shared]`、`Engine`、`Module`、`plugins/mixin`）
 - [Architecture](docs/architecture.md) — Workspace 分层、Agent DAG、执行链路与版本契约

@@ -1,0 +1,340 @@
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::Path,
+};
+
+use thiserror::Error;
+
+use crate::{BuildError, ClassBuilder};
+
+const LOCAL_FILE_HEADER_SIG: u32 = 0x0403_4b50;
+const CENTRAL_DIR_HEADER_SIG: u32 = 0x0201_4b50;
+const END_OF_CENTRAL_DIR_SIG: u32 = 0x0605_4b50;
+const METHOD_STORE: u16 = 0;
+
+/// Errors produced when reading, transforming, or writing a `.jar` archive.
+#[derive(Debug, Error)]
+pub enum JarError {
+    #[error("failed to build classfile: {0}")]
+    Build(#[from] BuildError),
+    #[error("I/O error: {0}")]
+    Io(#[from] io::Error),
+    #[error("invalid JAR/ZIP archive: {0}")]
+    InvalidArchive(String),
+    #[error("unsupported ZIP compression method {0} on entry `{1}` (use uncompressed/stored JAR entries)")]
+    UnsupportedCompression(u16, String),
+    #[error("class transform failed for `{class}`: {message}")]
+    Transform { class: String, message: String },
+}
+
+/// Pure-Rust builder and offline patcher for standard JVM `.jar` archives.
+///
+/// Writes deterministic, uncompressed (ZIP Store) JAR files compatible with
+/// `java -jar`, `java -cp`, and `javac -cp` across JDK 8–25 without requiring
+/// `jar` or `javac` on the host machine.
+#[derive(Debug, Clone, Default)]
+pub struct JarBuilder {
+    entries: BTreeMap<String, Vec<u8>>,
+    manifest_attrs: BTreeMap<String, String>,
+}
+
+impl JarBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Parses an existing stored (uncompressed) `.jar` archive from memory.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, JarError> {
+        let entries = read_zip_entries(bytes)?;
+        Ok(Self {
+            entries,
+            manifest_attrs: BTreeMap::new(),
+        })
+    }
+
+    /// Reads an existing stored (uncompressed) `.jar` archive from disk.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, JarError> {
+        let bytes = fs::read(path)?;
+        Self::from_bytes(&bytes)
+    }
+
+    /// Sets `Main-Class` in `META-INF/MANIFEST.MF` (accepts both `a/b/Main` and `a.b.Main`).
+    pub fn main_class(mut self, class: impl AsRef<str>) -> Self {
+        self.manifest_attrs
+            .insert("Main-Class".to_string(), class.as_ref().replace('/', "."));
+        self
+    }
+
+    /// Adds or overrides an attribute in `META-INF/MANIFEST.MF`.
+    pub fn manifest_attr(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.manifest_attrs.insert(key.into(), value.into());
+        self
+    }
+
+    /// Inserts or replaces an arbitrary archive entry (forward-slash relative path).
+    pub fn add_entry(mut self, path: impl Into<String>, bytes: Vec<u8>) -> Self {
+        let normalized = path.into().replace('\\', "/");
+        self.entries.insert(normalized, bytes);
+        self
+    }
+
+    /// Compiles a [`ClassBuilder`] and inserts it at `<internal_name>.class`.
+    pub fn add_class(mut self, class: ClassBuilder) -> Result<Self, JarError> {
+        let internal_name = class.name().replace('.', "/");
+        let bytes = class.build()?;
+        self.entries.insert(format!("{internal_name}.class"), bytes);
+        Ok(self)
+    }
+
+    /// Inserts raw `.class` bytes at `<internal_name>.class`.
+    pub fn add_class_bytes(mut self, internal_name: &str, bytes: Vec<u8>) -> Self {
+        let path = format!("{}.class", internal_name.replace('.', "/"));
+        self.entries.insert(path, bytes);
+        self
+    }
+
+    /// Returns the raw bytes of an entry if present.
+    pub fn entry(&self, path: &str) -> Option<&[u8]> {
+        self.entries.get(path).map(Vec::as_slice)
+    }
+
+    /// Visits every `.class` entry in the archive, replacing entries for which
+    /// `transform` returns `Ok(Some(new_bytes))`. Returns the number of
+    /// modified classes.
+    pub fn transform_classes<F>(&mut self, mut transform: F) -> Result<usize, JarError>
+    where
+        F: FnMut(&str, &[u8]) -> Result<Option<Vec<u8>>, String>,
+    {
+        let class_paths = self
+            .entries
+            .keys()
+            .filter(|path| path.ends_with(".class"))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut modified = 0usize;
+        for path in class_paths {
+            let internal_name = path.trim_end_matches(".class");
+            let current = self.entries.get(&path).expect("key came from map");
+            match transform(internal_name, current) {
+                Ok(Some(updated)) => {
+                    self.entries.insert(path, updated);
+                    modified += 1;
+                }
+                Ok(None) => {}
+                Err(message) => {
+                    return Err(JarError::Transform {
+                        class: internal_name.to_string(),
+                        message,
+                    });
+                }
+            }
+        }
+        Ok(modified)
+    }
+
+    /// Serializes the archive into standard `.jar` bytes.
+    pub fn build_bytes(&self) -> Result<Vec<u8>, JarError> {
+        let mut final_entries = self.entries.clone();
+        if !self.manifest_attrs.is_empty() || !final_entries.contains_key("META-INF/MANIFEST.MF") {
+            let mut manifest = String::from("Manifest-Version: 1.0\r\n");
+            for (key, value) in &self.manifest_attrs {
+                manifest.push_str(key);
+                manifest.push_str(": ");
+                manifest.push_str(value);
+                manifest.push_str("\r\n");
+            }
+            manifest.push_str("\r\n");
+            final_entries.insert("META-INF/MANIFEST.MF".to_string(), manifest.into_bytes());
+        }
+        write_zip_entries(&final_entries)
+    }
+
+    /// Writes the serialized `.jar` to `path`, creating parent directories as needed.
+    pub fn write(&self, path: impl AsRef<Path>) -> Result<(), JarError> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let bytes = self.build_bytes()?;
+        fs::write(path, bytes)?;
+        Ok(())
+    }
+}
+
+fn write_zip_entries(entries: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, JarError> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    let count = u16::try_from(entries.len())
+        .map_err(|_| JarError::InvalidArchive("too many entries for ZIP32".to_string()))?;
+
+    // Place META-INF/MANIFEST.MF first per JAR specification convention.
+    let mut ordered: Vec<(&String, &Vec<u8>)> = Vec::with_capacity(entries.len());
+    if let Some((k, v)) = entries.get_key_value("META-INF/MANIFEST.MF") {
+        ordered.push((k, v));
+    }
+    for (k, v) in entries {
+        if k != "META-INF/MANIFEST.MF" {
+            ordered.push((k, v));
+        }
+    }
+
+    for (name, data) in ordered {
+        let name_bytes = name.as_bytes();
+        let name_len = u16::try_from(name_bytes.len())
+            .map_err(|_| JarError::InvalidArchive(format!("entry name too long: {name}")))?;
+        let data_len = u32::try_from(data.len())
+            .map_err(|_| JarError::InvalidArchive(format!("entry exceeds 4 GiB: {name}")))?;
+        let local_offset = u32::try_from(out.len())
+            .map_err(|_| JarError::InvalidArchive("archive exceeds 4 GiB".to_string()))?;
+        let crc = crc32(data);
+
+        // Local file header
+        out.extend_from_slice(&LOCAL_FILE_HEADER_SIG.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed: 2.0
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&METHOD_STORE.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        // Central directory header
+        central.extend_from_slice(&CENTRAL_DIR_HEADER_SIG.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        central.extend_from_slice(&0u16.to_le_bytes()); // flags
+        central.extend_from_slice(&METHOD_STORE.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        central.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&data_len.to_le_bytes());
+        central.extend_from_slice(&data_len.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        central.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        central.extend_from_slice(&0u16.to_le_bytes()); // disk number
+        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&local_offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+
+    let cd_offset = u32::try_from(out.len())
+        .map_err(|_| JarError::InvalidArchive("archive exceeds 4 GiB".to_string()))?;
+    let cd_size = u32::try_from(central.len())
+        .map_err(|_| JarError::InvalidArchive("central directory exceeds 4 GiB".to_string()))?;
+    out.extend_from_slice(&central);
+
+    // End of central directory record
+    out.extend_from_slice(&END_OF_CENTRAL_DIR_SIG.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk number
+    out.extend_from_slice(&0u16.to_le_bytes()); // start disk
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+
+    Ok(out)
+}
+
+fn read_zip_entries(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, JarError> {
+    if bytes.len() < 22 {
+        return Err(JarError::InvalidArchive("file is too small to be a ZIP".to_string()));
+    }
+    let search_start = bytes.len().saturating_sub(22 + 65_535);
+    let eocd_pos = (search_start..=bytes.len() - 22)
+        .rev()
+        .find(|&pos| read_u32(bytes, pos) == Some(END_OF_CENTRAL_DIR_SIG))
+        .ok_or_else(|| JarError::InvalidArchive("missing end-of-central-directory record".to_string()))?;
+
+    let entry_count = read_u16(bytes, eocd_pos + 10)
+        .ok_or_else(|| JarError::InvalidArchive("truncated EOCD".to_string()))? as usize;
+    let cd_offset = read_u32(bytes, eocd_pos + 16)
+        .ok_or_else(|| JarError::InvalidArchive("truncated EOCD".to_string()))? as usize;
+
+    let mut entries = BTreeMap::new();
+    let mut cursor = cd_offset;
+    for _ in 0..entry_count {
+        if read_u32(bytes, cursor) != Some(CENTRAL_DIR_HEADER_SIG) {
+            return Err(JarError::InvalidArchive("invalid central directory signature".to_string()));
+        }
+        let method = read_u16(bytes, cursor + 10)
+            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))?;
+        let comp_size = read_u32(bytes, cursor + 20)
+            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))? as usize;
+        let name_len = read_u16(bytes, cursor + 28)
+            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))? as usize;
+        let extra_len = read_u16(bytes, cursor + 30)
+            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))? as usize;
+        let comment_len = read_u16(bytes, cursor + 32)
+            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))? as usize;
+        let local_offset = read_u32(bytes, cursor + 42)
+            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))? as usize;
+
+        let name_start = cursor + 46;
+        let name_end = name_start + name_len;
+        let name_bytes = bytes
+            .get(name_start..name_end)
+            .ok_or_else(|| JarError::InvalidArchive("truncated entry name".to_string()))?;
+        let name = std::str::from_utf8(name_bytes)
+            .map_err(|_| JarError::InvalidArchive("entry name is not valid UTF-8".to_string()))?
+            .to_string();
+
+        cursor = name_end + extra_len + comment_len;
+
+        if name.ends_with('/') {
+            continue;
+        }
+        if method != METHOD_STORE {
+            return Err(JarError::UnsupportedCompression(method, name));
+        }
+        if read_u32(bytes, local_offset) != Some(LOCAL_FILE_HEADER_SIG) {
+            return Err(JarError::InvalidArchive(format!(
+                "invalid local header for `{name}`"
+            )));
+        }
+        let local_name_len = read_u16(bytes, local_offset + 26)
+            .ok_or_else(|| JarError::InvalidArchive("truncated local header".to_string()))? as usize;
+        let local_extra_len = read_u16(bytes, local_offset + 28)
+            .ok_or_else(|| JarError::InvalidArchive("truncated local header".to_string()))? as usize;
+        let data_start = local_offset + 30 + local_name_len + local_extra_len;
+        let data_end = data_start + comp_size;
+        let data = bytes
+            .get(data_start..data_end)
+            .ok_or_else(|| JarError::InvalidArchive(format!("truncated entry data for `{name}`")))?;
+        entries.insert(name, data.to_vec());
+    }
+
+    Ok(entries)
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
+    let slice: [u8; 2] = bytes.get(offset..offset + 2)?.try_into().ok()?;
+    Some(u16::from_le_bytes(slice))
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let slice: [u8; 4] = bytes.get(offset..offset + 4)?.try_into().ok()?;
+    Some(u32::from_le_bytes(slice))
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}

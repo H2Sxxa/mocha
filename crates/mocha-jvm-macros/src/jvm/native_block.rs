@@ -60,13 +60,14 @@ impl LiftedNatives {
         self.items.push(expanded);
         self.registrars.push(register_ident);
 
+        let rt = crate::parse::runtime_crate();
         Ok(quote! {{
             let mut __desc = ::std::string::String::from("(");
             #(
-                __desc.push_str(<#param_types as ::mocha_plugin_sdk::JvmType>::DESCRIPTOR);
+                __desc.push_str(<#param_types as #rt::JvmType>::DESCRIPTOR);
             )*
             __desc.push(')');
-            __desc.push_str(<#ret_rust_ty as ::mocha_plugin_sdk::JvmType>::DESCRIPTOR);
+            __desc.push_str(<#ret_rust_ty as #rt::JvmType>::DESCRIPTOR);
             __code.invoke_static(#bridge_class, #fn_name, &__desc);
         }})
     }
@@ -139,7 +140,10 @@ pub(super) fn rust_type_for_val(ty: JvmValType) -> syn::Result<Type> {
         JvmValType::Float => Ok(syn::parse_quote!(f32)),
         JvmValType::Double => Ok(syn::parse_quote!(f64)),
         JvmValType::StringRef => Ok(syn::parse_quote!(::std::string::String)),
-        JvmValType::Ref | JvmValType::Dynamic => Ok(syn::parse_quote!(::mocha_plugin_sdk::JvmObject)),
+        JvmValType::Ref | JvmValType::Dynamic => {
+            let rt = crate::parse::runtime_crate();
+            Ok(syn::parse_quote!(#rt::JvmObject))
+        }
         JvmValType::Void => Err(syn::Error::new(
             Span::call_site(),
             "cannot capture a void expression in `native!(...)`",
@@ -154,7 +158,8 @@ pub(super) fn parse_return_types(output: &ReturnType) -> syn::Result<(JvmValType
             let val_ty = parse_val_type(ty)?;
             let rust_ty = if matches!(ty.as_ref(), Type::Path(p) if p.path.is_ident("Object") || p.path.is_ident("Ref"))
             {
-                syn::parse_quote!(::mocha_plugin_sdk::JvmObject)
+                let rt = crate::parse::runtime_crate();
+                syn::parse_quote!(#rt::JvmObject)
             } else {
                 (**ty).clone()
             };

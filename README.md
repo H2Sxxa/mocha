@@ -33,6 +33,11 @@ Mocha replaces both with a single Rust-powered runtime:
 - **Dynamic native bridge synthesis.** Register `#[mocha_native]` handlers in
   Rust and Mocha synthesizes and binds the Java bridge class in memory at
   runtime—no hand-written Java stubs or `.chocolate` files required.
+- **`mocha-jvm` standalone mode.** Use all of Mocha's Rust ↔ JVM syntax
+  (`#[mocha_native]`, `#[mocha_shared]`, `#[mocha_jvm_class]`, `#[mocha_jvm_inject]`,
+  `native!(...)`) completely **without `mocha-agent`** via `mocha_jni_onload!`
+  and `JvmJarBuilder` (build standalone `.jar` + `.dll`/`.so` or offline
+  AOT-patch existing JARs). See [`crates/mocha-jvm/README.md`](crates/mocha-jvm/README.md).
 - **Reproducible, idempotent packages.** Every patch package is content-hashed;
   re-applying an active package is detected and reused automatically (or forced
   with `-f/--force`).
@@ -205,6 +210,8 @@ schemas.
 
 ## Documentation
 
+- [Standalone Rust ↔ JVM Guide (`mocha-jvm`)](docs/jvm/README.md) — 4-step tutorial for standalone `.jar` + `JNI_OnLoad`, hybrid bytecode, and offline AOT JAR patching (no `mocha-agent`)
+- [`mocha-jvm` Crate README](crates/mocha-jvm/README.md) & [`mocha-plugin-sdk` Crate README](crates/mocha-plugin-sdk/README.md)
 - [Getting Started](docs/getting-started.md) — build, CLI commands, discovery, launch, and attach
 - [Plugin Authoring Guide](docs/plugin/README.md) — 5-step tutorial (`#[mocha_native]`, `#[mocha_inject]`, `#[mocha_jvm_inject]`, `native!`, `#[mocha_shared]`, `Engine`, `Module`, `plugins/mixin`)
 - [Architecture](docs/architecture.md) — workspace crates, layered agent DAG, execution paths, and versioned contracts

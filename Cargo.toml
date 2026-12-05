@@ -6,6 +6,8 @@ members = [
     "crates/mocha-bytecode",
     "crates/mocha-patch-schema",
     "crates/mocha-plugin-abi",
+    "crates/mocha-jvm-macros",
+    "crates/mocha-jvm",
     "crates/mocha-plugin-macros",
     "crates/mocha-plugin-sdk",
     "examples/plugin-template",
@@ -24,6 +26,8 @@ mocha-core = { path = "crates/mocha-core" }
 mocha-bytecode = { path = "crates/mocha-bytecode" }
 mocha-patch-schema = { path = "crates/mocha-patch-schema" }
 mocha-plugin-abi = { path = "crates/mocha-plugin-abi" }
+mocha-jvm-macros = { path = "crates/mocha-jvm-macros" }
+mocha-jvm = { path = "crates/mocha-jvm" }
 mocha-plugin-macros = { path = "crates/mocha-plugin-macros" }
 mocha-plugin-sdk = { path = "crates/mocha-plugin-sdk" }
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }

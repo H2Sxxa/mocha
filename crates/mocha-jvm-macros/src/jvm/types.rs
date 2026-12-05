@@ -36,16 +36,15 @@ impl JvmValType {
     }
 
     pub(crate) fn java_value_kind_tokens(self) -> TokenStream2 {
+        let rt = crate::parse::runtime_crate();
         match self {
-            Self::Void => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Void),
-            Self::Int => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Int),
-            Self::Long => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Long),
-            Self::Float => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Float),
-            Self::Double => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Double),
-            Self::StringRef => quote!(::mocha_plugin_sdk::__private::JavaValueKind::String),
-            Self::Ref | Self::Dynamic => {
-                quote!(::mocha_plugin_sdk::__private::JavaValueKind::Object)
-            }
+            Self::Void => quote!(#rt::__private::JavaValueKind::Void),
+            Self::Int => quote!(#rt::__private::JavaValueKind::Int),
+            Self::Long => quote!(#rt::__private::JavaValueKind::Long),
+            Self::Float => quote!(#rt::__private::JavaValueKind::Float),
+            Self::Double => quote!(#rt::__private::JavaValueKind::Double),
+            Self::StringRef => quote!(#rt::__private::JavaValueKind::String),
+            Self::Ref | Self::Dynamic => quote!(#rt::__private::JavaValueKind::Object),
         }
     }
 
