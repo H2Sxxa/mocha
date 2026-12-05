@@ -7,8 +7,8 @@ use syn::{
 };
 
 use crate::{
-    native::{NativeArgs, expand_native},
-    util::{expression_string, is_native_context, result_value_type, return_type},
+    native::{NativeArgs, default_bridge_class, expand_native},
+    parse::{expression_string, is_native_context, result_value_type, return_type},
 };
 
 pub(crate) struct InjectArgs {
@@ -205,15 +205,9 @@ pub(crate) fn expand_inject(args: InjectArgs, function: ItemFn) -> syn::Result<T
     let value_ty = result_value_type(&return_ty).unwrap_or(&return_ty).clone();
 
     let bridge_method = LitStr::new(&ident_text, ident.span());
-    let bridge_class = args.bridge.unwrap_or_else(|| {
-        let pkg = std::env::var("CARGO_PKG_NAME")
-            .unwrap_or_else(|_| "plugin".to_string())
-            .replace('-', "_");
-        LitStr::new(
-            &format!("mocha/generated/{pkg}_InjectBridge"),
-            Span::call_site(),
-        )
-    });
+    let bridge_class = args
+        .bridge
+        .unwrap_or_else(|| LitStr::new(&default_bridge_class("InjectBridge"), Span::call_site()));
 
     let native_tokens = expand_native(
         NativeArgs {

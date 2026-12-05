@@ -6,7 +6,7 @@ use syn::{
     punctuated::Punctuated,
 };
 
-use crate::native::{NativeArgs, expand_native};
+use crate::native::{NativeArgs, default_bridge_class, expand_native};
 
 use super::types::{JvmValType, parse_val_type};
 
@@ -19,14 +19,7 @@ pub(super) struct LiftedNatives {
 
 impl LiftedNatives {
     pub(super) fn new(owner_fn: String, bridge_class: Option<String>) -> Self {
-        let bridge_class = bridge_class.unwrap_or_else(|| {
-            let pkg = std::env::var("CARGO_PKG_NAME")
-                .unwrap_or_else(|_| "Plugin".to_string())
-                .chars()
-                .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
-                .collect::<String>();
-            format!("mocha/generated/{pkg}_NativeBridge")
-        });
+        let bridge_class = bridge_class.unwrap_or_else(|| default_bridge_class("NativeBridge"));
         Self {
             owner_fn,
             bridge_class,

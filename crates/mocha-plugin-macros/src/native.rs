@@ -6,9 +6,18 @@ use syn::{
     punctuated::Punctuated,
 };
 
-use crate::util::{
+use crate::parse::{
     expression_string, reference_path, result_value_type, return_type, validate_function,
 };
+
+pub(crate) fn default_bridge_class(suffix: &str) -> String {
+    let pkg = std::env::var("CARGO_PKG_NAME")
+        .unwrap_or_else(|_| "Plugin".to_string())
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect::<String>();
+    format!("mocha/generated/{pkg}_{suffix}")
+}
 
 pub(crate) struct NativeArgs {
     pub(crate) class: LitStr,
@@ -42,12 +51,7 @@ impl Parse for NativeArgs {
             }
         }
         let class = class.unwrap_or_else(|| {
-            let pkg = std::env::var("CARGO_PKG_NAME")
-                .unwrap_or_else(|_| "Plugin".to_string())
-                .chars()
-                .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
-                .collect::<String>();
-            LitStr::new(&format!("mocha/generated/{pkg}_NativeBridge"), Span::call_site())
+            LitStr::new(&default_bridge_class("NativeBridge"), Span::call_site())
         });
         Ok(Self {
             class,

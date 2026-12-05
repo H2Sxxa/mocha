@@ -6,7 +6,7 @@ use syn::{
     punctuated::Punctuated,
 };
 
-use crate::util::{
+use crate::parse::{
     expression_string, expression_strings, reference_path, result_value_type, return_type,
     validate_function,
 };

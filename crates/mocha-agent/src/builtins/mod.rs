@@ -1,3 +1,4 @@
+mod abi;
 pub(crate) mod query;
 pub(crate) mod runtime;
 

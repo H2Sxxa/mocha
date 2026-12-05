@@ -1,111 +1,26 @@
 use std::ffi::c_void;
 
 use mocha_plugin_abi::{
-    ABI_VERSION, MochaBuffer, MochaModuleContext, MochaModuleProvider, MochaSlice, MochaValue,
-    MochaValueData, SCOPE_GLOBAL, STATUS_ERROR, STATUS_OK, VALUE_BYTES, VALUE_JSON,
-    buffer_from_string,
+    ABI_VERSION, MochaModuleContext, MochaModuleProvider, MochaValue, VALUE_BYTES, VALUE_JSON,
 };
 use serde::Deserialize;
 use serde_json::json;
+
+use super::abi;
 
 /// Built-in global module (`mocha/runtime`) exposing Mocha agent state,
 /// OS process launch environment (`pid`, `executable`, `cwd`, `cmdline`),
 /// JVM properties, and environment variables.
 pub fn provider() -> MochaModuleProvider {
-    MochaModuleProvider {
-        abi_version: ABI_VERSION,
-        id: MochaSlice::from_static(b"mocha/runtime"),
-        version: MochaSlice::from_static(env!("CARGO_PKG_VERSION").as_bytes()),
-        scope: SCOPE_GLOBAL,
-        create: Some(create),
-        destroy: Some(destroy),
-        call: Some(call),
-        last_error: Some(last_error),
-        release_value: Some(release_value),
-    }
-}
-
-struct RuntimeState {
-    last_error: String,
+    abi::json_module_provider(
+        b"mocha/runtime",
+        env!("CARGO_PKG_VERSION").as_bytes(),
+        create,
+    )
 }
 
 unsafe extern "C" fn create(_context: *const MochaModuleContext) -> *mut c_void {
-    Box::into_raw(Box::new(RuntimeState {
-        last_error: String::new(),
-    }))
-    .cast()
-}
-
-unsafe extern "C" fn destroy(instance: *mut c_void) {
-    if !instance.is_null() {
-        // SAFETY: `instance` was allocated by `create` via `Box::into_raw`.
-        unsafe {
-            drop(Box::from_raw(instance as *mut RuntimeState));
-        }
-    }
-}
-
-unsafe extern "C" fn call(
-    instance: *mut c_void,
-    function: MochaSlice,
-    args: *const MochaValue,
-    arg_count: usize,
-    output: *mut MochaValue,
-) -> i32 {
-    if instance.is_null() || output.is_null() {
-        return STATUS_ERROR;
-    }
-    // SAFETY: `instance` is a live `RuntimeState` pointer created by `create`.
-    let state = unsafe { &mut *(instance as *mut RuntimeState) };
-    // SAFETY: `function` is a valid slice passed by the host.
-    let function = unsafe { function.as_str() }.unwrap_or("");
-    let result = dispatch(function, args, arg_count);
-
-    match result {
-        Ok(json) => {
-            // SAFETY: `output` is a valid caller-owned slot.
-            unsafe {
-                *output = owned_json(json.into_bytes());
-            }
-            STATUS_OK
-        }
-        Err(error) => {
-            state.last_error = error;
-            STATUS_ERROR
-        }
-    }
-}
-
-unsafe extern "C" fn last_error(instance: *mut c_void, output: *mut MochaBuffer) {
-    if instance.is_null() || output.is_null() {
-        return;
-    }
-    // SAFETY: `instance` is a live `RuntimeState` pointer created by `create`.
-    let state = unsafe { &*(instance as *const RuntimeState) };
-    // SAFETY: `output` is a valid caller-owned slot.
-    unsafe {
-        *output = buffer_from_string(state.last_error.clone());
-    }
-}
-
-unsafe extern "C" fn release_value(value: *mut MochaValue) {
-    if value.is_null() {
-        return;
-    }
-    // SAFETY: `value` was returned by `call` via `owned_json`.
-    let value = unsafe { &mut *value };
-    if value.kind == VALUE_JSON {
-        // SAFETY: `VALUE_JSON` stores its payload in `data.bytes`.
-        let bytes = unsafe { value.data.bytes };
-        if !bytes.ptr.is_null() {
-            let slice = std::ptr::slice_from_raw_parts_mut(bytes.ptr.cast_mut(), bytes.len);
-            // SAFETY: `slice` was leaked from `Box<[u8]>` in `owned_json`.
-            unsafe {
-                drop(Box::from_raw(slice));
-            }
-        }
-    }
-    *value = MochaValue::null();
+    abi::create_state(dispatch)
 }
 
 fn dispatch(function: &str, args: *const MochaValue, arg_count: usize) -> Result<String, String> {
@@ -233,20 +148,4 @@ fn extract_key(
         return Err(format!("mocha/runtime.{function} key must not be empty"));
     }
     Ok(trimmed.to_string())
-}
-
-fn owned_json(bytes: Vec<u8>) -> MochaValue {
-    let mut bytes = bytes.into_boxed_slice();
-    let value = MochaValue {
-        kind: VALUE_JSON,
-        _pad: 0,
-        data: MochaValueData {
-            bytes: MochaSlice {
-                ptr: bytes.as_mut_ptr(),
-                len: bytes.len(),
-            },
-        },
-    };
-    let _ = Box::into_raw(bytes);
-    value
 }

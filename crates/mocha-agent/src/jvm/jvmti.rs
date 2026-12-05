@@ -406,6 +406,19 @@ unsafe fn get_implemented_interfaces(env: JvmtiEnv, class: JClass) -> Result<Vec
     Ok(names)
 }
 
+unsafe fn take_jvmti_string(env: JvmtiEnv, ptr: *mut c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    // SAFETY: `ptr` is a NUL-terminated string allocated by JVMTI.
+    let value = unsafe { CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned();
+    // SAFETY: `ptr` was allocated by JVMTI.
+    let _ = unsafe { deallocate(env, ptr.cast::<u8>()) };
+    value
+}
+
 unsafe fn get_class_fields(env: JvmtiEnv, class: JClass) -> Result<Vec<MemberInfo>, String> {
     // SAFETY: Caller guarantees `env` is live.
     let get_fields = unsafe { jvmti_function::<GetClassFieldsFn>(env, IDX_GET_CLASS_FIELDS)? };
@@ -439,34 +452,22 @@ unsafe fn get_class_fields(env: JvmtiEnv, class: JClass) -> Result<Vec<MemberInf
         if unsafe { get_name(env, class, field, &mut name_ptr, &mut sig_ptr, &mut gen_ptr) }
             == JVMTI_ERROR_NONE
         {
-            let name = if name_ptr.is_null() {
-                String::new()
-            } else {
-                // SAFETY: `name_ptr` is a NUL-terminated string from JVMTI.
-                unsafe { CStr::from_ptr(name_ptr) }
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            let descriptor = if sig_ptr.is_null() {
-                String::new()
-            } else {
-                // SAFETY: `sig_ptr` is a NUL-terminated string from JVMTI.
-                unsafe { CStr::from_ptr(sig_ptr) }
-                    .to_string_lossy()
-                    .into_owned()
-            };
             let mut mods = 0i32;
             // SAFETY: `env`, `class`, and `field` are valid.
             let _ = unsafe { get_mods(env, class, field, &mut mods) };
             fields.push(MemberInfo {
-                name,
-                descriptor,
+                // SAFETY: Pointers were allocated by JVMTI (or remain null).
+                name: unsafe { take_jvmti_string(env, name_ptr) },
+                // SAFETY: Pointers were allocated by JVMTI (or remain null).
+                descriptor: unsafe { take_jvmti_string(env, sig_ptr) },
                 access_flags: (mods as u32 & 0xFFFF) as u16,
             });
+        } else {
+            // SAFETY: Pointers were allocated by JVMTI (or remain null).
+            let _ = unsafe { deallocate(env, name_ptr.cast::<u8>()) };
+            let _ = unsafe { deallocate(env, sig_ptr.cast::<u8>()) };
         }
-        // SAFETY: Pointers were allocated by JVMTI (or remain null).
-        let _ = unsafe { deallocate(env, name_ptr.cast::<u8>()) };
-        let _ = unsafe { deallocate(env, sig_ptr.cast::<u8>()) };
+        // SAFETY: `gen_ptr` was allocated by JVMTI (or remains null).
         let _ = unsafe { deallocate(env, gen_ptr.cast::<u8>()) };
     }
     // SAFETY: `pointer` was allocated by JVMTI (or is null).
@@ -508,34 +509,22 @@ unsafe fn get_class_methods(env: JvmtiEnv, class: JClass) -> Result<Vec<MemberIn
         if unsafe { get_name(env, method, &mut name_ptr, &mut sig_ptr, &mut gen_ptr) }
             == JVMTI_ERROR_NONE
         {
-            let name = if name_ptr.is_null() {
-                String::new()
-            } else {
-                // SAFETY: `name_ptr` is a NUL-terminated string from JVMTI.
-                unsafe { CStr::from_ptr(name_ptr) }
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            let descriptor = if sig_ptr.is_null() {
-                String::new()
-            } else {
-                // SAFETY: `sig_ptr` is a NUL-terminated string from JVMTI.
-                unsafe { CStr::from_ptr(sig_ptr) }
-                    .to_string_lossy()
-                    .into_owned()
-            };
             let mut mods = 0i32;
             // SAFETY: `env` and `method` are valid.
             let _ = unsafe { get_mods(env, method, &mut mods) };
             methods.push(MemberInfo {
-                name,
-                descriptor,
+                // SAFETY: Pointers were allocated by JVMTI (or remain null).
+                name: unsafe { take_jvmti_string(env, name_ptr) },
+                // SAFETY: Pointers were allocated by JVMTI (or remain null).
+                descriptor: unsafe { take_jvmti_string(env, sig_ptr) },
                 access_flags: (mods as u32 & 0xFFFF) as u16,
             });
+        } else {
+            // SAFETY: Pointers were allocated by JVMTI (or remain null).
+            let _ = unsafe { deallocate(env, name_ptr.cast::<u8>()) };
+            let _ = unsafe { deallocate(env, sig_ptr.cast::<u8>()) };
         }
-        // SAFETY: Pointers were allocated by JVMTI (or remain null).
-        let _ = unsafe { deallocate(env, name_ptr.cast::<u8>()) };
-        let _ = unsafe { deallocate(env, sig_ptr.cast::<u8>()) };
+        // SAFETY: `gen_ptr` was allocated by JVMTI (or remains null).
         let _ = unsafe { deallocate(env, gen_ptr.cast::<u8>()) };
     }
     // SAFETY: `pointer` was allocated by JVMTI (or is null).
