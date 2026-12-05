@@ -7,7 +7,7 @@ use mocha_core::model::BackendKind;
 #[command(
     name = "mocha",
     version,
-    about = "Sniff running JVMs and hot-patch them through pluggable backends"
+    about = "Sniff running JVMs, hot-patch bytecode, and manage Mocha plugins"
 )]
 pub(crate) struct Cli {
     #[arg(long, global = true)]
@@ -19,11 +19,12 @@ pub(crate) struct Cli {
     #[arg(long, global = true)]
     pub(crate) java: Option<PathBuf>,
 
+    /// Path to the native agent library (falls back to MOCHA_AGENT_LIB).
     #[arg(long, global = true)]
     pub(crate) agent_lib: Option<PathBuf>,
 
-    /// Load external engine/module providers from a dll/so/dylib or directory.
-    #[arg(long = "plugin", global = true, value_name = "PATH")]
+    /// Load external engine/module providers from a dll/so/dylib or directory (also reads MOCHA_PLUGINS).
+    #[arg(short = 'p', long = "plugin", global = true, value_name = "PATH")]
     pub(crate) plugins: Vec<PathBuf>,
 
     #[command(subcommand)]
@@ -34,6 +35,9 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// Enumerate running JVMs and probe their hot-patch capabilities.
     Sniff {
+        /// Optional case-insensitive filter matching main class or arguments.
+        filter: Option<String>,
+
         #[arg(long)]
         pid: Option<u32>,
 
@@ -44,13 +48,27 @@ pub(crate) enum Command {
     /// Validate a patch directory and print class metadata.
     Check { patch: PathBuf },
 
-    /// Apply a patch directory to a running JVM.
+    /// Apply a patch directory to a running JVM (by PID or main-class keyword).
     Apply {
-        #[arg(long)]
-        pid: u32,
+        /// Target PID or case-insensitive main-class keyword.
+        #[arg(value_name = "TARGET")]
+        target: Option<String>,
 
+        /// Path to the patch directory.
+        #[arg(value_name = "PATCH")]
+        patch_pos: Option<PathBuf>,
+
+        /// Explicit target PID (alternative to positional TARGET).
         #[arg(long)]
-        patch: PathBuf,
+        pid: Option<u32>,
+
+        /// Explicit patch directory (alternative to positional PATCH).
+        #[arg(long)]
+        patch: Option<PathBuf>,
+
+        /// Force re-applying even when the target already has the same patch hash.
+        #[arg(short = 'f', long)]
+        force: bool,
 
         #[arg(long, value_enum, default_value_t = BackendArg::Auto)]
         backend: BackendArg,
@@ -64,14 +82,41 @@ pub(crate) enum Command {
 
     /// Launch a JVM with the native agent loaded at startup.
     Launch {
+        /// Patch directory to apply at startup (optional when --plugin is provided).
+        #[arg(value_name = "PATCH")]
+        patch_pos: Option<PathBuf>,
+
+        /// Explicit patch directory (alternative to positional PATCH).
         #[arg(long)]
-        patch: PathBuf,
+        patch: Option<PathBuf>,
 
         #[arg(long, default_value_t = 5000)]
         wait_result_ms: u64,
 
         #[arg(last = true, required = true)]
         args: Vec<OsString>,
+    },
+
+    /// Check local Java tools, native agent library, and plugin paths.
+    Doctor,
+
+    /// Inspect plugin DLL/SO/DYLIB descriptors offline without starting a JVM.
+    Plugin {
+        /// Plugin library file or directory of plugins.
+        path: PathBuf,
+
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Scaffold a minimal Mocha plugin crate.
+    Init {
+        /// Target directory for the new plugin crate.
+        dir: PathBuf,
+
+        /// Plugin ID (defaults to directory name).
+        #[arg(long)]
+        id: Option<String>,
     },
 }
 

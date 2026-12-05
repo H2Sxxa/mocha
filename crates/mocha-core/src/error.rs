@@ -41,4 +41,7 @@ pub enum MochaError {
 
     #[error("target JVM {pid} was not found")]
     TargetNotFound { pid: u32 },
+
+    #[error("{0}")]
+    InvalidInput(String),
 }

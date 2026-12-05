@@ -6,8 +6,13 @@ use mocha_core::{
 
 use crate::context::CliContext;
 
-pub(crate) fn run(context: &CliContext, pid: Option<u32>, json: bool) -> Result<(), MochaError> {
-    let processes = if let Some(pid) = pid {
+pub(crate) fn run(
+    context: &CliContext,
+    filter: Option<&str>,
+    pid: Option<u32>,
+    json: bool,
+) -> Result<(), MochaError> {
+    let mut processes = if let Some(pid) = pid {
         vec![JvmProcess {
             pid,
             main_class: None,
@@ -16,6 +21,18 @@ pub(crate) fn run(context: &CliContext, pid: Option<u32>, json: bool) -> Result<
     } else {
         discovery::list_processes(&context.tools)?
     };
+
+    if let Some(keyword) = filter.map(str::trim).filter(|value| !value.is_empty()) {
+        let needle = keyword.to_ascii_lowercase();
+        processes.retain(|process| {
+            process
+                .main_class
+                .as_deref()
+                .is_some_and(|name| name.to_ascii_lowercase().contains(&needle))
+                || process.arguments.to_ascii_lowercase().contains(&needle)
+                || process.pid.to_string() == needle
+        });
+    }
 
     let snapshots = processes
         .into_iter()
@@ -39,8 +56,8 @@ fn print_snapshots(snapshots: &[JvmSnapshot]) {
     }
 
     println!(
-        "{:<8} {:<32} {:<12} {:<22} {:<18} {:<6} {:<6} {:<18} {}",
-        "PID", "MAIN CLASS", "JAVA", "JDWP", "JMX", "ATTACH", "JVMTI", "MOCHA", "BACKENDS"
+        "{:<8} {:<32} {:<12} {:<22} {:<18} {:<6} {:<6} {:<18} BACKENDS",
+        "PID", "MAIN CLASS", "JAVA", "JDWP", "JMX", "ATTACH", "JVMTI", "MOCHA"
     );
 
     for snapshot in snapshots {

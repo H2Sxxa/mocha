@@ -32,19 +32,46 @@ fn run(cli: Cli) -> Result<(), MochaError> {
     let context = CliContext::new(jps, jcmd, java, agent_lib, plugins);
 
     match command {
-        Command::Sniff { pid, json } => commands::sniff::run(&context, pid, json),
+        Command::Sniff { filter, pid, json } => {
+            commands::sniff::run(&context, filter.as_deref(), pid, json)
+        }
         Command::Check { patch } => commands::check::run(patch),
         Command::Apply {
+            target,
+            patch_pos,
             pid,
             patch,
+            force,
             backend,
             jdwp,
             timeout_ms,
-        } => commands::apply::run(&context, pid, patch, backend, jdwp, timeout_ms),
+        } => {
+            let patch = patch.or(patch_pos).ok_or_else(|| {
+                MochaError::InvalidInput(
+                    "missing patch directory: pass positional PATCH or --patch <PATH>".to_string(),
+                )
+            })?;
+            commands::apply::run(
+                &context,
+                commands::apply::ApplyOptions {
+                    target,
+                    pid,
+                    patch,
+                    force,
+                    backend,
+                    jdwp,
+                    timeout_ms,
+                },
+            )
+        }
         Command::Launch {
+            patch_pos,
             patch,
             wait_result_ms,
             args,
-        } => commands::launch::run(&context, patch, wait_result_ms, args),
+        } => commands::launch::run(&context, patch.or(patch_pos), wait_result_ms, args),
+        Command::Doctor => commands::doctor::run(&context),
+        Command::Plugin { path, json } => commands::plugin::run(path, json),
+        Command::Init { dir, id } => commands::init::run(dir, id),
     }
 }
