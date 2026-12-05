@@ -474,7 +474,7 @@ impl<'a> Translator<'a> {
                     ));
                 };
                 match ident.to_string().as_str() {
-                    "this" => {
+                    "this" | "self" => {
                         self.ops.push(quote! { __code.load_this(); });
                         Ok(JvmValType::Ref)
                     }

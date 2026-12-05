@@ -503,3 +503,91 @@ fn jvm_class_emits_runtime_visible_annotations_for_loader_scanning() {
         "Lnet/minecraftforge/fml/common/eventhandler/SubscribeEvent;"
     );
 }
+
+#[mocha_jvm::mocha_java("java/lang/Thread")]
+trait JThread {}
+
+#[mocha_jvm::mocha_java(interface = "java/lang/Runnable")]
+trait JRunnable {
+    fn run(&self);
+}
+
+#[mocha_jvm_class(
+    "demo/oop/MyTask",
+    extends = JThread,
+    implements = [JRunnable, "java/io/Serializable"]
+)]
+mod my_task {
+    pub fn new() {}
+
+    pub fn run(&self) {
+        println!("running task");
+    }
+
+    pub fn add_bonus(&self, x: i32) -> i32 {
+        let bonus: i32 = 10;
+        x + bonus
+    }
+}
+
+#[test]
+fn jvm_class_supports_extends_implements_and_instance_methods() {
+    use ristretto_classfile::{ClassFile, MethodAccessFlags};
+
+    let bytes = my_task::build_bytes().expect("oop class should build");
+    let parsed = ClassFile::from_bytes(&bytes).expect("parse generated classfile");
+
+    let super_name = parsed
+        .constant_pool
+        .try_get_class(parsed.super_class)
+        .expect("super_class")
+        .to_str_lossy();
+    assert_eq!(super_name, "java/lang/Thread");
+
+    let ifaces = parsed
+        .interfaces
+        .iter()
+        .map(|&idx| {
+            parsed
+                .constant_pool
+                .try_get_class(idx)
+                .expect("interface")
+                .to_str_lossy()
+                .into_owned()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(ifaces, vec!["java/lang/Runnable", "java/io/Serializable"]);
+
+    let run_method = parsed
+        .methods
+        .iter()
+        .find(|m| {
+            parsed
+                .constant_pool
+                .try_get_utf8(m.name_index)
+                .map(|s| s.to_str_lossy() == "run")
+                .unwrap_or(false)
+        })
+        .expect("find run method");
+    assert!(run_method.access_flags.contains(MethodAccessFlags::PUBLIC));
+    assert!(!run_method.access_flags.contains(MethodAccessFlags::STATIC));
+
+    let bonus_method = parsed
+        .methods
+        .iter()
+        .find(|m| {
+            parsed
+                .constant_pool
+                .try_get_utf8(m.name_index)
+                .map(|s| s.to_str_lossy() == "add_bonus")
+                .unwrap_or(false)
+        })
+        .expect("find add_bonus method");
+    let bonus_desc = parsed
+        .constant_pool
+        .try_get_utf8(bonus_method.descriptor_index)
+        .expect("descriptor")
+        .to_str_lossy();
+    assert_eq!(bonus_desc, "(I)I");
+    assert!(!bonus_method.access_flags.contains(MethodAccessFlags::STATIC));
+}

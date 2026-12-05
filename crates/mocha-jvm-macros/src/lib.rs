@@ -61,9 +61,9 @@ pub fn mocha_jvm_inject(attribute: TokenStream, item: TokenStream) -> TokenStrea
 /// `invokestatic` with zero JNI overhead.
 #[proc_macro_attribute]
 pub fn mocha_jvm_class(attribute: TokenStream, item: TokenStream) -> TokenStream {
-    let class_name = parse_macro_input!(attribute as LitStr);
+    let args = parse_macro_input!(attribute as jvm::JvmClassArgs);
     let module = parse_macro_input!(item as ItemMod);
-    match jvm::expand_jvm_class(class_name, module) {
+    match jvm::expand_jvm_class(args, module) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
