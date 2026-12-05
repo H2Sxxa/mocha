@@ -3,6 +3,11 @@ name = "mocha-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Core JVM discovery, patch package loading, control channel, and attach/JDWP backends for Mocha"
+keywords = ["jvm", "jvmti", "jdwp", "hot-patch", "mocha"]
+categories = ["development-tools::debugging"]
 
 [dependencies]
 mocha-patch-schema.workspace = true
@@ -13,7 +18,7 @@ tempfile.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-mocha-bytecode = { path = "../mocha-bytecode" }
+mocha-bytecode.workspace = true
 
 [[bench]]
 name = "core"

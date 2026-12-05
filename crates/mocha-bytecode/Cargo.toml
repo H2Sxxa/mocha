@@ -3,6 +3,12 @@ name = "mocha-bytecode"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Pure-Rust JVM classfile synthesis, bytecode patching, StackMapTable recomputation, and JAR packaging"
+keywords = ["jvm", "bytecode", "classfile", "jar", "mocha"]
+categories = ["compilers", "development-tools"]
 
 [dependencies]
 mocha-patch-schema.workspace = true

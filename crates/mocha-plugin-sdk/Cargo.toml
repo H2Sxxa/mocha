@@ -3,6 +3,12 @@ name = "mocha-plugin-sdk"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Safe Rust SDK for authoring mocha-agent JVMTI plugins, transformation engines, and host modules"
+keywords = ["jvm", "jvmti", "plugin", "bytecode", "mocha"]
+categories = ["api-bindings", "development-tools"]
 
 [dependencies]
 jni.workspace = true
