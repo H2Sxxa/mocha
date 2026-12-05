@@ -1,10 +1,13 @@
 use std::{
     fs,
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     slice,
+    time::{Duration, Instant},
 };
 
+use indicatif::{ProgressBar, ProgressStyle};
 use libloading::Library;
 use mocha_bytecode::JarBuilder;
 use mocha_core::error::MochaError;
@@ -39,6 +42,18 @@ struct CrateMeta {
     mocha: MochaPackMetadata,
 }
 
+fn new_spinner(message: impl Into<String>) -> ProgressBar {
+    let pb = ProgressBar::new_spinner();
+    pb.set_style(
+        ProgressStyle::with_template("{spinner:.cyan} {msg}")
+            .expect("valid indicatif template")
+            .tick_strings(&["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "✔"]),
+    );
+    pb.enable_steady_tick(Duration::from_millis(80));
+    pb.set_message(message.into());
+    pb
+}
+
 pub(crate) fn run(
     path: PathBuf,
     output_override: Option<PathBuf>,
@@ -46,31 +61,52 @@ pub(crate) fn run(
     extra_natives: Vec<String>,
     offline: bool,
 ) -> Result<(), MochaError> {
+    let started = Instant::now();
     let manifest_path = resolve_manifest_path(&path)?;
-    let meta = load_crate_metadata(&manifest_path, offline)?;
+
+    let pb = new_spinner("[1/4] Reading crate metadata...");
+    let meta = load_crate_metadata(&manifest_path, offline).inspect_err(|_| pb.finish_and_clear())?;
+    pb.finish_with_message(format!(
+        "[1/4] Loaded {} v{}",
+        meta.package_name, meta.version
+    ));
+
     let profile = if release { "release" } else { "debug" };
-    eprintln!("==> building {} ({profile})...", meta.package_name);
-    let cdylib_path = build_cdylib(&manifest_path, &meta.package_name, release, offline)?;
+    let build_started = Instant::now();
+    let pb = new_spinner(format!("[2/4] Building {} ({profile})...", meta.package_name));
+    let cdylib_path = build_cdylib(&manifest_path, &meta.package_name, release, offline, &pb)
+        .inspect_err(|_| pb.finish_and_clear())?;
+    let lib_file_name = cdylib_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&meta.lib_name);
+    pb.finish_with_message(format!(
+        "[2/4] Built {lib_file_name} ({:.2}s)",
+        build_started.elapsed().as_secs_f64()
+    ));
 
-    eprintln!("==> synthesizing JVM classes from {}...", cdylib_path.display());
-    let (raw_jar, has_natives) = invoke_cdylib_pack(&cdylib_path, &meta.lib_name)?;
-    let mut jar = JarBuilder::from_bytes(&raw_jar)
-        .map_err(|error| MochaError::InvalidInput(format!("invalid JAR from mocha_pack!: {error}")))?;
+    let pb = new_spinner("[3/4] Synthesizing JVM classes...");
+    let (raw_jar, has_natives) =
+        invoke_cdylib_pack(&cdylib_path, &meta.lib_name).inspect_err(|_| pb.finish_and_clear())?;
+    let mut jar = JarBuilder::from_bytes(&raw_jar).map_err(|error| {
+        pb.finish_and_clear();
+        MochaError::InvalidInput(format!("invalid JAR from mocha_pack!: {error}"))
+    })?;
+    pb.finish_with_message("[3/4] Synthesized JVM classes");
 
+    let pb = new_spinner("[4/4] Packaging JAR & bundling resources...");
     let mut resource_count = 0usize;
     if let Some(resources_rel) = &meta.mocha.resources {
         let resources_dir = meta.manifest_dir.join(resources_rel);
         if !resources_dir.is_dir() {
+            pb.finish_and_clear();
             return Err(MochaError::InvalidInput(format!(
                 "[package.metadata.mocha].resources directory not found: {}",
                 resources_dir.display()
             )));
         }
-        resource_count = add_dir_entries(&mut jar, &resources_dir, &resources_dir)?;
-        eprintln!(
-            "==> merged {resource_count} resource file(s) from {}",
-            resources_dir.display()
-        );
+        resource_count = add_dir_entries(&mut jar, &resources_dir, &resources_dir)
+            .inspect_err(|_| pb.finish_and_clear())?;
     }
 
     let mut bundled_natives = Vec::new();
@@ -79,6 +115,7 @@ pub(crate) fn run(
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| {
+                pb.finish_and_clear();
                 MochaError::InvalidInput(format!(
                     "non-UTF-8 native library filename: {}",
                     cdylib_path.display()
@@ -89,7 +126,7 @@ pub(crate) fn run(
             std::env::consts::OS,
             std::env::consts::ARCH
         );
-        let native_bytes = fs::read(&cdylib_path)?;
+        let native_bytes = fs::read(&cdylib_path).inspect_err(|_| pb.finish_and_clear())?;
         jar = jar.add_entry(entry_path.clone(), native_bytes);
         bundled_natives.push(entry_path);
     }
@@ -97,6 +134,7 @@ pub(crate) fn run(
     if has_natives {
         for spec in &extra_natives {
             let Some((platform, file_str)) = spec.split_once('=') else {
+                pb.finish_and_clear();
                 return Err(MochaError::InvalidInput(format!(
                     "invalid --native `{spec}`; expected `<os>-<arch>=<path>`"
                 )));
@@ -107,11 +145,13 @@ pub(crate) fn run(
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| {
+                    pb.finish_and_clear();
                     MochaError::InvalidInput(format!(
                         "invalid native path in --native `{spec}`"
                     ))
                 })?;
             let native_bytes = fs::read(&file_path).map_err(|error| {
+                pb.finish_and_clear();
                 MochaError::InvalidInput(format!(
                     "failed to read --native file `{}`: {error}",
                     file_path.display()
@@ -138,18 +178,23 @@ pub(crate) fn run(
     });
 
     jar.write(&out_path).map_err(|error| {
+        pb.finish_and_clear();
         MochaError::InvalidInput(format!("failed to write {}: {error}", out_path.display()))
     })?;
     let jar_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
-
-    println!(
-        "packed {} ({:.1} KiB)",
+    let summary = format!(
+        "Packed {} ({:.1} KiB) in {:.2}s",
         out_path.display(),
-        jar_size as f64 / 1024.0
+        jar_size as f64 / 1024.0,
+        started.elapsed().as_secs_f64()
     );
-    if has_natives {
-        println!("  native library : {}", cdylib_path.display());
+    if pb.is_hidden() {
+        println!("{summary}");
     } else {
+        pb.finish_with_message(format!("[4/4] {summary}"));
+    }
+
+    if !has_natives {
         println!("  mode           : pure JVM (no native methods)");
     }
     if resource_count > 0 {
@@ -248,10 +293,7 @@ fn load_crate_metadata(manifest_path: &Path, offline: bool) -> Result<CrateMeta,
             ))
         })?;
 
-    let mocha = match package
-        .get("metadata")
-        .and_then(|m| m.get("mocha"))
-    {
+    let mocha = match package.get("metadata").and_then(|m| m.get("mocha")) {
         Some(value) => serde_json::from_value::<MochaPackMetadata>(value.clone()).map_err(|error| {
             MochaError::InvalidInput(format!("invalid [package.metadata.mocha]: {error}"))
         })?,
@@ -278,48 +320,75 @@ fn build_cdylib(
     package_name: &str,
     release: bool,
     offline: bool,
+    pb: &ProgressBar,
 ) -> Result<PathBuf, MochaError> {
     let mut cmd = Command::new("cargo");
     cmd.args(["build", "--manifest-path"])
         .arg(manifest_path)
         .args(["--lib", "--message-format=json"])
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
+        .stderr(Stdio::piped());
     if release {
         cmd.arg("--release");
     }
     if offline {
         cmd.arg("--offline");
     }
-    let output = cmd.output()?;
-    if !output.status.success() {
-        return Err(MochaError::InvalidInput(format!(
-            "cargo build failed for `{package_name}`"
-        )));
-    }
+    let mut child = cmd.spawn()?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut stderr_handle = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = stderr.read_to_string(&mut buf);
+            buf
+        })
+    });
+
     let mut artifact: Option<PathBuf> = None;
-    for line in stdout.lines() {
-        let Ok(msg) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        if msg.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-artifact") {
-            continue;
-        }
-        let Some(filenames) = msg.get("filenames").and_then(serde_json::Value::as_array) else {
-            continue;
-        };
-        for file in filenames.iter().filter_map(serde_json::Value::as_str) {
-            let path = PathBuf::from(file);
-            let is_shared_lib = path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| matches!(ext, "dll" | "so" | "dylib"));
-            if is_shared_lib {
-                artifact = Some(path);
+    let profile = if release { "release" } else { "debug" };
+    if let Some(stdout) = child.stdout.take() {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if msg.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-artifact") {
+                continue;
+            }
+            if let Some(target_name) = msg
+                .get("target")
+                .and_then(|t| t.get("name"))
+                .and_then(serde_json::Value::as_str)
+            {
+                pb.set_message(format!(
+                    "[2/4] Building {package_name} ({profile}): {target_name}"
+                ));
+            }
+            let Some(filenames) = msg.get("filenames").and_then(serde_json::Value::as_array) else {
+                continue;
+            };
+            for file in filenames.iter().filter_map(serde_json::Value::as_str) {
+                let path = PathBuf::from(file);
+                let is_shared_lib = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| matches!(ext, "dll" | "so" | "dylib"));
+                if is_shared_lib {
+                    artifact = Some(path);
+                }
             }
         }
+    }
+
+    let status = child.wait()?;
+    let stderr = stderr_handle
+        .take()
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
+        return Err(MochaError::InvalidInput(format!(
+            "cargo build failed for `{package_name}`:\n{}",
+            stderr.trim()
+        )));
     }
 
     artifact.ok_or_else(|| {
@@ -343,7 +412,7 @@ fn invoke_cdylib_pack(cdylib_path: &Path, lib_name: &str) -> Result<(Vec<u8>, bo
     let pack_fn: libloading::Symbol<'_, PackJarFn> =
         unsafe { library.get(b"mocha_pack_jar_v1\0") }.map_err(|_| {
             MochaError::InvalidInput(format!(
-                "{} does not export `mocha_pack_jar_v1` (add `mocha_jvm::mocha_pack!(...)` in src/lib.rs)",
+                "{} does not export `mocha_pack_jar_v1` (add `mocha_jvm::export!()` in src/lib.rs)",
                 cdylib_path.display()
             ))
         })?;
@@ -376,14 +445,9 @@ fn invoke_cdylib_pack(cdylib_path: &Path, lib_name: &str) -> Result<(Vec<u8>, bo
     Ok((copied, has_natives))
 }
 
-fn add_dir_entries(
-    jar: &mut JarBuilder,
-    root: &Path,
-    dir: &Path,
-) -> Result<usize, MochaError> {
+fn add_dir_entries(jar: &mut JarBuilder, root: &Path, dir: &Path) -> Result<usize, MochaError> {
     let mut count = 0usize;
-    let mut entries = fs::read_dir(dir)?
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut entries = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
     entries.sort_by_key(|entry| entry.path());
 
     for entry in entries {

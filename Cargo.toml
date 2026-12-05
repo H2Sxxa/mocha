@@ -33,6 +33,7 @@ mocha-jvm = { version = "0.1.0", path = "crates/mocha-jvm" }
 mocha-plugin-macros = { version = "0.1.0", path = "crates/mocha-plugin-macros" }
 mocha-plugin-sdk = { version = "0.1.0", path = "crates/mocha-plugin-sdk" }
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+indicatif = "0.17"
 jni = "0.21"
 libloading = "0.8"
 proc-macro2 = "1"
