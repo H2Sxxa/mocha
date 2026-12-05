@@ -9,7 +9,7 @@ use syn::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum JvmValType {
+pub(crate) enum JvmValType {
     Int,
     Long,
     Float,
@@ -17,6 +17,7 @@ enum JvmValType {
     Ref,
     StringRef,
     Void,
+    Dynamic,
 }
 
 impl JvmValType {
@@ -24,19 +25,33 @@ impl JvmValType {
         match self {
             Self::Long | Self::Double => 2,
             Self::Void => 0,
-            Self::Int | Self::Float | Self::Ref | Self::StringRef => 1,
+            Self::Int | Self::Float | Self::Ref | Self::StringRef | Self::Dynamic => 1,
         }
     }
 
-    fn jvm_descriptor(self) -> &'static str {
+    pub(crate) fn jvm_descriptor(self) -> &'static str {
         match self {
             Self::Int => "I",
             Self::Long => "J",
             Self::Float => "F",
             Self::Double => "D",
             Self::StringRef => "Ljava/lang/String;",
-            Self::Ref => "Ljava/lang/Object;",
+            Self::Ref | Self::Dynamic => "Ljava/lang/Object;",
             Self::Void => "V",
+        }
+    }
+
+    pub(crate) fn java_value_kind_tokens(self) -> TokenStream2 {
+        match self {
+            Self::Void => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Void),
+            Self::Int => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Int),
+            Self::Long => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Long),
+            Self::Float => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Float),
+            Self::Double => quote!(::mocha_plugin_sdk::__private::JavaValueKind::Double),
+            Self::StringRef => quote!(::mocha_plugin_sdk::__private::JavaValueKind::String),
+            Self::Ref | Self::Dynamic => {
+                quote!(::mocha_plugin_sdk::__private::JavaValueKind::Object)
+            }
         }
     }
 
@@ -47,7 +62,7 @@ impl JvmValType {
             Self::Float => Some(quote!(::mocha_bytecode::LocalKind::Float)),
             Self::Double => Some(quote!(::mocha_bytecode::LocalKind::Double)),
             Self::Ref | Self::StringRef => Some(quote!(::mocha_bytecode::LocalKind::Reference)),
-            Self::Void => None,
+            Self::Void | Self::Dynamic => None,
         }
     }
 
@@ -58,7 +73,7 @@ impl JvmValType {
             Self::Float => "(F)V",
             Self::Double => "(D)V",
             Self::StringRef => "(Ljava/lang/String;)V",
-            Self::Ref => "(Ljava/lang/Object;)V",
+            Self::Ref | Self::Dynamic => "(Ljava/lang/Object;)V",
             Self::Void => "()V",
         }
     }
@@ -139,6 +154,12 @@ impl<'a> Translator<'a> {
                 let inferred = self.emit_expr(&init.expr)?;
                 let ty = annotated_ty.unwrap_or(inferred);
                 let Some(kind_tokens) = ty.local_kind_tokens() else {
+                    if ty == JvmValType::Dynamic {
+                        return Err(syn::Error::new_spanned(
+                            local,
+                            "please add a type annotation (e.g. `let x: i32 = ...;`) when binding an external #[mocha_java] call",
+                        ));
+                    }
                     return Err(syn::Error::new_spanned(
                         &init.expr,
                         "cannot bind a `void` expression to a local variable",
@@ -175,6 +196,10 @@ impl<'a> Translator<'a> {
                 let ty = self.emit_expr(other)?;
                 if !has_semi && self.expected_return != JvmValType::Void {
                     self.emit_return_for_type(self.expected_return);
+                } else if has_semi && ty == JvmValType::Dynamic {
+                    self.ops.push(quote! {
+                        ::mocha_plugin_sdk::__private::emit_pop_for_kind(&mut __code, __last_java_kind);
+                    });
                 } else if has_semi && ty != JvmValType::Void {
                     self.ops.push(quote! { __code.pop(); });
                 }
@@ -269,10 +294,16 @@ impl<'a> Translator<'a> {
             }
             let arg: Expr = syn::parse2(mac.tokens.clone())?;
             let ty = self.emit_expr(&arg)?;
-            let desc = ty.println_descriptor();
-            self.ops.push(quote! {
-                __code.invoke_virtual("java/io/PrintStream", "println", #desc);
-            });
+            if ty == JvmValType::Dynamic {
+                self.ops.push(quote! {
+                    ::mocha_plugin_sdk::__private::emit_println_for_kind(&mut __code, __last_java_kind);
+                });
+            } else {
+                let desc = ty.println_descriptor();
+                self.ops.push(quote! {
+                    __code.invoke_virtual("java/io/PrintStream", "println", #desc);
+                });
+            }
             return Ok(());
         }
         Err(syn::Error::new_spanned(
@@ -415,7 +446,9 @@ impl<'a> Translator<'a> {
             JvmValType::Long => quote! { __code.return_long(); },
             JvmValType::Float => quote! { __code.return_float(); },
             JvmValType::Double => quote! { __code.return_double(); },
-            JvmValType::Ref | JvmValType::StringRef => quote! { __code.return_object(); },
+            JvmValType::Ref | JvmValType::StringRef | JvmValType::Dynamic => {
+                quote! { __code.return_object(); }
+            }
             JvmValType::Void => quote! { __code.return_void(); },
         };
         self.ops.push(token);
@@ -511,8 +544,17 @@ impl<'a> Translator<'a> {
                 left, op, right, ..
             }) => {
                 let lty = self.emit_expr(left)?;
-                let _rty = self.emit_expr(right)?;
-                let insn = match (lty, op) {
+                let rty = self.emit_expr(right)?;
+                let effective = if lty == JvmValType::Dynamic {
+                    if rty == JvmValType::Dynamic {
+                        JvmValType::Int
+                    } else {
+                        rty
+                    }
+                } else {
+                    lty
+                };
+                let insn = match (effective, op) {
                     (JvmValType::Int, BinOp::Add(_)) => quote! { __code.iadd(); },
                     (JvmValType::Int, BinOp::Sub(_)) => quote! { __code.isub(); },
                     (JvmValType::Int, BinOp::Mul(_)) => quote! { __code.imul(); },
@@ -544,7 +586,7 @@ impl<'a> Translator<'a> {
                     }
                 };
                 self.ops.push(insn);
-                Ok(lty)
+                Ok(effective)
             }
             Expr::Call(call) => self.emit_call(call),
             other => Err(syn::Error::new_spanned(
@@ -595,13 +637,33 @@ impl<'a> Translator<'a> {
     }
 
     fn emit_call(&mut self, call: &ExprCall) -> syn::Result<JvmValType> {
+        let args: Vec<&Expr> = call.args.iter().collect();
+
+        // Cross-module #[mocha_java] binding call, e.g. `Math::max(a, b)` or `JString::length(s)`.
+        if let Expr::Path(expr_path) = call.func.as_ref()
+            && expr_path.path.segments.len() >= 2
+        {
+            for arg in &args {
+                self.emit_expr(arg)?;
+            }
+            let mut emit_path = expr_path.path.clone();
+            let last = emit_path
+                .segments
+                .last_mut()
+                .expect("path has at least two segments");
+            last.ident = quote::format_ident!("__mocha_emit_{}", last.ident);
+            self.ops.push(quote! {
+                let __last_java_kind = #emit_path(&mut __code);
+            });
+            return Ok(JvmValType::Dynamic);
+        }
+
         let Some(name) = call_name(call) else {
             return Err(syn::Error::new_spanned(
                 call,
                 "unsupported call in #[mocha_jvm]",
             ));
         };
-        let args: Vec<&Expr> = call.args.iter().collect();
 
         // Support direct calls to sibling functions inside `#[mocha_jvm_class] mod ...`.
         if let Some(sibling) = self.siblings.get(&name).cloned() {
@@ -932,6 +994,7 @@ fn expand_jvm_fn_with_siblings(
     let ops = translator.ops;
 
     Ok(quote! {
+        #[allow(unused_variables)]
         #vis fn #ident(#(#rust_params),*) -> ::mocha_bytecode::CodeBuilder {
             let mut __code = ::mocha_bytecode::CodeBuilder::new();
             #(#ops)*
@@ -962,7 +1025,7 @@ fn is_compound_assign(op: &BinOp) -> bool {
     )
 }
 
-fn parse_val_type(ty: &Type) -> syn::Result<JvmValType> {
+pub(crate) fn parse_val_type(ty: &Type) -> syn::Result<JvmValType> {
     if let Type::Reference(reference) = ty
         && let Type::Path(path) = reference.elem.as_ref()
         && path.path.is_ident("str")

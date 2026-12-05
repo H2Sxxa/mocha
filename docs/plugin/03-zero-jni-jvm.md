@@ -42,18 +42,46 @@ fn clamp_and_sum(n: i32) -> i32 {
 
 ## 2. Calling Java Methods and Fields Inside `#[mocha_jvm]`
 
+### Reusable Cross-Module Java Bindings (`#[mocha_java]`)
+
+Declare Java class or interface bindings once on a `trait` in any module or
+crate, then import and call them from any `#[mocha_jvm]`, `#[mocha_jvm_class]`,
+or `#[mocha_inject(..., jvm = true)]` function without writing JVM descriptors
+by hand:
+
 ```rust
+use mocha_plugin_sdk::{mocha_java, mocha_jvm};
+
+#[mocha_java("java/lang/Math")]
+pub trait JMath {
+    fn max(a: i32, b: i32) -> i32; // no &self -> invokestatic (II)I
+}
+
+#[mocha_java("java/lang/String")]
+pub trait JString {
+    fn length(&self) -> i32; // &self -> invokevirtual ()I
+
+    #[java(name = "startsWith")]
+    fn starts_with(&self, prefix: String) -> bool;
+}
+
+// For Java interfaces, use `#[mocha_java(interface = "java/util/List")]`.
+
 #[mocha_jvm]
 fn clamp_with_len(a: i32, b: i32, text: String) -> i32 {
-    let max = invoke_static("java/lang/Math", "max", "(II)I", a, b);
-    let len = invoke_virtual(text, "java/lang/String", "length", "()I");
+    let max: i32 = JMath::max(a, b);
+    let len: i32 = JString::length(text);
+    println!(JMath::max(max, len));
     max + len
 }
 ```
 
-Available Java helpers: `invoke_static`, `invoke_virtual`, `invoke_interface`,
+### Low-Level Java Helpers
+
+For one-off calls or field access without a binding trait, `#[mocha_jvm]` also
+supports `invoke_static`, `invoke_virtual`, `invoke_interface`,
 `invoke_special`, `get_static`, `put_static`, `get_field`, `put_field`,
-`new_object`, `check_cast`, `instance_of`.
+`new_object`, `check_cast`, and `instance_of`.
 
 ## 3. Pure-JVM Helper Classes (`#[mocha_jvm_class]`)
 

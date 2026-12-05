@@ -1,6 +1,33 @@
 use mocha_bytecode::{ClassBuilder, MethodSig, MethodSpec, Type};
 use mocha_plugin_sdk::{InjectAction, mocha_inject, mocha_jvm, mocha_jvm_class};
 
+mod java_bindings {
+    use mocha_plugin_sdk::mocha_java;
+
+    #[mocha_java("java/lang/Math")]
+    pub trait JMath {
+        fn max(a: i32, b: i32) -> i32;
+    }
+
+    #[mocha_java("java/lang/String")]
+    pub trait JString {
+        fn length(&self) -> i32;
+
+        #[java(name = "startsWith")]
+        fn starts_with(&self, prefix: String) -> bool;
+    }
+}
+
+use java_bindings::{JMath, JString};
+
+#[mocha_jvm]
+fn score_with_bindings(a: i32, b: i32, text: String) -> i32 {
+    let m: i32 = JMath::max(a, b);
+    let len: i32 = JString::length(text);
+    println!(JMath::max(m, len));
+    m + len
+}
+
 #[mocha_jvm_class("mocha/generated/MathHelper")]
 mod math {
     pub fn double(x: i32) -> i32 {
@@ -63,4 +90,24 @@ fn mocha_inject_with_jvm_flag_produces_bytecode_action() {
     assert_eq!(hook.target_class, "demo/Target");
     assert_eq!(hook.target_method, "answer");
     assert!(matches!(hook.action, InjectAction::Bytecode { .. }));
+}
+
+#[test]
+fn mocha_java_cross_module_bindings_build_valid_bytecode() {
+    let bytes = ClassBuilder::new("mocha/generated/JavaBindingsTest")
+        .method(
+            MethodSpec::public_static(
+                "score",
+                MethodSig::new(
+                    [Type::Int, Type::Int, Type::object("java/lang/String")],
+                    Type::Int,
+                ),
+            )
+            .code(score_with_bindings()),
+        )
+        .build()
+        .expect("cross-module #[mocha_java] method should build");
+    assert!(!bytes.is_empty());
+    assert_eq!(JMath::CLASS_NAME, "java/lang/Math");
+    assert_eq!(JString::CLASS_NAME, "java/lang/String");
 }

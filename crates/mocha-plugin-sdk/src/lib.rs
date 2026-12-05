@@ -31,8 +31,8 @@ pub use plugin::PluginContext;
 
 pub use jni;
 pub use mocha_plugin_macros::{
-    mocha_inject, mocha_jvm, mocha_jvm_class, mocha_native, mocha_plugin, register_injects,
-    register_natives,
+    mocha_inject, mocha_java, mocha_jvm, mocha_jvm_class, mocha_native, mocha_plugin,
+    register_injects, register_natives,
 };
 
 /// Builds a [`ModuleValue::Json`] from a `serde_json::json!` literal without
@@ -71,6 +71,46 @@ pub mod __private {
     pub use serde_json;
 
     use crate::NativeError;
+
+    /// Runtime return-kind tag used by `#[mocha_java]` cross-module bindings.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum JavaValueKind {
+        Void,
+        Int,
+        Long,
+        Float,
+        Double,
+        String,
+        Object,
+    }
+
+    pub fn emit_pop_for_kind(code: &mut ::mocha_bytecode::CodeBuilder, kind: JavaValueKind) {
+        match kind {
+            JavaValueKind::Void => {}
+            JavaValueKind::Long | JavaValueKind::Double => {
+                code.raw(::mocha_bytecode::Instruction::Pop2);
+            }
+            JavaValueKind::Int
+            | JavaValueKind::Float
+            | JavaValueKind::String
+            | JavaValueKind::Object => {
+                code.pop();
+            }
+        }
+    }
+
+    pub fn emit_println_for_kind(code: &mut ::mocha_bytecode::CodeBuilder, kind: JavaValueKind) {
+        let descriptor = match kind {
+            JavaValueKind::Void => "()V",
+            JavaValueKind::Int => "(I)V",
+            JavaValueKind::Long => "(J)V",
+            JavaValueKind::Float => "(F)V",
+            JavaValueKind::Double => "(D)V",
+            JavaValueKind::String => "(Ljava/lang/String;)V",
+            JavaValueKind::Object => "(Ljava/lang/Object;)V",
+        };
+        code.invoke_virtual("java/io/PrintStream", "println", descriptor);
+    }
 
     pub fn panic_error(payload: Box<dyn Any + Send>) -> NativeError {
         let message = crate::host::panic_message(payload);

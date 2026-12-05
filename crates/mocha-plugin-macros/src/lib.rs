@@ -1,4 +1,5 @@
 mod inject;
+mod java;
 mod jvm;
 
 use proc_macro::TokenStream;
@@ -61,6 +62,18 @@ pub fn mocha_jvm_class(attribute: TokenStream, item: TokenStream) -> TokenStream
     let class_name = parse_macro_input!(attribute as LitStr);
     let module = parse_macro_input!(item as syn::ItemMod);
     match jvm::expand_jvm_class(class_name, module) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Declares reusable, cross-module Java method bindings on a `trait` for use
+/// inside `#[mocha_jvm]`, `#[mocha_jvm_class]`, and `#[mocha_inject(..., jvm = true)]`.
+#[proc_macro_attribute]
+pub fn mocha_java(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attribute as java::JavaClassArgs);
+    let item = parse_macro_input!(item as syn::ItemTrait);
+    match java::expand_java_binding(args, item) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
