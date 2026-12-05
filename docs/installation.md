@@ -155,7 +155,7 @@ pub fn greet(name: String) -> String {
 #[mocha_jvm_class("dev/example/HelloMod")]
 pub mod hello_mod {
     pub fn run(name: String) -> String {
-        greet(name)
+        super::greet(name)
     }
 }
 ```

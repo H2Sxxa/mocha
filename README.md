@@ -51,7 +51,7 @@ See [`examples/neoforge-mod`](examples/neoforge-mod/README.md) for the complete
 runnable crate:
 
 ```rust
-use mocha_jvm::{mocha_annotation, mocha_jvm_class, mocha_native, mocha_shared};
+use mocha_jvm::{mocha_annotation, mocha_java, mocha_jvm_class, mocha_native, mocha_shared};
 
 mocha_jvm::export!(); // Auto-exports JNI_OnLoad + mocha pack metadata
 
@@ -63,6 +63,9 @@ pub struct EventBusSubscriber { pub modid: &'static str }
 
 #[mocha_annotation("net/neoforged/bus/api/SubscribeEvent")]
 pub struct SubscribeEvent;
+
+#[mocha_java("net/neoforged/neoforge/event/tick/ServerTickEvent$Post")]
+pub trait ServerTickEventPost {}
 
 #[mocha_jvm_class("dev/mocha/demo/MochaDemoMod")]
 #[jvm(Mod("mocha_demo"))]

@@ -33,7 +33,7 @@ Mocha 让你在同一个 `.rs` 文件里同时编写 **零 JNI 纯 JVM 字节码
 完整可运行项目见 [`examples/neoforge-mod`](examples/neoforge-mod/README.md)：
 
 ```rust
-use mocha_jvm::{mocha_annotation, mocha_jvm_class, mocha_native, mocha_shared};
+use mocha_jvm::{mocha_annotation, mocha_java, mocha_jvm_class, mocha_native, mocha_shared};
 
 mocha_jvm::export!(); // 一行自动导出 JNI_OnLoad 与 mocha pack 元数据
 
@@ -45,6 +45,9 @@ pub struct EventBusSubscriber { pub modid: &'static str }
 
 #[mocha_annotation("net/neoforged/bus/api/SubscribeEvent")]
 pub struct SubscribeEvent;
+
+#[mocha_java("net/neoforged/neoforge/event/tick/ServerTickEvent$Post")]
+pub trait ServerTickEventPost {}
 
 #[mocha_jvm_class("dev/mocha/demo/MochaDemoMod")]
 #[jvm(Mod("mocha_demo"))]
