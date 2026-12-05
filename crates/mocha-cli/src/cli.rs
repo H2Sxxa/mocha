@@ -141,6 +141,28 @@ pub(crate) enum Command {
         #[arg(long)]
         offline: bool,
     },
+
+    /// Generate typed Rust `#[mocha_java]` and `#[mocha_annotation]` bindings from a `.jar`, `.class`, or directory.
+    Bindgen {
+        /// Path to a `.jar` archive, `.class` file, or directory of `.class` files.
+        input: PathBuf,
+
+        /// Output `.rs` file (single-file) or directory (multi-file module tree, e.g. `src/bindings/`). Prints to stdout when omitted.
+        #[arg(short = 'o', long)]
+        output: Option<PathBuf>,
+
+        /// Only include classes matching these package/class prefixes (repeatable, dots or slashes).
+        #[arg(short = 'f', long = "filter", value_name = "PREFIX")]
+        filters: Vec<String>,
+
+        /// Macro runtime crate path to import from (e.g. `mocha_jvm` or `mocha_plugin_sdk`).
+        #[arg(long, default_value = "mocha_jvm")]
+        crate_path: String,
+
+        /// Include non-public classes and members.
+        #[arg(long)]
+        include_private: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]

@@ -10,6 +10,7 @@ keywords = ["jvm", "bytecode", "classfile", "jar", "mocha"]
 categories = ["compilers", "development-tools"]
 
 [dependencies]
+flate2.workspace = true
 mocha-patch-schema.workspace = true
 ristretto_classfile.workspace = true
 serde_json.workspace = true

@@ -20,6 +20,7 @@ mocha-plugin-abi.workspace = true
 clap.workspace = true
 indicatif.workspace = true
 libloading.workspace = true
+ristretto_classfile.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

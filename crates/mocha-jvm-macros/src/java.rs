@@ -204,7 +204,11 @@ pub(crate) fn expand_java_binding(
             ));
         };
         let overrides = parse_member_overrides(&method.attrs)?;
-        let rust_name = method.sig.ident.to_string();
+        let raw_rust_name = method.sig.ident.to_string();
+        let rust_name = raw_rust_name
+            .strip_prefix("r#")
+            .unwrap_or(&raw_rust_name)
+            .to_string();
         let emit_ident = format_ident!("__mocha_emit_{rust_name}");
 
         let mut is_instance = false;

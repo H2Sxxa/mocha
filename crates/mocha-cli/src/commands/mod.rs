@@ -1,4 +1,5 @@
 pub(crate) mod apply;
+pub(crate) mod bindgen;
 pub(crate) mod check;
 pub(crate) mod doctor;
 pub(crate) mod init;

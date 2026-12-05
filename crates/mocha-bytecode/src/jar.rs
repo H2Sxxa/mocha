@@ -1,9 +1,11 @@
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
+    io::{self, Read},
     path::Path,
 };
 
+use flate2::read::DeflateDecoder;
 use thiserror::Error;
 
 use crate::{BuildError, ClassBuilder};
@@ -12,6 +14,7 @@ const LOCAL_FILE_HEADER_SIG: u32 = 0x0403_4b50;
 const CENTRAL_DIR_HEADER_SIG: u32 = 0x0201_4b50;
 const END_OF_CENTRAL_DIR_SIG: u32 = 0x0605_4b50;
 const METHOD_STORE: u16 = 0;
+const METHOD_DEFLATE: u16 = 8;
 
 /// Errors produced when reading, transforming, or writing a `.jar` archive.
 #[derive(Debug, Error)]
@@ -97,6 +100,13 @@ impl JarBuilder {
     /// Returns the raw bytes of an entry if present.
     pub fn entry(&self, path: &str) -> Option<&[u8]> {
         self.entries.get(path).map(Vec::as_slice)
+    }
+
+    /// Iterates over all `(path, bytes)` entries in deterministic sorted order.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.entries
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
     }
 
     /// Visits every `.class` entry in the archive, replacing entries for which
@@ -294,7 +304,7 @@ fn read_zip_entries(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, JarError>
         if name.ends_with('/') {
             continue;
         }
-        if method != METHOD_STORE {
+        if method != METHOD_STORE && method != METHOD_DEFLATE {
             return Err(JarError::UnsupportedCompression(method, name));
         }
         if read_u32(bytes, local_offset) != Some(LOCAL_FILE_HEADER_SIG) {
@@ -308,10 +318,20 @@ fn read_zip_entries(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, JarError>
             .ok_or_else(|| JarError::InvalidArchive("truncated local header".to_string()))? as usize;
         let data_start = local_offset + 30 + local_name_len + local_extra_len;
         let data_end = data_start + comp_size;
-        let data = bytes
+        let raw_data = bytes
             .get(data_start..data_end)
             .ok_or_else(|| JarError::InvalidArchive(format!("truncated entry data for `{name}`")))?;
-        entries.insert(name, data.to_vec());
+        let data = if method == METHOD_DEFLATE {
+            let mut decoder = DeflateDecoder::new(raw_data);
+            let mut inflated = Vec::new();
+            decoder.read_to_end(&mut inflated).map_err(|error| {
+                JarError::InvalidArchive(format!("failed to inflate `{name}`: {error}"))
+            })?;
+            inflated
+        } else {
+            raw_data.to_vec()
+        };
+        entries.insert(name, data);
     }
 
     Ok(entries)
