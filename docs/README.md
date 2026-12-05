@@ -1,5 +1,6 @@
 # Documentation
 
+- [Installing from Git](installation.md) — install `mocha` CLI and depend on `mocha-jvm` / `mocha-plugin-sdk` / `mocha-bytecode` via Git (including required `[patch.crates-io]`).
 - [Getting Started](getting-started.md) — build, CLI commands, discovery, launch, and attach.
 - [Standalone Rust ↔ JVM Guide (`mocha-jvm`)](jvm/README.md) — 5-step guide for standalone `.jar` + `mocha pack`, zero-JNI hybrid bytecode, `.java` interop, and offline AOT JAR injection without `mocha-agent`.
 - [Plugin Authoring Guide](plugin/README.md) — 5-step tutorial for `#[mocha_native]`, `#[mocha_inject]`, `#[mocha_jvm_inject]`, `native!`, `#[mocha_shared]`, custom engines/modules, and `plugins/mixin`.

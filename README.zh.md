@@ -131,6 +131,7 @@ cargo build -p mocha-cli -p mocha-agent
 
 ## 文档导航
 
+- [从 Git 安装与引入依赖](docs/installation.md) — 安装 `mocha` CLI、通过 Git 引入 `mocha-jvm` / `mocha-plugin-sdk` / `mocha-bytecode`（含 `[patch.crates-io]` 配置）与首个项目快速上手
 - [独立混编指南（`mocha-jvm`）](docs/jvm/README.md) — 5 步教程：`mocha_jvm::export!()`、`mocha pack`、`#[mocha_annotation]`、`extends`/`implements`、与 `.java` 双向混编及离线 AOT 注入
 - [插件开发指南（`mocha-plugin-sdk`）](docs/plugin/README.md) — 5 步教程：`mocha-agent` 插件、`Engine`、`Module` 与 `plugins/mixin`
 - [NeoForge 混编模组示例](examples/neoforge-mod/README.md) — 零 `javac` 的 NeoForge 1.21+ 完整示例

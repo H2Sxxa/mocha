@@ -1,5 +1,7 @@
 # Getting Started
 
+> Installing into your own project from Git (CLI + `Cargo.toml` dependencies)? See [Installing from Git](installation.md).
+
 ## Requirements
 
 - Rust toolchain supporting Rust 2024 edition.

@@ -156,6 +156,7 @@ cargo build -p mocha-cli -p mocha-agent
 
 ## Documentation
 
+- [Installing from Git](docs/installation.md) — install `mocha` CLI and add `mocha-jvm` / `mocha-plugin-sdk` / `mocha-bytecode` via Git dependencies
 - [Standalone Rust ↔ JVM Guide (`mocha-jvm`)](docs/jvm/README.md) — 5-step guide for `mocha_jvm::export!()`, `mocha pack`, `#[mocha_annotation]`, `extends`/`implements`, `.java` interop, and offline AOT JAR patching
 - [Plugin Authoring Guide (`mocha-plugin-sdk`)](docs/plugin/README.md) — 5-step guide for `mocha-agent` plugins, `Engine`, `Module`, and `plugins/mixin`
 - [NeoForge Hybrid Mod Example](examples/neoforge-mod/README.md) — complete zero-`javac` NeoForge 1.21+ mod
