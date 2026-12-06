@@ -41,7 +41,10 @@ pub use inject::{
 };
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub use jar::JvmJarBuilder;
-pub use jvm::{JvmObject, JvmType};
+pub use jvm::{
+    JniPrimitiveElem, JvmObject, JvmType, with_array_critical, with_array_critical_mut,
+    with_direct_buffer, with_direct_buffer_mut, with_two_arrays_critical,
+};
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub use ffm::{build_ffm_binder_class, ffm_binder_class_name};
 #[cfg(all(feature = "pack", not(mocha_runtime)))]

@@ -1,7 +1,8 @@
 use std::{borrow::Cow, mem::ManuallyDrop};
 
 use jni::{
-    objects::{JByteArray, JObject, JString},
+    JNIEnv,
+    objects::{JByteArray, JByteBuffer, JObject, JString},
     sys,
 };
 
@@ -116,6 +117,28 @@ unsafe impl JvmType for String {
     }
 }
 
+unsafe impl JvmType for Option<String> {
+    type Raw = sys::jstring;
+
+    const DESCRIPTOR: &'static str = "Ljava/lang/String;";
+    const JAVA_VALUE_KIND: crate::__private::JavaValueKind =
+        crate::__private::JavaValueKind::String;
+
+    unsafe fn from_jvm(ctx: &mut NativeContext, raw: Self::Raw) -> Result<Self, NativeError> {
+        if raw.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(unsafe { String::from_jvm(ctx, raw)? }))
+    }
+
+    fn into_jvm(self, ctx: &mut NativeContext) -> Result<Self::Raw, NativeError> {
+        match self {
+            Some(s) => s.into_jvm(ctx),
+            None => Ok(std::ptr::null_mut()),
+        }
+    }
+}
+
 unsafe impl JvmType for Vec<u8> {
     type Raw = sys::jbyteArray;
 
@@ -157,6 +180,12 @@ impl JvmObject {
         Self(std::ptr::null_mut())
     }
 
+    /// Converts a valid JNI local [`JObject`] into a [`JvmObject`] suitable for
+    /// returning from a `#[mocha_native]` handler without `unsafe`.
+    pub fn from_local(obj: JObject<'_>) -> Self {
+        Self(obj.into_raw())
+    }
+
     /// Wraps a raw JNI `jobject` pointer.
     ///
     /// # Safety
@@ -186,6 +215,12 @@ impl JvmObject {
     }
 }
 
+impl<'local> From<JObject<'local>> for JvmObject {
+    fn from(obj: JObject<'local>) -> Self {
+        Self::from_local(obj)
+    }
+}
+
 unsafe impl JvmType for JvmObject {
     type Raw = sys::jobject;
 
@@ -200,6 +235,145 @@ unsafe impl JvmType for JvmObject {
     fn into_jvm(self, _ctx: &mut NativeContext) -> Result<Self::Raw, NativeError> {
         Ok(self.0)
     }
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// Marker trait for Rust primitive element types whose memory layout matches a
+/// JVM primitive array (`byte[]`, `short[]`, `char[]`, `int[]`, `long[]`,
+/// `float[]`, `double[]`).
+pub trait JniPrimitiveElem: Copy + sealed::Sealed {}
+
+macro_rules! impl_jni_primitive_elem {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl sealed::Sealed for $ty {}
+            impl JniPrimitiveElem for $ty {}
+        )+
+    };
+}
+
+impl_jni_primitive_elem!(u8, i8, i16, u16, i32, i64, u64, f32, f64);
+
+/// Pins a JVM primitive array via `GetPrimitiveArrayCritical` (read-only,
+/// `JNI_ABORT` on release) and passes a `&[T]` slice to `f`.
+///
+/// Because `env` is mutably borrowed by this function and not exposed to `f`,
+/// the Rust borrow checker statically guarantees no JNI calls can occur inside
+/// the critical section.
+pub fn with_array_critical<T: JniPrimitiveElem, R>(
+    env: &mut JNIEnv<'_>,
+    array: &JObject<'_>,
+    f: impl FnOnce(&[T]) -> R,
+) -> Result<R, NativeError> {
+    // SAFETY: `env` is borrowed mutably so `f` cannot perform JNI calls while
+    // `guard` pins `array`; `CriticalArrayGuard` releases on drop even on panic.
+    let guard = unsafe {
+        crate::__private::CriticalArrayGuard::<T>::acquire(
+            env.get_raw(),
+            array.as_raw(),
+            false,
+        )?
+    };
+    Ok(f(guard.as_slice()))
+}
+
+/// Pins a JVM primitive array via `GetPrimitiveArrayCritical` (read-write,
+/// commits changes on release) and passes a `&mut [T]` slice to `f`.
+pub fn with_array_critical_mut<T: JniPrimitiveElem, R>(
+    env: &mut JNIEnv<'_>,
+    array: &JObject<'_>,
+    f: impl FnOnce(&mut [T]) -> R,
+) -> Result<R, NativeError> {
+    let mut guard = unsafe {
+        crate::__private::CriticalArrayGuard::<T>::acquire(
+            env.get_raw(),
+            array.as_raw(),
+            true,
+        )?
+    };
+    Ok(f(guard.as_mut_slice()))
+}
+
+/// Pins two JVM primitive arrays simultaneously (`read_array` as `&[A]` with
+/// `JNI_ABORT`, `write_array` as `&mut [B]` with commit) for zero-copy
+/// array-to-array transforms.
+pub fn with_two_arrays_critical<A: JniPrimitiveElem, B: JniPrimitiveElem, R>(
+    env: &mut JNIEnv<'_>,
+    read_array: &JObject<'_>,
+    write_array: &JObject<'_>,
+    f: impl FnOnce(&[A], &mut [B]) -> R,
+) -> Result<R, NativeError> {
+    let raw_env = env.get_raw();
+    let read_guard = unsafe {
+        crate::__private::CriticalArrayGuard::<A>::acquire(raw_env, read_array.as_raw(), false)?
+    };
+    let mut write_guard = unsafe {
+        crate::__private::CriticalArrayGuard::<B>::acquire(raw_env, write_array.as_raw(), true)?
+    };
+    Ok(f(read_guard.as_slice(), write_guard.as_mut_slice()))
+}
+
+/// Borrows a JVM `DirectByteBuffer` as a read-only `&[u8]` slice.
+pub fn with_direct_buffer<R>(
+    env: &JNIEnv<'_>,
+    buf: &JObject<'_>,
+    f: impl FnOnce(&[u8]) -> R,
+) -> Result<R, NativeError> {
+    if buf.is_null() {
+        return Err(NativeError::java(
+            "java/lang/NullPointerException",
+            "DirectByteBuffer argument was null",
+        ));
+    }
+    let jbuf = <&JByteBuffer>::from(buf);
+    let ptr = env.get_direct_buffer_address(jbuf)?;
+    let cap = env.get_direct_buffer_capacity(jbuf)?;
+    if ptr.is_null() && cap > 0 {
+        return Err(NativeError::java(
+            "java/lang/IllegalArgumentException",
+            "expected a direct ByteBuffer (use ByteBuffer.allocateDirect)",
+        ));
+    }
+    let slice = if cap == 0 {
+        &[]
+    } else {
+        // SAFETY: Valid direct buffer address and capacity returned by JNI.
+        unsafe { std::slice::from_raw_parts(ptr, cap) }
+    };
+    Ok(f(slice))
+}
+
+/// Borrows a JVM `DirectByteBuffer` as a mutable `&mut [u8]` slice.
+pub fn with_direct_buffer_mut<R>(
+    env: &JNIEnv<'_>,
+    buf: &JObject<'_>,
+    f: impl FnOnce(&mut [u8]) -> R,
+) -> Result<R, NativeError> {
+    if buf.is_null() {
+        return Err(NativeError::java(
+            "java/lang/NullPointerException",
+            "DirectByteBuffer argument was null",
+        ));
+    }
+    let jbuf = <&JByteBuffer>::from(buf);
+    let ptr = env.get_direct_buffer_address(jbuf)?;
+    let cap = env.get_direct_buffer_capacity(jbuf)?;
+    if ptr.is_null() && cap > 0 {
+        return Err(NativeError::java(
+            "java/lang/IllegalArgumentException",
+            "expected a direct ByteBuffer (use ByteBuffer.allocateDirect)",
+        ));
+    }
+    let slice = if cap == 0 {
+        &mut []
+    } else {
+        // SAFETY: Valid direct buffer address and capacity returned by JNI.
+        unsafe { std::slice::from_raw_parts_mut(ptr, cap) }
+    };
+    Ok(f(slice))
 }
 
 #[cfg(test)]

@@ -891,10 +891,24 @@ pub(crate) fn expand_java_binding(
 
     Ok(quote! {
         #[allow(non_camel_case_types)]
-        #vis struct #ident;
+        #[derive(Clone, Copy, Debug)]
+        #vis struct #ident(pub #rt::JvmObject);
 
         impl #ident {
             pub const CLASS_NAME: &'static str = #owner;
+            pub const DESCRIPTOR: &'static str = ::core::concat!("L", #owner, ";");
+
+            /// Creates a Java `null` reference of this bound type.
+            #[allow(dead_code)]
+            pub fn null() -> Self {
+                Self(#rt::JvmObject::null())
+            }
+
+            /// Wraps a valid JNI local [`JObject`] as this bound type without `unsafe`.
+            #[allow(dead_code)]
+            pub fn from_local(obj: #rt::jni::objects::JObject<'_>) -> Self {
+                Self(#rt::JvmObject::from_local(obj))
+            }
 
             /// Returns a process-lifetime cached `GlobalRef` to this Java class.
             #[allow(dead_code)]
@@ -932,6 +946,27 @@ pub(crate) fn expand_java_binding(
                 }
 
                 #(#emitters)*
+            }
+        }
+
+        unsafe impl #rt::JvmType for #ident {
+            type Raw = #rt::__private::jobject;
+            const DESCRIPTOR: &'static str = ::core::concat!("L", #owner, ";");
+            const JAVA_VALUE_KIND: #rt::__private::JavaValueKind =
+                #rt::__private::JavaValueKind::Object;
+
+            unsafe fn from_jvm(
+                ctx: &mut #rt::NativeContext,
+                raw: Self::Raw,
+            ) -> ::core::result::Result<Self, #rt::NativeError> {
+                Ok(Self(unsafe { #rt::JvmObject::from_jvm(ctx, raw)? }))
+            }
+
+            fn into_jvm(
+                self,
+                ctx: &mut #rt::NativeContext,
+            ) -> ::core::result::Result<Self::Raw, #rt::NativeError> {
+                self.0.into_jvm(ctx)
             }
         }
     })
