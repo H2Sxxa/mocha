@@ -71,16 +71,51 @@ pub use jni;
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub use mocha_bytecode::{self, CompressionMethod, JarBuilder, JarError};
 pub use mocha_jvm_macros::{
-    inject_hooks, mocha_annotation, mocha_inject, mocha_java, mocha_jvm, mocha_jvm_class,
-    mocha_jvm_inject, mocha_native, mocha_shared, register_injects, register_natives,
+    inject_hooks, mocha_annotation, mocha_bind, mocha_class, mocha_fn, mocha_inject, mocha_java,
+    mocha_jvm, mocha_jvm_class, mocha_jvm_inject, mocha_native, mocha_shared, register_injects,
+    register_natives,
 };
 
 /// Expands its tokens only when `mocha-jvm` is compiled with build-time
 /// bytecode generation enabled (`feature = "pack"` and not `cfg(mocha_runtime)`).
 ///
-/// Used internally by `mocha-jvm-macros` so proc-macro expansions automatically
-/// drop all `mocha-bytecode` codegen in runtime-only builds without requiring
-/// any feature flags on user crates.
+/// Downstream crates that need to touch pack-only APIs can gate them with
+/// `mocha_jvm::if_pack! { ... }` without configuring `check-cfg` for
+/// `cfg(mocha_runtime)`.
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
+#[macro_export]
+macro_rules! if_pack {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
+/// Expands to nothing in runtime-only builds (`--no-default-features` or
+/// `--cfg mocha_runtime`).
+#[cfg(not(all(feature = "pack", not(mocha_runtime))))]
+#[macro_export]
+macro_rules! if_pack {
+    ($($tt:tt)*) => {};
+}
+
+/// Expands its tokens only in runtime-only builds (`--no-default-features` or
+/// `--cfg mocha_runtime`).
+#[cfg(not(all(feature = "pack", not(mocha_runtime))))]
+#[macro_export]
+macro_rules! if_runtime {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
+/// Expands to nothing when build-time bytecode generation is enabled.
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
+#[macro_export]
+macro_rules! if_runtime {
+    ($($tt:tt)*) => {};
+}
+
+/// Internal macro alias used by `mocha-jvm-macros` expansions.
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 #[doc(hidden)]
 #[macro_export]
@@ -103,8 +138,11 @@ macro_rules! __if_pack {
 #[doc(hidden)]
 pub mod __private {
     use std::any::Any;
+    use std::sync::OnceLock;
 
     use jni::JNIEnv;
+    use jni::objects::{GlobalRef, JClass, JFieldID, JMethodID, JStaticFieldID, JStaticMethodID};
+    use jni::signature::{Primitive, ReturnType};
 
     pub use jni::sys::{
         JNIEnv as RawJniEnv, jboolean, jbyte, jchar, jdouble, jfloat, jint, jlong, jobject, jshort,
@@ -114,6 +152,131 @@ pub mod __private {
     pub use crate::shared::bind_shared_state_thunk;
 
     use crate::NativeError;
+
+    /// Process-lifetime cached `GlobalRef` to a JVM `Class` for `#[mocha_java]` runtime JNI calls.
+    pub struct CachedClass(OnceLock<GlobalRef>);
+
+    impl CachedClass {
+        pub const fn new() -> Self {
+            Self(OnceLock::new())
+        }
+
+        pub fn get<'a>(
+            &'a self,
+            env: &mut JNIEnv<'_>,
+            internal_name: &str,
+        ) -> Result<&'a GlobalRef, NativeError> {
+            if let Some(cls) = self.0.get() {
+                return Ok(cls);
+            }
+            let local = env.find_class(internal_name)?;
+            let global = env.new_global_ref(&local)?;
+            let _ = self.0.set(global);
+            self.0
+                .get()
+                .ok_or_else(|| NativeError::runtime("failed to cache GlobalRef"))
+        }
+    }
+
+    /// Process-lifetime cached `jfieldID` stored as `usize` (`Send + Sync`).
+    pub struct CachedFieldId(OnceLock<usize>);
+
+    impl CachedFieldId {
+        pub const fn new() -> Self {
+            Self(OnceLock::new())
+        }
+
+        pub fn get_instance(
+            &self,
+            env: &mut JNIEnv<'_>,
+            cls: &JClass<'_>,
+            name: &str,
+            descriptor: &str,
+        ) -> Result<JFieldID, NativeError> {
+            if let Some(&raw) = self.0.get() {
+                // SAFETY: Cached raw `jfieldID` from `get_field_id` on the declaring class.
+                return Ok(unsafe { JFieldID::from_raw(raw as jni::sys::jfieldID) });
+            }
+            let id = env.get_field_id(cls, name, descriptor)?;
+            let raw = id.into_raw();
+            let _ = self.0.set(raw as usize);
+            Ok(unsafe { JFieldID::from_raw(raw) })
+        }
+
+        pub fn get_static(
+            &self,
+            env: &mut JNIEnv<'_>,
+            cls: &JClass<'_>,
+            name: &str,
+            descriptor: &str,
+        ) -> Result<JStaticFieldID, NativeError> {
+            if let Some(&raw) = self.0.get() {
+                return Ok(unsafe { JStaticFieldID::from_raw(raw as jni::sys::jfieldID) });
+            }
+            let id = env.get_static_field_id(cls, name, descriptor)?;
+            let raw = id.into_raw();
+            let _ = self.0.set(raw as usize);
+            Ok(unsafe { JStaticFieldID::from_raw(raw) })
+        }
+    }
+
+    /// Process-lifetime cached `jmethodID` stored as `usize` (`Send + Sync`).
+    pub struct CachedMethodId(OnceLock<usize>);
+
+    impl CachedMethodId {
+        pub const fn new() -> Self {
+            Self(OnceLock::new())
+        }
+
+        pub fn get_instance(
+            &self,
+            env: &mut JNIEnv<'_>,
+            cls: &JClass<'_>,
+            name: &str,
+            descriptor: &str,
+        ) -> Result<JMethodID, NativeError> {
+            if let Some(&raw) = self.0.get() {
+                return Ok(unsafe { JMethodID::from_raw(raw as jni::sys::jmethodID) });
+            }
+            let id = env.get_method_id(cls, name, descriptor)?;
+            let raw = id.into_raw();
+            let _ = self.0.set(raw as usize);
+            Ok(unsafe { JMethodID::from_raw(raw) })
+        }
+
+        pub fn get_static(
+            &self,
+            env: &mut JNIEnv<'_>,
+            cls: &JClass<'_>,
+            name: &str,
+            descriptor: &str,
+        ) -> Result<JStaticMethodID, NativeError> {
+            if let Some(&raw) = self.0.get() {
+                return Ok(unsafe { JStaticMethodID::from_raw(raw as jni::sys::jmethodID) });
+            }
+            let id = env.get_static_method_id(cls, name, descriptor)?;
+            let raw = id.into_raw();
+            let _ = self.0.set(raw as usize);
+            Ok(unsafe { JStaticMethodID::from_raw(raw) })
+        }
+    }
+
+    /// Maps a JVM field or return-type descriptor to `jni::signature::ReturnType`.
+    pub fn jni_ret_type(desc: &str) -> ReturnType {
+        match desc.as_bytes().first().copied() {
+            Some(b'Z') => ReturnType::Primitive(Primitive::Boolean),
+            Some(b'B') => ReturnType::Primitive(Primitive::Byte),
+            Some(b'S') => ReturnType::Primitive(Primitive::Short),
+            Some(b'C') => ReturnType::Primitive(Primitive::Char),
+            Some(b'I') => ReturnType::Primitive(Primitive::Int),
+            Some(b'J') => ReturnType::Primitive(Primitive::Long),
+            Some(b'F') => ReturnType::Primitive(Primitive::Float),
+            Some(b'D') => ReturnType::Primitive(Primitive::Double),
+            Some(b'V') => ReturnType::Primitive(Primitive::Void),
+            Some(b'[') => ReturnType::Array,
+            _ => ReturnType::Object,
+        }
+    }
 
     /// Runtime return-kind tag used by `#[mocha_java]` cross-module bindings.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

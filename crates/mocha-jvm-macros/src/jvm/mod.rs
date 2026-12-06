@@ -131,6 +131,54 @@ enum MethodKind<'a> {
 /// Expands `#[mocha_jvm_class("pkg/Helper", extends = ..., implements = [...])] mod helper { ... }`
 /// so every function in the module compiles to pure JVM bytecode, supports `pub fn new(...)`
 /// constructors and `&self` instance methods, and exposes `class_builder()` / `build_bytes()`.
+/// Extracts an optional `#[rename("jvmMethodName")]` (or legacy
+/// `#[java(name = "jvmMethodName")]`) override from a `#[mocha_class]` method's
+/// attributes (removing it before rustc sees it).
+fn extract_java_method_name(attrs: &mut Vec<syn::Attribute>) -> syn::Result<Option<String>> {
+    let mut java_name = None;
+    let mut keep = Vec::with_capacity(attrs.len());
+    for attr in attrs.drain(..) {
+        if attr.path().is_ident("rename") {
+            let lit: LitStr = attr.parse_args()?;
+            java_name = Some(lit.value());
+            continue;
+        }
+        if !attr.path().is_ident("java") {
+            keep.push(attr);
+            continue;
+        }
+        let metas =
+            attr.parse_args_with(syn::punctuated::Punctuated::<Meta, Token![,]>::parse_terminated)?;
+        for meta in metas {
+            let Meta::NameValue(nv) = meta else {
+                return Err(syn::Error::new_spanned(
+                    meta,
+                    "expected `#[rename(\"jvmMethodName\")]` or `#[java(name = \"jvmMethodName\")]`",
+                ));
+            };
+            if !nv.path.is_ident("name") {
+                return Err(syn::Error::new_spanned(
+                    nv.path,
+                    "unsupported #[java(...)] option on #[mocha_class] method; expected `name`",
+                ));
+            }
+            let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(lit),
+                ..
+            }) = &nv.value
+            else {
+                return Err(syn::Error::new_spanned(
+                    nv.value,
+                    "`name` must be a string literal",
+                ));
+            };
+            java_name = Some(lit.value());
+        }
+    }
+    *attrs = keep;
+    Ok(java_name)
+}
+
 pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::Result<TokenStream2> {
     let internal_name: TokenStream2 = match &args.class_name {
         Expr::Lit(syn::ExprLit {
@@ -178,11 +226,13 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
             ));
         };
         let method_annotations = annotation::extract_jvm_annotations(&mut function.attrs)?;
+        let java_name_override = extract_java_method_name(&mut function.attrs)?;
         let fn_ident = function.sig.ident.clone();
-        let fn_name = fn_ident.to_string();
+        let rust_name = fn_ident.to_string();
+        let fn_name = java_name_override.unwrap_or_else(|| rust_name.clone());
         let has_receiver = matches!(function.sig.inputs.first(), Some(FnArg::Receiver(_)));
         let (descriptor, return_type) = derive_class_method_descriptor(&function)?;
-        let is_ctor = fn_name == "new";
+        let is_ctor = rust_name == "new";
         if is_ctor && has_receiver {
             return Err(syn::Error::new_spanned(
                 &function.sig.inputs,
@@ -197,7 +247,7 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
         }
         if !is_ctor && !has_receiver {
             siblings.insert(
-                fn_name.clone(),
+                rust_name.clone(),
                 SiblingMethod {
                     owner: internal_name.clone(),
                     descriptor: descriptor.clone(),
@@ -207,6 +257,7 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
         }
         method_entries.push((
             fn_ident,
+            rust_name,
             fn_name,
             descriptor,
             return_type,
@@ -232,7 +283,7 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
 
     let rt = crate::parse::runtime_crate();
     let method_registrations = method_entries.iter().map(
-        |(ident, name, descriptor, ret_ty, method_annotations, is_ctor, has_receiver)| {
+        |(ident, _rust_name, name, descriptor, ret_ty, method_annotations, is_ctor, has_receiver)| {
             if *is_ctor {
                 quote! {
                     .method(
@@ -269,9 +320,9 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
 
     let method_emitters = method_entries
         .iter()
-        .filter(|(_, _, _, _, _, is_ctor, has_receiver)| !*is_ctor && !*has_receiver)
-        .map(|(_, name, descriptor, ret_ty, _, _, _)| {
-            let emit_ident = quote::format_ident!("__mocha_emit_{name}");
+        .filter(|(_, _, _, _, _, _, is_ctor, has_receiver)| !*is_ctor && !*has_receiver)
+        .map(|(_, rust_name, name, descriptor, ret_ty, _, _, _)| {
+            let emit_ident = quote::format_ident!("__mocha_emit_{rust_name}");
             let ret_kind = ret_ty.java_value_kind_tokens();
             quote! {
                 #[doc(hidden)]

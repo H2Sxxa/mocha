@@ -1,6 +1,6 @@
 # Generated Java Bindings (`mocha bindgen`)
 
-`mocha bindgen` inspects one or more `.jar` archives (including standard Deflate-compressed JARs), `.class` files, or `.class` directories and generates strongly-typed Rust bindings directly consumable by `#[mocha_jvm]`, `#[mocha_jvm_class]`, and `#[mocha_jvm_inject]`.
+`mocha bindgen` inspects one or more `.jar` archives (including standard Deflate-compressed JARs), `.class` files, or `.class` directories and generates strongly-typed Rust bindings directly consumable by `#[mocha_fn]`, `#[mocha_class]`, and `#[mocha_jvm_inject]`.
 
 Generated class and interface bindings emit **proc-macro-free plain Rust** (`pub struct` + `impl`) so large APIs (thousands of classes) check quickly and provide full `rust-analyzer` autocompletion, parameter names, hover docs, and jump-to-definition.
 
@@ -64,7 +64,7 @@ mocha bindgen a.jar b.jar build/classes/ Foo.class -o src/bindings
 
 ### Classes & Interfaces (proc-macro-free)
 
-For each Java class or interface, `mocha bindgen` emits plain Rust with zero `#[mocha_java]` proc-macro invocations:
+For each Java class or interface, `mocha bindgen` emits plain Rust with zero `#[mocha_bind]` proc-macro invocations:
 
 ```rust
 #[derive(Debug, Clone, Copy)]
@@ -132,7 +132,7 @@ Java `@interface` types are emitted as typed `#[mocha_jvm::mocha_annotation("...
 
 ---
 
-## 4. Using Generated Bindings in `#[mocha_jvm_class]`
+## 4. Using Generated Bindings in `#[mocha_class]`
 
 ```rust
 use neoforge_bindings::net::neoforged::bus::api::{IEventBus, SubscribeEvent};
@@ -140,10 +140,10 @@ use neoforge_bindings::net::neoforged::fml::common::{EventBusSubscriber, Mod};
 use neoforge_bindings::net::neoforged::neoforge::event::tick::{
     ServerTickEvent, ServerTickEvent_Post,
 };
-use mocha_jvm::mocha_jvm_class;
+use mocha_jvm::mocha_class;
 
-#[mocha_jvm_class("dev/mocha/demo/DemoMod")]
-#[jvm(Mod("mocha_demo"))]
+#[mocha_class("dev/mocha/demo/DemoMod")]
+#[annotate(Mod("mocha_demo"))]
 pub mod demo_mod {
     pub fn new(_mod_bus: IEventBus) {}
 }

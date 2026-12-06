@@ -1,17 +1,19 @@
 //! `#[mocha_java("pkg/Class")]` / `#[mocha_java(interface = "pkg/Iface")]`
 //! macro for declaring reusable, cross-module Java method and field bindings
-//! (with optional access widening rules) consumed by `#[mocha_jvm]`,
-//! `#[mocha_jvm_class]`, and `#[mocha_jvm_inject]`.
+//! (with optional access widening rules) consumed by BOTH:
+//! - Compile-time bytecode emission (`#[mocha_jvm]`, `#[mocha_jvm_class]`, `#[mocha_jvm_inject]`)
+//! - Runtime cached JNI calls from `#[mocha_native]` Rust code (using `OnceLock`-cached
+//!   `GlobalRef` / `jfieldID` / `jmethodID` and `*_unchecked` calls with zero per-call lookups).
 
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::{format_ident, quote};
 use syn::{
-    Expr, ExprLit, FnArg, ItemTrait, Lit, LitStr, Meta, ReturnType, Token, TraitItem,
+    Expr, ExprLit, FnArg, ItemTrait, Lit, LitStr, Meta, ReturnType, Token, TraitItem, Type,
     parse::{Parse, ParseStream},
     punctuated::Punctuated,
 };
 
-use crate::jvm::{JvmValType, parse_val_type};
+use crate::jvm::{JvmValType, parse_val_type, type_descriptor_tokens};
 
 pub(crate) struct JavaClassArgs {
     owner: LitStr,
@@ -100,6 +102,7 @@ struct MemberAttrOverrides {
     descriptor: Option<String>,
     field: Option<Option<String>>,
     setter: bool,
+    ctor: bool,
     widen: Option<(String, Span)>,
 }
 
@@ -108,9 +111,102 @@ fn parse_member_overrides(attrs: &[syn::Attribute]) -> syn::Result<MemberAttrOve
     let mut descriptor = None;
     let mut field = None;
     let mut setter = false;
+    let mut ctor = false;
     let mut widen = None;
 
     for attr in attrs {
+        if attr.path().is_ident("rename") {
+            let lit: LitStr = attr.parse_args()?;
+            java_name = Some(lit.value());
+            continue;
+        }
+        if attr.path().is_ident("ctor") {
+            ctor = true;
+            if let syn::Meta::List(list) = &attr.meta {
+                let metas = list
+                    .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
+                for meta in metas {
+                    if let Meta::NameValue(ref nv) = meta
+                        && nv.path.is_ident("descriptor")
+                        && let Expr::Lit(ExprLit {
+                            lit: Lit::Str(lit), ..
+                        }) = &nv.value
+                    {
+                        descriptor = Some(lit.value());
+                    } else {
+                        return Err(syn::Error::new_spanned(
+                            meta,
+                            "expected `#[ctor]` or `#[ctor(descriptor = \"...\")]`",
+                        ));
+                    }
+                }
+            }
+            continue;
+        }
+        if attr.path().is_ident("setter") {
+            setter = true;
+            continue;
+        }
+        if attr.path().is_ident("field") {
+            match &attr.meta {
+                syn::Meta::Path(_) => {
+                    field = Some(None);
+                }
+                syn::Meta::List(list) => {
+                    let mut parsed_name: Option<String> = None;
+                    list.parse_args_with(|input: ParseStream<'_>| {
+                        if input.peek(LitStr) {
+                            let lit: LitStr = input.parse()?;
+                            parsed_name = Some(lit.value());
+                            if input.peek(Token![,]) {
+                                let _comma: Token![,] = input.parse()?;
+                            }
+                        }
+                        if !input.is_empty() {
+                            for meta in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
+                                match meta {
+                                    Meta::Path(p) if p.is_ident("setter") => setter = true,
+                                    Meta::NameValue(nv) => {
+                                        let Some(ident) = nv.path.get_ident().map(ToString::to_string) else {
+                                            return Err(syn::Error::new_spanned(nv.path, "unknown #[field] option"));
+                                        };
+                                        let Expr::Lit(ExprLit { lit: Lit::Str(lit), .. }) = &nv.value else {
+                                            return Err(syn::Error::new_spanned(nv.value, "expected string literal"));
+                                        };
+                                        match ident.as_str() {
+                                            "name" => parsed_name = Some(lit.value()),
+                                            "descriptor" => descriptor = Some(lit.value()),
+                                            "widen" => widen = Some((lit.value(), lit.span())),
+                                            _ => {
+                                                return Err(syn::Error::new_spanned(
+                                                    nv.path,
+                                                    format!("unknown #[field] option `{ident}`"),
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    other => {
+                                        return Err(syn::Error::new_spanned(
+                                            other,
+                                            "expected `#[field]`, `#[field(\"name\")]`, `descriptor = \"...\"`, `setter`, or `widen = \"...\"`",
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        Ok(())
+                    })?;
+                    field = Some(parsed_name);
+                }
+                other => {
+                    return Err(syn::Error::new_spanned(
+                        other,
+                        "expected `#[field]` or `#[field(\"javaName\", ...)]`",
+                    ));
+                }
+            }
+            continue;
+        }
         if !attr.path().is_ident("java") {
             continue;
         }
@@ -122,10 +218,12 @@ fn parse_member_overrides(attrs: &[syn::Attribute]) -> syn::Result<MemberAttrOve
                         field = Some(None);
                     } else if path.is_ident("setter") {
                         setter = true;
+                    } else if path.is_ident("ctor") {
+                        ctor = true;
                     } else {
                         return Err(syn::Error::new_spanned(
                             path,
-                            "unknown #[java] flag; expected `field` or `setter`",
+                            "unknown #[java] flag; expected `field`, `setter`, or `ctor`",
                         ));
                     }
                 }
@@ -155,7 +253,7 @@ fn parse_member_overrides(attrs: &[syn::Attribute]) -> syn::Result<MemberAttrOve
                 other => {
                     return Err(syn::Error::new_spanned(
                         other,
-                        "expected `name = \"...\"`, `descriptor = \"...\"`, `field`, `field = \"...\"`, `setter`, or `widen = \"...\"`",
+                        "expected `name = \"...\"`, `descriptor = \"...\"`, `field`, `field = \"...\"`, `setter`, `ctor`, or `widen = \"...\"`",
                     ));
                 }
             }
@@ -167,8 +265,146 @@ fn parse_member_overrides(attrs: &[syn::Attribute]) -> syn::Result<MemberAttrOve
         descriptor,
         field,
         setter,
+        ctor,
         widen,
     })
+}
+
+#[derive(Clone, Copy)]
+enum JniKind {
+    Bool,
+    Byte,
+    Short,
+    Char,
+    Int,
+    Long,
+    Float,
+    Double,
+    String,
+    Object,
+    Void,
+}
+
+fn classify_jni_type(ty: &Type) -> JniKind {
+    if let Type::Reference(reference) = ty
+        && let Type::Path(path) = reference.elem.as_ref()
+        && path.path.is_ident("str")
+    {
+        return JniKind::String;
+    }
+    if let Type::Tuple(tuple) = ty
+        && tuple.elems.is_empty()
+    {
+        return JniKind::Void;
+    }
+    if let Type::Path(path) = ty
+        && let Some(ident) = path.path.get_ident()
+    {
+        return match ident.to_string().as_str() {
+            "bool" => JniKind::Bool,
+            "i8" => JniKind::Byte,
+            "i16" => JniKind::Short,
+            "u16" => JniKind::Char,
+            "i32" => JniKind::Int,
+            "i64" => JniKind::Long,
+            "f32" => JniKind::Float,
+            "f64" => JniKind::Double,
+            "String" => JniKind::String,
+            _ => JniKind::Object,
+        };
+    }
+    JniKind::Object
+}
+
+impl JniKind {
+    fn param_ty(self, rt: &TokenStream2) -> TokenStream2 {
+        match self {
+            Self::Bool => quote!(bool),
+            Self::Byte => quote!(i8),
+            Self::Short => quote!(i16),
+            Self::Char => quote!(u16),
+            Self::Int => quote!(i32),
+            Self::Long => quote!(i64),
+            Self::Float => quote!(f32),
+            Self::Double => quote!(f64),
+            Self::String => quote!(&str),
+            Self::Object => quote!(&#rt::jni::objects::JObject<'_>),
+            Self::Void => quote!(()),
+        }
+    }
+
+    fn return_ty(self, rt: &TokenStream2) -> TokenStream2 {
+        match self {
+            Self::Bool => quote!(bool),
+            Self::Byte => quote!(i8),
+            Self::Short => quote!(i16),
+            Self::Char => quote!(u16),
+            Self::Int => quote!(i32),
+            Self::Long => quote!(i64),
+            Self::Float => quote!(f32),
+            Self::Double => quote!(f64),
+            Self::String => quote!(::std::string::String),
+            Self::Object => quote!(#rt::jni::objects::JObject<'local>),
+            Self::Void => quote!(()),
+        }
+    }
+
+    fn needs_local_lifetime(self) -> bool {
+        matches!(self, Self::Object)
+    }
+
+    /// Emits `(prep_stmt, jvalue_expr)` converting Rust parameter `ident` to `jni::objects::JValue`.
+    fn arg_to_jvalue(
+        self,
+        rt: &TokenStream2,
+        ident: &syn::Ident,
+        idx: usize,
+    ) -> (TokenStream2, TokenStream2) {
+        match self {
+            Self::Bool => (quote!(), quote!(#rt::jni::objects::JValue::Bool(#ident as u8))),
+            Self::Byte => (quote!(), quote!(#rt::jni::objects::JValue::Byte(#ident))),
+            Self::Short => (quote!(), quote!(#rt::jni::objects::JValue::Short(#ident))),
+            Self::Char => (quote!(), quote!(#rt::jni::objects::JValue::Char(#ident))),
+            Self::Int => (quote!(), quote!(#rt::jni::objects::JValue::Int(#ident))),
+            Self::Long => (quote!(), quote!(#rt::jni::objects::JValue::Long(#ident))),
+            Self::Float => (quote!(), quote!(#rt::jni::objects::JValue::Float(#ident))),
+            Self::Double => (quote!(), quote!(#rt::jni::objects::JValue::Double(#ident))),
+            Self::String => {
+                let s_ident = format_ident!("__mocha_jstr_{idx}");
+                (
+                    quote!(let #s_ident = env.new_string(#ident)?;),
+                    quote!(#rt::jni::objects::JValue::Object(&#s_ident)),
+                )
+            }
+            Self::Object => (quote!(), quote!(#rt::jni::objects::JValue::Object(#ident))),
+            Self::Void => (quote!(), quote!(#rt::jni::objects::JValue::Void)),
+        }
+    }
+
+    /// Emits conversion from `jni::objects::JValueOwned<'local>` (`val`) to Rust return value.
+    fn extract_return(self, rt: &TokenStream2) -> TokenStream2 {
+        match self {
+            Self::Bool => quote!(Ok(__mocha_val.z()?)),
+            Self::Byte => quote!(Ok(__mocha_val.b()?)),
+            Self::Short => quote!(Ok(__mocha_val.s()?)),
+            Self::Char => quote!(Ok(__mocha_val.c()?)),
+            Self::Int => quote!(Ok(__mocha_val.i()?)),
+            Self::Long => quote!(Ok(__mocha_val.j()?)),
+            Self::Float => quote!(Ok(__mocha_val.f()?)),
+            Self::Double => quote!(Ok(__mocha_val.d()?)),
+            Self::String => quote!({
+                let __mocha_obj = __mocha_val.l()?;
+                if __mocha_obj.is_null() {
+                    Ok(::std::string::String::new())
+                } else {
+                    let __mocha_js = #rt::jni::objects::JString::from(__mocha_obj);
+                    Ok(env.get_string(&__mocha_js)?.into())
+                }
+            }),
+            Self::Object => quote!(Ok(__mocha_val.l()?)),
+            Self::Void => quote!(Ok(())),
+        }
+    }
 }
 
 pub(crate) fn expand_java_binding(
@@ -193,6 +429,7 @@ pub(crate) fn expand_java_binding(
     };
 
     let mut emitters = Vec::new();
+    let mut jni_methods = Vec::new();
     let mut widen_methods = Vec::new();
     let mut widen_fields = Vec::new();
 
@@ -204,7 +441,8 @@ pub(crate) fn expand_java_binding(
             ));
         };
         let overrides = parse_member_overrides(&method.attrs)?;
-        let raw_rust_name = method.sig.ident.to_string();
+        let fn_ident = &method.sig.ident;
+        let raw_rust_name = fn_ident.to_string();
         let rust_name = raw_rust_name
             .strip_prefix("r#")
             .unwrap_or(&raw_rust_name)
@@ -213,6 +451,7 @@ pub(crate) fn expand_java_binding(
 
         let mut is_instance = false;
         let mut param_types = Vec::new();
+        let mut param_syn_types = Vec::new();
         for input in &method.sig.inputs {
             match input {
                 FnArg::Receiver(_) => {
@@ -220,35 +459,79 @@ pub(crate) fn expand_java_binding(
                 }
                 FnArg::Typed(pat_type) => {
                     param_types.push(parse_val_type(&pat_type.ty)?);
+                    param_syn_types.push((*pat_type.ty).clone());
                 }
             }
         }
-        let ret_ty = match &method.sig.output {
-            ReturnType::Default => JvmValType::Void,
-            ReturnType::Type(_, ty) => parse_val_type(ty)?,
+        let ret_syn_ty: Option<Type> = match &method.sig.output {
+            ReturnType::Default => None,
+            ReturnType::Type(_, ty) => Some((**ty).clone()),
+        };
+        let ret_ty = match &ret_syn_ty {
+            None => JvmValType::Void,
+            Some(ty) => parse_val_type(ty)?,
+        };
+        let ret_jni_kind = match &ret_syn_ty {
+            None => JniKind::Void,
+            Some(ty) => classify_jni_type(ty),
         };
 
+        // -------------------------------------------------------------------
+        // 1. Field getter / setter (`#[java(field)]` / `#[java(field, setter)]`)
+        // -------------------------------------------------------------------
         if let Some(explicit_field_name) = overrides.field {
             let field_name = explicit_field_name
                 .or(overrides.java_name)
                 .unwrap_or_else(|| rust_name.clone());
 
-            let (field_desc, op_tokens, ret_kind) = if overrides.setter {
+            let field_desc_expr: TokenStream2 = match &overrides.descriptor {
+                Some(d) => quote!(::std::string::String::from(#d)),
+                None => {
+                    if overrides.setter {
+                        if param_syn_types.len() != 1 || ret_ty != JvmValType::Void {
+                            return Err(syn::Error::new_spanned(
+                                &method.sig,
+                                "#[java(field, setter)] must take exactly one value parameter and return `()`",
+                            ));
+                        }
+                        type_descriptor_tokens(&param_syn_types[0])?
+                    } else {
+                        let Some(rty) = &ret_syn_ty else {
+                            return Err(syn::Error::new_spanned(
+                                &method.sig,
+                                "#[java(field)] getter must take no value parameters and return a non-void type",
+                            ));
+                        };
+                        if !param_types.is_empty() || ret_ty == JvmValType::Void {
+                            return Err(syn::Error::new_spanned(
+                                &method.sig,
+                                "#[java(field)] getter must take no value parameters and return a non-void type",
+                            ));
+                        }
+                        type_descriptor_tokens(rty)?
+                    }
+                }
+            };
+
+            let (op_tokens, ret_kind) = if overrides.setter {
                 if param_types.len() != 1 || ret_ty != JvmValType::Void {
                     return Err(syn::Error::new_spanned(
                         &method.sig,
                         "#[java(field, setter)] must take exactly one value parameter and return `()`",
                     ));
                 }
-                let desc = overrides
-                    .descriptor
-                    .unwrap_or_else(|| param_types[0].jvm_descriptor().to_string());
                 let op = if is_instance {
-                    quote! { code.put_field(#owner, #field_name, #desc); }
+                    quote! {
+                        let __desc: ::std::string::String = #field_desc_expr;
+                        code.put_field(#owner, #field_name, &__desc);
+                    }
                 } else {
-                    quote! { code.put_static(#owner, #field_name, #desc); }
+                    quote! {
+                        let __desc: ::std::string::String = #field_desc_expr;
+                        code.put_static(#owner, #field_name, &__desc);
+                    }
                 };
-                (desc, op, JvmValType::Void.java_value_kind_tokens())
+                (op, JvmValType::Void.java_value_kind_tokens())
             } else {
                 if !param_types.is_empty() || ret_ty == JvmValType::Void {
                     return Err(syn::Error::new_spanned(
@@ -256,15 +539,18 @@ pub(crate) fn expand_java_binding(
                         "#[java(field)] getter must take no value parameters and return a non-void type",
                     ));
                 }
-                let desc = overrides
-                    .descriptor
-                    .unwrap_or_else(|| ret_ty.jvm_descriptor().to_string());
                 let op = if is_instance {
-                    quote! { code.get_field(#owner, #field_name, #desc); }
+                    quote! {
+                        let __desc: ::std::string::String = #field_desc_expr;
+                        code.get_field(#owner, #field_name, &__desc);
+                    }
                 } else {
-                    quote! { code.get_static(#owner, #field_name, #desc); }
+                    quote! {
+                        let __desc: ::std::string::String = #field_desc_expr;
+                        code.get_static(#owner, #field_name, &__desc);
+                    }
                 };
-                (desc, op, ret_ty.java_value_kind_tokens())
+                (op, ret_ty.java_value_kind_tokens())
             };
 
             if let Some((mode, span)) = overrides.widen {
@@ -281,7 +567,7 @@ pub(crate) fn expand_java_binding(
                 widen_fields.push(quote! {
                     #rt::mocha_bytecode::FieldAccessWiden {
                         name: ::std::string::String::from(#field_name),
-                        descriptor: ::std::string::String::from(#field_desc),
+                        descriptor: #field_desc_expr,
                         access: #access,
                     }
                 });
@@ -290,7 +576,7 @@ pub(crate) fn expand_java_binding(
             emitters.push(quote! {
                 #[doc(hidden)]
                 #[inline]
-                #[allow(non_snake_case)]
+                #[allow(dead_code, non_snake_case)]
                 pub fn #emit_ident(
                     code: &mut #rt::mocha_bytecode::CodeBuilder,
                 ) -> #rt::__private::JavaValueKind {
@@ -298,6 +584,104 @@ pub(crate) fn expand_java_binding(
                     #ret_kind
                 }
             });
+
+            // Runtime cached JNI field getter / setter
+            if overrides.setter {
+                let val_kind = classify_jni_type(&param_syn_types[0]);
+                let val_ty = val_kind.param_ty(&rt);
+                let val_ident = format_ident!("value");
+                let (prep, jval) = val_kind.arg_to_jvalue(&rt, &val_ident, 0);
+                if is_instance {
+                    jni_methods.push(quote! {
+                        #[allow(dead_code, non_snake_case)]
+                        pub fn #fn_ident(
+                            env: &mut #rt::jni::JNIEnv<'_>,
+                            obj: &#rt::jni::objects::JObject<'_>,
+                            #val_ident: #val_ty,
+                        ) -> ::core::result::Result<(), #rt::NativeError> {
+                            static FIELD_ID: #rt::__private::CachedFieldId = #rt::__private::CachedFieldId::new();
+                            let __cls_ref = Self::jclass(env)?;
+                            let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
+                            let __desc: ::std::string::String = #field_desc_expr;
+                            let __fid = FIELD_ID.get_instance(env, __cls, #field_name, &__desc)?;
+                            #prep
+                            // SAFETY: `__fid` was resolved from `Self::CLASS_NAME` with exact descriptor `__desc`.
+                            unsafe {
+                                env.set_field_unchecked(obj, __fid, #jval)?;
+                            }
+                            Ok(())
+                        }
+                    });
+                } else {
+                    jni_methods.push(quote! {
+                        #[allow(dead_code, non_snake_case)]
+                        pub fn #fn_ident(
+                            env: &mut #rt::jni::JNIEnv<'_>,
+                            #val_ident: #val_ty,
+                        ) -> ::core::result::Result<(), #rt::NativeError> {
+                            static FIELD_ID: #rt::__private::CachedFieldId = #rt::__private::CachedFieldId::new();
+                            let __cls_ref = Self::jclass(env)?;
+                            let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
+                            let __desc: ::std::string::String = #field_desc_expr;
+                            let __fid = FIELD_ID.get_static(env, __cls, #field_name, &__desc)?;
+                            #prep
+                            unsafe {
+                                env.set_static_field(__cls, __fid, #jval)?;
+                            }
+                            Ok(())
+                        }
+                    });
+                }
+            } else {
+                let ret_out = ret_jni_kind.return_ty(&rt);
+                let extract = ret_jni_kind.extract_return(&rt);
+                let lt = if ret_jni_kind.needs_local_lifetime() {
+                    quote!(<'local>)
+                } else {
+                    quote!()
+                };
+                let env_lt = if ret_jni_kind.needs_local_lifetime() {
+                    quote!('local)
+                } else {
+                    quote!('_)
+                };
+                if is_instance {
+                    jni_methods.push(quote! {
+                        #[allow(dead_code, non_snake_case)]
+                        pub fn #fn_ident #lt(
+                            env: &mut #rt::jni::JNIEnv<#env_lt>,
+                            obj: &#rt::jni::objects::JObject<'_>,
+                        ) -> ::core::result::Result<#ret_out, #rt::NativeError> {
+                            static FIELD_ID: #rt::__private::CachedFieldId = #rt::__private::CachedFieldId::new();
+                            let __cls_ref = Self::jclass(env)?;
+                            let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
+                            let __desc: ::std::string::String = #field_desc_expr;
+                            let __fid = FIELD_ID.get_instance(env, __cls, #field_name, &__desc)?;
+                            let __ret_ty = #rt::__private::jni_ret_type(&__desc);
+                            // SAFETY: `__fid` and `__ret_ty` match the declaring class field descriptor.
+                            let __mocha_val = unsafe { env.get_field_unchecked(obj, __fid, __ret_ty)? };
+                            #extract
+                        }
+                    });
+                } else {
+                    jni_methods.push(quote! {
+                        #[allow(dead_code, non_snake_case)]
+                        pub fn #fn_ident #lt(
+                            env: &mut #rt::jni::JNIEnv<#env_lt>,
+                        ) -> ::core::result::Result<#ret_out, #rt::NativeError> {
+                            static FIELD_ID: #rt::__private::CachedFieldId = #rt::__private::CachedFieldId::new();
+                            let __cls_ref = Self::jclass(env)?;
+                            let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
+                            let __desc: ::std::string::String = #field_desc_expr;
+                            let __fid = FIELD_ID.get_static(env, __cls, #field_name, &__desc)?;
+                            let __java_ty = #rt::jni::signature::JavaType::from_str(&__desc)
+                                .map_err(|e| #rt::NativeError::runtime(::std::format!("invalid field descriptor {__desc}: {e}")))?;
+                            let __mocha_val = env.get_static_field_unchecked(__cls, __fid, __java_ty)?;
+                            #extract
+                        }
+                    });
+                }
+            }
             continue;
         }
 
@@ -308,14 +692,75 @@ pub(crate) fn expand_java_binding(
             ));
         }
 
-        let java_name = overrides.java_name.unwrap_or_else(|| rust_name.clone());
-        let mut derived_desc = String::from("(");
-        for ty in &param_types {
-            derived_desc.push_str(ty.jvm_descriptor());
+        // Build full method descriptor expression `(...)R`
+        let param_desc_tokens: Vec<TokenStream2> = param_syn_types
+            .iter()
+            .map(type_descriptor_tokens)
+            .collect::<syn::Result<Vec<_>>>()?;
+        let ret_desc_token: TokenStream2 = if overrides.ctor {
+            quote!(::std::string::String::from("V"))
+        } else {
+            match &ret_syn_ty {
+                None => quote!(::std::string::String::from("V")),
+                Some(ty) => type_descriptor_tokens(ty)?,
+            }
+        };
+
+        let descriptor_expr: TokenStream2 = match &overrides.descriptor {
+            Some(d) => quote!(::std::string::String::from(#d)),
+            None => quote!({
+                let mut __d = ::std::string::String::from("(");
+                #(
+                    let __pd: ::std::string::String = #param_desc_tokens;
+                    __d.push_str(&__pd);
+                )*
+                __d.push(')');
+                let __rd: ::std::string::String = #ret_desc_token;
+                __d.push_str(&__rd);
+                __d
+            }),
+        };
+
+        // -------------------------------------------------------------------
+        // 2. Constructor (`#[java(ctor)]`)
+        // -------------------------------------------------------------------
+        if overrides.ctor {
+            let mut jni_params = Vec::new();
+            let mut jni_preps = Vec::new();
+            let mut jni_jvals = Vec::new();
+            for (idx, pty) in param_syn_types.iter().enumerate() {
+                let p_ident = format_ident!("arg_{idx}");
+                let p_kind = classify_jni_type(pty);
+                let p_ty = p_kind.param_ty(&rt);
+                let (prep, jval) = p_kind.arg_to_jvalue(&rt, &p_ident, idx);
+                jni_params.push(quote!(#p_ident: #p_ty));
+                jni_preps.push(prep);
+                jni_jvals.push(quote!(#jval.as_jni()));
+            }
+            jni_methods.push(quote! {
+                #[allow(dead_code, non_snake_case, clippy::too_many_arguments)]
+                pub fn #fn_ident<'local>(
+                    env: &mut #rt::jni::JNIEnv<'local>,
+                    #(#jni_params),*
+                ) -> ::core::result::Result<#rt::jni::objects::JObject<'local>, #rt::NativeError> {
+                    static CTOR_ID: #rt::__private::CachedMethodId = #rt::__private::CachedMethodId::new();
+                    let __cls_ref = Self::jclass(env)?;
+                    let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
+                    let __desc: ::std::string::String = #descriptor_expr;
+                    let __mid = CTOR_ID.get_instance(env, __cls, "<init>", &__desc)?;
+                    #(#jni_preps)*
+                    let __args = [#(#jni_jvals),*];
+                    // SAFETY: `__mid` is `<init>` on `Self::CLASS_NAME` matching `__desc`.
+                    Ok(unsafe { env.new_object_unchecked(__cls, __mid, &__args)? })
+                }
+            });
+            continue;
         }
-        derived_desc.push(')');
-        derived_desc.push_str(ret_ty.jvm_descriptor());
-        let descriptor = overrides.descriptor.unwrap_or(derived_desc);
+
+        // -------------------------------------------------------------------
+        // 3. Regular instance or static method
+        // -------------------------------------------------------------------
+        let java_name = overrides.java_name.unwrap_or_else(|| rust_name.clone());
 
         if let Some((mode, span)) = overrides.widen {
             let access = match mode.as_str() {
@@ -331,18 +776,27 @@ pub(crate) fn expand_java_binding(
             widen_methods.push(quote! {
                 #rt::mocha_bytecode::MethodAccessWiden {
                     name: ::std::string::String::from(#java_name),
-                    descriptor: ::std::string::String::from(#descriptor),
+                    descriptor: #descriptor_expr,
                     access: #access,
                 }
             });
         }
 
         let invoke_tokens = if !is_instance {
-            quote! { code.invoke_static(#owner, #java_name, #descriptor); }
+            quote! {
+                let __desc: ::std::string::String = #descriptor_expr;
+                code.invoke_static(#owner, #java_name, &__desc);
+            }
         } else if args.is_interface {
-            quote! { code.invoke_interface(#owner, #java_name, #descriptor); }
+            quote! {
+                let __desc: ::std::string::String = #descriptor_expr;
+                code.invoke_interface(#owner, #java_name, &__desc);
+            }
         } else {
-            quote! { code.invoke_virtual(#owner, #java_name, #descriptor); }
+            quote! {
+                let __desc: ::std::string::String = #descriptor_expr;
+                code.invoke_virtual(#owner, #java_name, &__desc);
+            }
         };
         let ret_kind = ret_ty.java_value_kind_tokens();
 
@@ -357,6 +811,82 @@ pub(crate) fn expand_java_binding(
                 #ret_kind
             }
         });
+
+        // Runtime cached JNI method wrapper
+        let mut jni_params = Vec::new();
+        let mut jni_preps = Vec::new();
+        let mut jni_jvals = Vec::new();
+        for (idx, pty) in param_syn_types.iter().enumerate() {
+            let p_ident = format_ident!("arg_{idx}");
+            let p_kind = classify_jni_type(pty);
+            let p_ty = p_kind.param_ty(&rt);
+            let (prep, jval) = p_kind.arg_to_jvalue(&rt, &p_ident, idx);
+            jni_params.push(quote!(#p_ident: #p_ty));
+            jni_preps.push(prep);
+            jni_jvals.push(quote!(#jval.as_jni()));
+        }
+        let ret_out = ret_jni_kind.return_ty(&rt);
+        let extract = ret_jni_kind.extract_return(&rt);
+        let lt = if ret_jni_kind.needs_local_lifetime() {
+            quote!(<'local>)
+        } else {
+            quote!()
+        };
+        let env_lt = if ret_jni_kind.needs_local_lifetime() {
+            quote!('local)
+        } else {
+            quote!('_)
+        };
+        let ret_desc_for_jni: TokenStream2 = match &overrides.descriptor {
+            Some(d) => {
+                let after_paren = d.rsplit(')').next().unwrap_or("V");
+                quote!(#after_paren)
+            }
+            None => quote!(&{ let __r: ::std::string::String = #ret_desc_token; __r }),
+        };
+
+        if is_instance {
+            jni_methods.push(quote! {
+                #[allow(dead_code, non_snake_case, clippy::too_many_arguments)]
+                pub fn #fn_ident #lt(
+                    env: &mut #rt::jni::JNIEnv<#env_lt>,
+                    obj: &#rt::jni::objects::JObject<'_>,
+                    #(#jni_params),*
+                ) -> ::core::result::Result<#ret_out, #rt::NativeError> {
+                    static METHOD_ID: #rt::__private::CachedMethodId = #rt::__private::CachedMethodId::new();
+                    let __cls_ref = Self::jclass(env)?;
+                    let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
+                    let __desc: ::std::string::String = #descriptor_expr;
+                    let __mid = METHOD_ID.get_instance(env, __cls, #java_name, &__desc)?;
+                    let __ret_ty = #rt::__private::jni_ret_type(#ret_desc_for_jni);
+                    #(#jni_preps)*
+                    let __args = [#(#jni_jvals),*];
+                    // SAFETY: `__mid` and `__ret_ty` match `Self::CLASS_NAME` method `#java_name` with `#__desc`.
+                    let __mocha_val = unsafe { env.call_method_unchecked(obj, __mid, __ret_ty, &__args)? };
+                    #extract
+                }
+            });
+        } else {
+            jni_methods.push(quote! {
+                #[allow(dead_code, non_snake_case, clippy::too_many_arguments)]
+                pub fn #fn_ident #lt(
+                    env: &mut #rt::jni::JNIEnv<#env_lt>,
+                    #(#jni_params),*
+                ) -> ::core::result::Result<#ret_out, #rt::NativeError> {
+                    static METHOD_ID: #rt::__private::CachedMethodId = #rt::__private::CachedMethodId::new();
+                    let __cls_ref = Self::jclass(env)?;
+                    let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
+                    let __desc: ::std::string::String = #descriptor_expr;
+                    let __mid = METHOD_ID.get_static(env, __cls, #java_name, &__desc)?;
+                    let __ret_ty = #rt::__private::jni_ret_type(#ret_desc_for_jni);
+                    #(#jni_preps)*
+                    let __args = [#(#jni_jvals),*];
+                    // SAFETY: `__mid` and `__ret_ty` match `Self::CLASS_NAME` static method `#java_name` with `#__desc`.
+                    let __mocha_val = unsafe { env.call_static_method_unchecked(__cls, __mid, __ret_ty, &__args)? };
+                    #extract
+                }
+            });
+        }
     }
 
     Ok(quote! {
@@ -366,9 +896,32 @@ pub(crate) fn expand_java_binding(
         impl #ident {
             pub const CLASS_NAME: &'static str = #owner;
 
+            /// Returns a process-lifetime cached `GlobalRef` to this Java class.
+            #[allow(dead_code)]
+            pub fn jclass(
+                env: &mut #rt::jni::JNIEnv<'_>,
+            ) -> ::core::result::Result<&'static #rt::jni::objects::GlobalRef, #rt::NativeError> {
+                static CLASS: #rt::__private::CachedClass = #rt::__private::CachedClass::new();
+                CLASS.get(env, Self::CLASS_NAME)
+            }
+
+            /// Returns `true` if `obj` is an instance of this Java class/interface.
+            #[allow(dead_code)]
+            pub fn is_instance(
+                env: &mut #rt::jni::JNIEnv<'_>,
+                obj: &#rt::jni::objects::JObject<'_>,
+            ) -> ::core::result::Result<bool, #rt::NativeError> {
+                let __cls_ref = Self::jclass(env)?;
+                let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
+                Ok(env.is_instance_of(obj, __cls)?)
+            }
+
+            #(#jni_methods)*
+
             #rt::__if_pack! {
                 /// Returns the access-widening rules declared on this binding and its members.
                 #[inline]
+                #[allow(dead_code)]
                 pub fn widen_spec() -> #rt::mocha_bytecode::ClassAccessWiden {
                     #rt::mocha_bytecode::ClassAccessWiden {
                         class: ::std::string::String::from(#owner),
