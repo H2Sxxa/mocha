@@ -231,6 +231,7 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
         let rust_name = fn_ident.to_string();
         let fn_name = java_name_override.unwrap_or_else(|| rust_name.clone());
         let has_receiver = matches!(function.sig.inputs.first(), Some(FnArg::Receiver(_)));
+        let is_private = matches!(function.vis, syn::Visibility::Inherited);
         let (descriptor, return_type) = derive_class_method_descriptor(&function)?;
         let is_ctor = rust_name == "new";
         if is_ctor && has_receiver {
@@ -264,6 +265,7 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
             method_annotations,
             is_ctor,
             has_receiver,
+            is_private,
         ));
         functions.push((function, is_ctor, has_receiver));
     }
@@ -283,11 +285,26 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
 
     let rt = crate::parse::runtime_crate();
     let method_registrations = method_entries.iter().map(
-        |(ident, _rust_name, name, descriptor, ret_ty, method_annotations, is_ctor, has_receiver)| {
+        |(
+            ident,
+            _rust_name,
+            name,
+            descriptor,
+            ret_ty,
+            method_annotations,
+            is_ctor,
+            has_receiver,
+            is_private,
+        )| {
+            let vis_flag = if *is_private {
+                quote!(#rt::mocha_bytecode::MethodAccessFlags::PRIVATE)
+            } else {
+                quote!(#rt::mocha_bytecode::MethodAccessFlags::PUBLIC)
+            };
             if *is_ctor {
                 quote! {
                     .method(
-                        #rt::mocha_bytecode::MethodSpec::public_instance("<init>", #descriptor)
+                        #rt::mocha_bytecode::MethodSpec::new("<init>", #descriptor, #vis_flag)
                             #(#method_annotations)*
                             .code(self::#ident()),
                     )
@@ -302,14 +319,14 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
                 } else {
                     quote!(self::#ident())
                 };
-                let spec_fn = if *has_receiver {
-                    quote!(#rt::mocha_bytecode::MethodSpec::public_instance)
+                let access_flags = if *has_receiver {
+                    vis_flag
                 } else {
-                    quote!(#rt::mocha_bytecode::MethodSpec::public_static)
+                    quote!(#vis_flag | #rt::mocha_bytecode::MethodAccessFlags::STATIC)
                 };
                 quote! {
                     .method(
-                        #spec_fn(#name, #descriptor)
+                        #rt::mocha_bytecode::MethodSpec::new(#name, #descriptor, #access_flags)
                             #(#method_annotations)*
                             .code(#code_expr),
                     )
@@ -320,8 +337,8 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
 
     let method_emitters = method_entries
         .iter()
-        .filter(|(_, _, _, _, _, _, is_ctor, has_receiver)| !*is_ctor && !*has_receiver)
-        .map(|(_, rust_name, name, descriptor, ret_ty, _, _, _)| {
+        .filter(|(_, _, _, _, _, _, is_ctor, has_receiver, _)| !*is_ctor && !*has_receiver)
+        .map(|(_, rust_name, name, descriptor, ret_ty, _, _, _, _)| {
             let emit_ident = quote::format_ident!("__mocha_emit_{rust_name}");
             let ret_kind = ret_ty.java_value_kind_tokens();
             quote! {
