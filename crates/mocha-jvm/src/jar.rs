@@ -75,7 +75,8 @@ impl JvmJarBuilder {
         {
             self.inner = self
                 .inner
-                .add_class(crate::loader::build_native_loader_class(lib))?;
+                .add_class(crate::loader::build_native_loader_class(lib))?
+                .add_class(crate::ffm::build_ffm_binder_class(lib))?;
         }
         for bridge in bridges {
             self.inner = self.inner.add_class(bridge)?;

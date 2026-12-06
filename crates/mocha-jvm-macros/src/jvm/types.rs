@@ -23,18 +23,6 @@ impl JvmValType {
         }
     }
 
-    pub(crate) fn jvm_descriptor(self) -> &'static str {
-        match self {
-            Self::Int => "I",
-            Self::Long => "J",
-            Self::Float => "F",
-            Self::Double => "D",
-            Self::StringRef => "Ljava/lang/String;",
-            Self::Ref | Self::Dynamic => "Ljava/lang/Object;",
-            Self::Void => "V",
-        }
-    }
-
     pub(crate) fn java_value_kind_tokens(self) -> TokenStream2 {
         let rt = crate::parse::runtime_crate();
         match self {

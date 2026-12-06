@@ -22,7 +22,8 @@ Mocha 让你在同一个 `.rs` 文件里同时编写 **零 JNI 纯 JVM 字节码
 ## 核心亮点
 
 - **编译期 Rust → JVM 字节码**：直接用标准 Rust 语法（`mod`、`fn`、`if`/`while`、`pub fn new()`、`&self`、`extends`、`implements`、`#[rename("...")]`、`#[mocha_annotation]` + `#[annotate(...)]`、`#[mocha_bind]`）在编译期生成带 `StackMapTable` 的 `.class` 字节码（**0 JNI**，HotSpot C2 JIT 原生内联），同时 `#[mocha_bind]` 自动生成带 `OnceLock` 缓存的运行期 JNI 访问器。
-- **一行切回完整 Rust + 零 JNI 共享内存**：冷路径用内联 `native!(...)` 或 `#[mocha_native]` 调用完整 Rust 生态；高频状态共享用 `#[mocha_shared]`（堆外 `DirectByteBuffer` + 原子操作，**0 JNI / 0 GC**）。
+- **自动零 JNI Panama FFM（`critical(true)`）与无缝 JNI 回退**：不带 `NativeContext` / `Result`、参数为标量与原始切片（`&[T]` / `&mut [T]`）的 `#[mocha_native]` 函数，在 **Java 22+** 上由内置隔离 `FfmBinder` 自动探测并绑定 `Linker.Option.critical(true)` 零拷贝 `MethodHandle`（`static final` 经 C2 常量折叠零分支开销、**彻底 0 JNI**），在 **Java 8–21** 或受限环境下静默回退到 `GetPrimitiveArrayCritical` JNI，下游完全无感知。
+- **一行切回完整 Rust + 零 JNI 共享内存**：用内联 `native!(...)` 或 `#[mocha_native]` 调用完整 Rust 生态；高频状态共享用 `#[mocha_shared]`（堆外 `DirectByteBuffer` + 原子操作，**0 JNI / 0 GC**）。
 - **零样板一键出包（`mocha pack`）**：`lib.rs` 放一行 `mocha_jvm::export!()`、`Cargo.toml` 配 `[package.metadata.mocha]`，自动发现全项目所有类、共享状态与原生方法，内置自解压 `NativeLoader` 支持单 JAR 开箱加载（也支持 `--native` 多平台 Fat JAR；纯 JVM 项目自动跳过原生库）。
 - **Launch 与运行时 Attach 零 Classpath 污染**：`mocha-agent` 在原生 JVMTI 内完成字节码解析、栈映射重算、动态桥接类合成与织入，覆盖 Windows / Linux / macOS 上的 **JDK 8、17、21、25**。
 

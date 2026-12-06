@@ -247,7 +247,7 @@ impl ClassBuilder {
                         max_stack: resolved.max_stack,
                         max_locals: resolved.max_locals,
                         code: resolved.instructions,
-                        exception_table: Vec::new(),
+                        exception_table: resolved.exception_table,
                         attributes: Vec::new(),
                     }]
                 }
@@ -314,8 +314,11 @@ fn has_branch(method: &Method) -> bool {
     method.attributes.iter().any(|attribute| {
         matches!(
             attribute,
-            Attribute::Code { code, .. }
-                if code.iter().any(has_branch_offsets)
+            Attribute::Code {
+                code,
+                exception_table,
+                ..
+            } if !exception_table.is_empty() || code.iter().any(has_branch_offsets)
         )
     })
 }

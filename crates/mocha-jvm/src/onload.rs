@@ -56,6 +56,30 @@ impl NativeRegistrar for JniRegistrar<'_> {
             })?;
         Ok(())
     }
+
+    unsafe fn register_native_ffm(
+        &self,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+        jni_function: *mut c_void,
+        _ffm_symbol: &str,
+    ) -> Result<(), NativeError> {
+        let jni_name = format!("__jni_{name}");
+        // Try the generated FFM-bridge private native fallback method first; if the
+        // target class is a custom non-FFM bridge class, clear any NoSuchMethodError
+        // and fall back to registering `name` directly.
+        if unsafe { self.register_native_raw(class, &jni_name, descriptor, jni_function) }.is_ok() {
+            return Ok(());
+        }
+        {
+            let env = self.env.borrow_mut();
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+        }
+        unsafe { self.register_native_raw(class, name, descriptor, jni_function) }
+    }
 }
 
 /// Resolves a `JClass` without running its `<clinit>` (`Class.forName(name, false, loader)`),

@@ -1,6 +1,6 @@
 use ristretto_classfile::{
     ConstantPool,
-    attributes::{Instruction, MaxStack},
+    attributes::{ExceptionTableEntry, Instruction, MaxStack},
 };
 
 use crate::bootstrap::{BootstrapSpec, BootstrapTable};
@@ -18,10 +18,19 @@ enum Node {
     Insn(Insn),
 }
 
+#[derive(Debug, Clone)]
+struct ExceptionHandlerSpec {
+    start: Label,
+    end: Label,
+    handler: Label,
+    catch_type: Option<String>,
+}
+
 /// Accumulates method instructions with symbolic labels.
 #[derive(Debug, Clone, Default)]
 pub struct CodeBuilder {
     nodes: Vec<Node>,
+    exceptions: Vec<ExceptionHandlerSpec>,
     next_label: u32,
 }
 
@@ -47,6 +56,25 @@ impl CodeBuilder {
     /// Place an existing label at the current position.
     pub fn place(&mut self, label: Label) -> &mut Self {
         self.nodes.push(Node::Label(label));
+        self
+    }
+
+    /// Register an exception handler covering `[start, end)` jumping to `handler`.
+    ///
+    /// Pass `Some("java/lang/Throwable")` to catch a specific type or `None` for a catch-all (`finally`).
+    pub fn try_catch(
+        &mut self,
+        start: Label,
+        end: Label,
+        handler: Label,
+        catch_type: Option<&str>,
+    ) -> &mut Self {
+        self.exceptions.push(ExceptionHandlerSpec {
+            start,
+            end,
+            handler,
+            catch_type: catch_type.map(ToString::to_string),
+        });
         self
     }
 
@@ -171,6 +199,15 @@ impl CodeBuilder {
         descriptor: impl Into<String>,
     ) -> &mut Self {
         self.invoke(InvokeOp::Static, owner, name, descriptor)
+    }
+
+    pub fn invoke_static_interface(
+        &mut self,
+        owner: impl Into<String>,
+        name: impl Into<String>,
+        descriptor: impl Into<String>,
+    ) -> &mut Self {
+        self.invoke(InvokeOp::StaticInterface, owner, name, descriptor)
     }
 
     pub fn invoke_virtual(
@@ -459,7 +496,7 @@ impl CodeBuilder {
             return Err(BuildError::EmptyCode(method.to_string()));
         }
 
-        let (instructions, offsets) = layout(&mut slots)?;
+        let (instructions, offsets, label_offsets) = layout(&mut slots)?;
         if instructions.is_empty() {
             return Err(BuildError::EmptyCode(method.to_string()));
         }
@@ -472,13 +509,44 @@ impl CodeBuilder {
             return Err(BuildError::CodeTooLarge(code_len));
         }
 
-        let max_stack = instructions.max_stack(pool)?;
+        let mut exception_table = Vec::with_capacity(self.exceptions.len());
+        for ex in &self.exceptions {
+            let start_pc = *label_offsets
+                .get(&ex.start)
+                .ok_or(BuildError::UnknownLabel(ex.start.0))?;
+            let end_pc = *label_offsets
+                .get(&ex.end)
+                .ok_or(BuildError::UnknownLabel(ex.end.0))?;
+            let handler_pc = *label_offsets
+                .get(&ex.handler)
+                .ok_or(BuildError::UnknownLabel(ex.handler.0))?;
+            let start_u16 = u16::try_from(start_pc).map_err(|_| BuildError::CodeTooLarge(start_pc))?;
+            let end_u16 = u16::try_from(end_pc).map_err(|_| BuildError::CodeTooLarge(end_pc))?;
+            let handler_u16 =
+                u16::try_from(handler_pc).map_err(|_| BuildError::CodeTooLarge(handler_pc))?;
+            let catch_type = match &ex.catch_type {
+                Some(ty) => pool.add_class(ty)?,
+                None => 0,
+            };
+            exception_table.push(ExceptionTableEntry {
+                range_pc: start_u16..end_u16,
+                handler_pc: handler_u16,
+                catch_type,
+            });
+        }
+
+        let max_stack = if exception_table.is_empty() {
+            instructions.max_stack(pool)?
+        } else {
+            instructions.max_stack_with_exception_table(pool, &exception_table)?
+        };
         let max_locals = max_locals(&instructions, descriptor, is_static)?;
 
         Ok(ResolvedCode {
             instructions,
             max_stack,
             max_locals,
+            exception_table,
         })
     }
 }

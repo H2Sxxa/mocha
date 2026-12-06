@@ -4,6 +4,7 @@
 
 Use `mocha-jvm` + `mocha pack` to build:
 - **Zero-`javac` hybrid `.jar`s & mods** (NeoForge / Forge / Fabric / Bukkit / desktop Java) with `#[mocha_class]` (`extends`, `implements`, `pub fn new()`, `&self`, `#[rename("...")]`), `#[mocha_bind]` (bytecode emitters + `OnceLock`-cached runtime JNI accessors), typed `#[mocha_annotation]` + `#[annotate(...)]`, lock-free `#[mocha_shared]` off-heap state, and `#[mocha_native]` Rust functions.
+- **Automatic zero-JNI Panama FFM (`critical(true)`) on Java 22+** — infallible `#[mocha_native]` functions taking scalars and zero-copy primitive slices (`&[T]` / `&mut [T]`) auto-probe `Linker.Option.critical(true)` via an isolated `FfmBinder` helper class and silently fall back to `GetPrimitiveArrayCritical` JNI on Java 8–21 (zero `NoClassDefFoundError`, zero downstream flags).
 - **Single-file self-extracting Fat JARs** (built-in `NativeLoader` automatically extracts `/META-INF/natives/<os>-<arch>/<lib>`, and pure-JVM crates automatically omit native bundling).
 - **Offline AOT patched `.jar`s** (weave `#[mocha_jvm_inject]` / `#[mocha_inject]` directly into an existing `.jar` at build time so the output runs on any JVM with no agent).
 

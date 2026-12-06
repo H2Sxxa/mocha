@@ -674,7 +674,7 @@ pub(crate) fn expand_java_binding(
                             let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
                             let __desc: ::std::string::String = #field_desc_expr;
                             let __fid = FIELD_ID.get_static(env, __cls, #field_name, &__desc)?;
-                            let __java_ty = #rt::jni::signature::JavaType::from_str(&__desc)
+                            let __java_ty = <#rt::jni::signature::JavaType as ::core::str::FromStr>::from_str(&__desc)
                                 .map_err(|e| #rt::NativeError::runtime(::std::format!("invalid field descriptor {__desc}: {e}")))?;
                             let __mocha_val = env.get_static_field_unchecked(__cls, __fid, __java_ty)?;
                             #extract

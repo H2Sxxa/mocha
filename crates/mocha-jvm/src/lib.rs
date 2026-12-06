@@ -17,6 +17,8 @@ extern crate self as mocha_jvm;
 mod context;
 mod error;
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
+mod ffm;
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
 mod inject;
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 mod jar;
@@ -40,6 +42,8 @@ pub use inject::{
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub use jar::JvmJarBuilder;
 pub use jvm::{JvmObject, JvmType};
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
+pub use ffm::{build_ffm_binder_class, ffm_binder_class_name};
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub use loader::{build_native_loader_class, emit_native_loader_call, native_loader_class_name};
 pub use onload::{JniRegistrar, run_jni_onload};
@@ -145,8 +149,8 @@ pub mod __private {
     use jni::signature::{Primitive, ReturnType};
 
     pub use jni::sys::{
-        JNIEnv as RawJniEnv, jboolean, jbyte, jchar, jdouble, jfloat, jint, jlong, jobject, jshort,
-        jstring,
+        JNIEnv as RawJniEnv, jarray, jboolean, jbyte, jchar, jdouble, jfloat, jint, jlong,
+        jobject, jshort, jstring,
     };
     pub use crate::registry::{AutoItem, RegistryNode, submit as submit_registry_node};
     pub use crate::shared::bind_shared_state_thunk;
@@ -318,6 +322,100 @@ pub mod __private {
             JavaValueKind::Object => "(Ljava/lang/Object;)V",
         };
         code.invoke_virtual("java/io/PrintStream", "println", descriptor);
+    }
+
+    /// RAII guard for a JVM primitive array pinned via `GetPrimitiveArrayCritical`.
+    ///
+    /// Used by `#[mocha_native]` JNI fallback thunks for `&[T]` / `&mut [T]` parameters
+    /// on functions without `NativeContext` (guaranteeing zero JNI calls while pinned).
+    pub struct CriticalArrayGuard<T> {
+        env: *mut RawJniEnv,
+        array: jarray,
+        ptr: *mut T,
+        len: usize,
+        copy_back: bool,
+    }
+
+    impl<T> CriticalArrayGuard<T> {
+        /// # Safety
+        ///
+        /// `env` must be the active thread's valid `JNIEnv`, `array` must be a valid
+        /// JVM primitive array whose element layout matches `T`, and no JNI calls may
+        /// occur while this guard is alive.
+        pub unsafe fn acquire(
+            env: *mut RawJniEnv,
+            array: jarray,
+            copy_back: bool,
+        ) -> Result<Self, NativeError> {
+            if array.is_null() {
+                return Err(NativeError::java(
+                    "java/lang/NullPointerException",
+                    "native primitive array argument was null",
+                ));
+            }
+            let vtable = unsafe { **env };
+            let get_len = vtable.GetArrayLength.ok_or_else(|| {
+                NativeError::runtime("JNIEnv.GetArrayLength is unavailable")
+            })?;
+            let raw_len = unsafe { get_len(env, array) };
+            let len = usize::try_from(raw_len).unwrap_or(0);
+            if len == 0 {
+                return Ok(Self {
+                    env,
+                    array,
+                    ptr: ::core::ptr::NonNull::<T>::dangling().as_ptr(),
+                    len: 0,
+                    copy_back,
+                });
+            }
+            let get_crit = vtable.GetPrimitiveArrayCritical.ok_or_else(|| {
+                NativeError::runtime("JNIEnv.GetPrimitiveArrayCritical is unavailable")
+            })?;
+            let raw_ptr = unsafe { get_crit(env, array, ::core::ptr::null_mut()) };
+            if raw_ptr.is_null() {
+                return Err(NativeError::runtime(
+                    "GetPrimitiveArrayCritical returned null",
+                ));
+            }
+            Ok(Self {
+                env,
+                array,
+                ptr: raw_ptr.cast::<T>(),
+                len,
+                copy_back,
+            })
+        }
+
+        pub fn as_slice(&self) -> &[T] {
+            if self.len == 0 {
+                &[]
+            } else {
+                unsafe { ::core::slice::from_raw_parts(self.ptr, self.len) }
+            }
+        }
+
+        pub fn as_mut_slice(&mut self) -> &mut [T] {
+            if self.len == 0 {
+                &mut []
+            } else {
+                unsafe { ::core::slice::from_raw_parts_mut(self.ptr, self.len) }
+            }
+        }
+    }
+
+    impl<T> Drop for CriticalArrayGuard<T> {
+        fn drop(&mut self) {
+            if self.len == 0 || self.ptr.is_null() || self.env.is_null() {
+                return;
+            }
+            unsafe {
+                let vtable = **self.env;
+                if let Some(release) = vtable.ReleasePrimitiveArrayCritical {
+                    let mode = if self.copy_back { 0 } else { jni::sys::JNI_ABORT };
+                    release(self.env, self.array, self.ptr.cast(), mode);
+                }
+            }
+        }
     }
 
     pub fn panic_message(payload: Box<dyn Any + Send>) -> String {

@@ -1,7 +1,7 @@
 use proc_macro2::{Span, TokenStream as TokenStream2};
-use quote::{format_ident, quote};
+use quote::{ToTokens, format_ident, quote};
 use syn::{
-    Expr, FnArg, ItemFn, LitStr, Meta, PathArguments, PathSegment, Token,
+    Expr, FnArg, ItemFn, LitStr, Meta, PathArguments, PathSegment, Token, Type,
     parse::{Parse, ParseStream},
     punctuated::Punctuated,
 };
@@ -9,6 +9,147 @@ use syn::{
 use crate::parse::{
     expression_string, reference_path, result_value_type, return_type, validate_function,
 };
+
+#[derive(Clone, Copy)]
+enum FfmScalar {
+    Bool,
+    I8,
+    I16,
+    U16,
+    I32,
+    I64,
+    F32,
+    F64,
+}
+
+#[derive(Clone, Copy)]
+enum FfmSliceElem {
+    U8,
+    I8,
+    I16,
+    U16,
+    I32,
+    I64,
+    U64,
+    F32,
+    F64,
+}
+
+impl FfmSliceElem {
+    fn descriptor(self) -> &'static str {
+        match self {
+            Self::U8 | Self::I8 => "[B",
+            Self::I16 => "[S",
+            Self::U16 => "[C",
+            Self::I32 => "[I",
+            Self::I64 | Self::U64 => "[J",
+            Self::F32 => "[F",
+            Self::F64 => "[D",
+        }
+    }
+
+    fn rust_elem(self) -> TokenStream2 {
+        match self {
+            Self::U8 => quote!(u8),
+            Self::I8 => quote!(i8),
+            Self::I16 => quote!(i16),
+            Self::U16 => quote!(u16),
+            Self::I32 => quote!(i32),
+            Self::I64 => quote!(i64),
+            Self::U64 => quote!(u64),
+            Self::F32 => quote!(f32),
+            Self::F64 => quote!(f64),
+        }
+    }
+}
+
+fn classify_ffm_scalar(ty: &Type) -> Option<FfmScalar> {
+    let Type::Path(tp) = ty else {
+        return None;
+    };
+    if tp.qself.is_some() || tp.path.segments.len() != 1 {
+        return None;
+    }
+    let seg = tp.path.segments.first()?;
+    if !matches!(seg.arguments, PathArguments::None) {
+        return None;
+    }
+    match seg.ident.to_string().as_str() {
+        "bool" => Some(FfmScalar::Bool),
+        "i8" => Some(FfmScalar::I8),
+        "i16" => Some(FfmScalar::I16),
+        "u16" => Some(FfmScalar::U16),
+        "i32" => Some(FfmScalar::I32),
+        "i64" => Some(FfmScalar::I64),
+        "f32" => Some(FfmScalar::F32),
+        "f64" => Some(FfmScalar::F64),
+        _ => None,
+    }
+}
+
+fn classify_ffm_slice(ty: &Type) -> Option<(FfmSliceElem, bool)> {
+    let Type::Reference(r) = ty else {
+        return None;
+    };
+    let Type::Slice(s) = r.elem.as_ref() else {
+        return None;
+    };
+    let Type::Path(tp) = s.elem.as_ref() else {
+        return None;
+    };
+    if tp.qself.is_some() || tp.path.segments.len() != 1 {
+        return None;
+    }
+    let seg = tp.path.segments.first()?;
+    if !matches!(seg.arguments, PathArguments::None) {
+        return None;
+    }
+    let elem = match seg.ident.to_string().as_str() {
+        "u8" => FfmSliceElem::U8,
+        "i8" => FfmSliceElem::I8,
+        "i16" => FfmSliceElem::I16,
+        "u16" => FfmSliceElem::U16,
+        "i32" => FfmSliceElem::I32,
+        "i64" => FfmSliceElem::I64,
+        "u64" => FfmSliceElem::U64,
+        "f32" => FfmSliceElem::F32,
+        "f64" => FfmSliceElem::F64,
+        _ => return None,
+    };
+    Some((elem, r.mutability.is_some()))
+}
+
+fn is_unit_type(ty: &Type) -> bool {
+    matches!(ty, Type::Tuple(t) if t.elems.is_empty())
+}
+
+fn ffm_c_scalar_ty(s: FfmScalar) -> TokenStream2 {
+    match s {
+        FfmScalar::Bool => quote!(u8),
+        FfmScalar::I8 => quote!(i8),
+        FfmScalar::I16 => quote!(i16),
+        FfmScalar::U16 => quote!(u16),
+        FfmScalar::I32 => quote!(i32),
+        FfmScalar::I64 => quote!(i64),
+        FfmScalar::F32 => quote!(f32),
+        FfmScalar::F64 => quote!(f64),
+    }
+}
+
+fn fnv1a_32(input: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in input.bytes() {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+fn sanitize_symbol_part(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
 
 pub(crate) fn default_bridge_class(suffix: &str) -> String {
     let pkg = std::env::var("CARGO_PKG_NAME")
@@ -89,6 +230,7 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
     let ident_text = ident.to_string();
     let ident_text = ident_text.trim_start_matches("r#");
     let thunk_ident = format_ident!("__mocha_native_thunk_{ident_text}");
+    let ffm_thunk_ident = format_ident!("__mocha_ffm_thunk_{ident_text}");
     let register_ident = format_ident!("__mocha_native_register_{ident_text}");
     let emit_ident = format_ident!("__mocha_emit_{ident_text}");
     let visibility = &function.vis;
@@ -97,11 +239,18 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
         .name
         .unwrap_or_else(|| LitStr::new(ident_text, ident.span()));
 
-    let mut java_parameters = Vec::new();
+    let mut param_descriptors = Vec::new();
     let mut raw_parameters = Vec::new();
     let mut conversions = Vec::new();
     let mut call_arguments = Vec::new();
     let mut context_index = None;
+    let mut has_slice_param = false;
+
+    let mut ffm_eligible = args.descriptor.is_none();
+    let mut ffm_params = Vec::new();
+    let mut ffm_conversions = Vec::new();
+    let mut ffm_call_args = Vec::new();
+    let mut ffm_sig_fingerprint = String::new();
 
     for (index, input) in function.sig.inputs.iter().enumerate() {
         let FnArg::Typed(parameter) = input else {
@@ -118,11 +267,70 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
                 ));
             }
             call_arguments.push(quote!(&mut __mocha_ctx));
+            ffm_eligible = false;
             continue;
         }
         let ty = &parameter.ty;
         let raw_ident = format_ident!("__mocha_arg_{index}");
-        java_parameters.push((*ty).clone());
+
+        if let Some((elem, is_mut)) = classify_ffm_slice(ty) {
+            has_slice_param = true;
+            let desc_lit = elem.descriptor();
+            let elem_ty = elem.rust_elem();
+            let guard_ident = format_ident!("__mocha_guard_{index}");
+            let ptr_ident = format_ident!("__mocha_ptr_{index}");
+            let len_ident = format_ident!("__mocha_len_{index}");
+
+            param_descriptors.push(quote!(#desc_lit));
+            raw_parameters.push(quote!(#raw_ident: #rt::__private::jarray));
+            if is_mut {
+                conversions.push(quote! {
+                    let mut #guard_ident = unsafe {
+                        #rt::__private::CriticalArrayGuard::<#elem_ty>::acquire(
+                            __mocha_raw_env,
+                            #raw_ident,
+                            true,
+                        )
+                    }?;
+                });
+                call_arguments.push(quote!(#guard_ident.as_mut_slice()));
+
+                ffm_params.push(quote!(#ptr_ident: *mut #elem_ty, #len_ident: i32));
+                ffm_conversions.push(quote! {
+                    let #raw_ident: &mut [#elem_ty] = if #len_ident <= 0 || #ptr_ident.is_null() {
+                        &mut []
+                    } else {
+                        unsafe { ::core::slice::from_raw_parts_mut(#ptr_ident, #len_ident as usize) }
+                    };
+                });
+                ffm_call_args.push(quote!(#raw_ident));
+            } else {
+                conversions.push(quote! {
+                    let #guard_ident = unsafe {
+                        #rt::__private::CriticalArrayGuard::<#elem_ty>::acquire(
+                            __mocha_raw_env,
+                            #raw_ident,
+                            false,
+                        )
+                    }?;
+                });
+                call_arguments.push(quote!(#guard_ident.as_slice()));
+
+                ffm_params.push(quote!(#ptr_ident: *const #elem_ty, #len_ident: i32));
+                ffm_conversions.push(quote! {
+                    let #raw_ident: &[#elem_ty] = if #len_ident <= 0 || #ptr_ident.is_null() {
+                        &[]
+                    } else {
+                        unsafe { ::core::slice::from_raw_parts(#ptr_ident, #len_ident as usize) }
+                    };
+                });
+                ffm_call_args.push(quote!(#raw_ident));
+            }
+            ffm_sig_fingerprint.push_str(desc_lit);
+            continue;
+        }
+
+        param_descriptors.push(quote!(<#ty as #rt::JvmType>::DESCRIPTOR));
         raw_parameters.push(quote!(#raw_ident: <#ty as #rt::JvmType>::Raw));
         conversions.push(quote! {
             let #raw_ident = unsafe {
@@ -130,11 +338,44 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
             }?;
         });
         call_arguments.push(quote!(#raw_ident));
+
+        if let Some(scalar) = classify_ffm_scalar(ty) {
+            let c_ty = ffm_c_scalar_ty(scalar);
+            ffm_params.push(quote!(#raw_ident: #c_ty));
+            if matches!(scalar, FfmScalar::Bool) {
+                ffm_conversions.push(quote!(let #raw_ident = #raw_ident != 0;));
+            }
+            ffm_call_args.push(quote!(#raw_ident));
+            ffm_sig_fingerprint.push_str(&ty.to_token_stream().to_string());
+        } else {
+            ffm_eligible = false;
+        }
+    }
+
+    if has_slice_param && context_index.is_some() {
+        return Err(syn::Error::new_spanned(
+            &function.sig,
+            "primitive slice parameters (`&[T]` / `&mut [T]`) cannot be combined with `NativeContext` (no JNI calls are allowed while primitive arrays are pinned)",
+        ));
     }
 
     let return_type = return_type(&function.sig.output);
     let value_type = result_value_type(&return_type).unwrap_or(&return_type);
     let is_result = result_value_type(&return_type).is_some();
+    if is_result {
+        // Functions returning Result<T, E> must stay on JNI so Err can throw a Java exception.
+        ffm_eligible = false;
+    }
+
+    let ffm_ret = if is_unit_type(value_type) {
+        Some(None)
+    } else {
+        classify_ffm_scalar(value_type).map(Some)
+    };
+    if ffm_ret.is_none() {
+        ffm_eligible = false;
+    }
+
     let call = quote!(#ident(#(#call_arguments),*));
     let value = if is_result {
         quote! {
@@ -150,9 +391,7 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
         None => quote!({
             let mut descriptor = ::std::string::String::from("(");
             #(
-                descriptor.push_str(
-                    <#java_parameters as #rt::JvmType>::DESCRIPTOR,
-                );
+                descriptor.push_str(#param_descriptors);
             )*
             descriptor.push(')');
             descriptor.push_str(
@@ -168,10 +407,77 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
         quote!(#rt::__private::AutoItem::Native(#register_ident)),
     );
 
+    let (ffm_thunk_tokens, register_call) = if ffm_eligible {
+        let pkg = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|_| "mocha".to_string());
+        let class_str = class.to_token_stream().to_string();
+        let name_val = name.value();
+        let hash = fnv1a_32(&format!("{pkg}:{class_str}:{name_val}:{ffm_sig_fingerprint}"));
+        let ffm_symbol = format!(
+            "__mocha_ffm_{}_{}_{:08x}",
+            sanitize_symbol_part(&pkg),
+            sanitize_symbol_part(&name_val),
+            hash
+        );
+        let ffm_symbol_lit = LitStr::new(&ffm_symbol, ident.span());
+
+        let (ffm_ret_ty, ffm_ret_convert) = match ffm_ret.unwrap() {
+            None => (quote!(()), quote!(val)),
+            Some(FfmScalar::Bool) => (quote!(u8), quote!(u8::from(val))),
+            Some(s) => (ffm_c_scalar_ty(s), quote!(val)),
+        };
+
+        let ffm_thunk = quote! {
+            #[unsafe(export_name = #ffm_symbol_lit)]
+            #[allow(improper_ctypes_definitions, clippy::too_many_arguments)]
+            pub unsafe extern "C" fn #ffm_thunk_ident(
+                #(#ffm_params),*
+            ) -> #ffm_ret_ty {
+                let __mocha_outcome = ::std::panic::catch_unwind(
+                    ::std::panic::AssertUnwindSafe(|| {
+                        #(#ffm_conversions)*
+                        let val = #ident(#(#ffm_call_args),*);
+                        #ffm_ret_convert
+                    }),
+                );
+                match __mocha_outcome {
+                    ::core::result::Result::Ok(v) => v,
+                    ::core::result::Result::Err(_) => ::core::default::Default::default(),
+                }
+            }
+        };
+
+        let reg = quote! {
+            unsafe {
+                __mocha_ctx.register_native_ffm(
+                    #class,
+                    #name,
+                    &__mocha_descriptor,
+                    #thunk_ident as *mut ::core::ffi::c_void,
+                    #ffm_symbol_lit,
+                )
+            }
+        };
+        (ffm_thunk, reg)
+    } else {
+        let reg = quote! {
+            unsafe {
+                __mocha_ctx.register_native_raw(
+                    #class,
+                    #name,
+                    &__mocha_descriptor,
+                    #thunk_ident as *mut ::core::ffi::c_void,
+                )
+            }
+        };
+        (quote!(), reg)
+    };
+
     let expanded = quote! {
         #function
 
         #auto_submit
+
+        #ffm_thunk_tokens
 
         #[allow(improper_ctypes_definitions, clippy::too_many_arguments)]
         unsafe extern "system" fn #thunk_ident(
@@ -239,14 +545,7 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
             __mocha_ctx: &dyn #rt::NativeRegistrar,
         ) -> ::core::result::Result<(), #rt::NativeError> {
             let __mocha_descriptor: ::std::string::String = #descriptor;
-            unsafe {
-                __mocha_ctx.register_native_raw(
-                    #class,
-                    #name,
-                    &__mocha_descriptor,
-                    #thunk_ident as *mut ::core::ffi::c_void,
-                )
-            }
+            #register_call
         }
     };
     Ok(expanded)

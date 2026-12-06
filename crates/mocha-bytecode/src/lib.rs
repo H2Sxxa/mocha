@@ -41,6 +41,6 @@ pub use patch::{PatchBuilder, PatchError, PatchStage, PatchStageMode};
 pub use patcher::{ClassPatcher, FieldInfo, InsertPoint, MethodInfo, SiteSelection};
 pub use ristretto_classfile::{
     ClassAccessFlags, FieldAccessFlags, JAVA_5, JAVA_8, MethodAccessFlags, Version,
-    attributes::{Attribute, Instruction},
+    attributes::{ArrayType, Attribute, Instruction},
 };
 pub use types::{IntoDescriptor, LocalKind, MethodSig, Type};

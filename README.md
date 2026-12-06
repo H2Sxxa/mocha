@@ -30,9 +30,15 @@ logic rewrites when moving between standalone `.jar` and live `mocha-agent`.
   `pub fn new()`, `&self`, `extends`, `implements`, `#[mocha_annotation]`,
   `#[mocha_bind]`) compiled directly into verified JVM `.class` bytecode
   (**0 JNI**, HotSpot C2 JIT inlined).
-- **One-line native escape hatch.** Drop into full Rust only on cold paths with
-  inline `native!(...)` or `#[mocha_native]`, and share lock-free off-heap
-  memory at **0 JNI / 0 GC** via `#[mocha_shared]` (`DirectByteBuffer`).
+- **Automatic zero-JNI Panama FFM (`critical(true)`) with seamless JNI fallback.**
+  Infallible `#[mocha_native]` functions taking scalars and primitive slices
+  (`&[T]` / `&mut [T]`) automatically probe Panama FFM (`Linker.Option.critical(true)`)
+  on **Java 22+** for zero-copy, zero-JNI `MethodHandle` dispatch (C2 constant-folded),
+  and silently fall back to `GetPrimitiveArrayCritical` JNI on **Java 8–21** or
+  restricted runtimes—zero downstream config required.
+- **One-line native escape hatch.** Drop into full Rust with inline `native!(...)`
+  or `#[mocha_native]`, and share lock-free off-heap memory at **0 JNI / 0 GC**
+  via `#[mocha_shared]` (`DirectByteBuffer`).
 - **Zero-boilerplate packaging (`mocha pack`).** Add `mocha_jvm::export!()`
   and `[package.metadata.mocha]` in `Cargo.toml`—Mocha auto-discovers every
   class, shared state, and native handler, embeds multi-platform native libs

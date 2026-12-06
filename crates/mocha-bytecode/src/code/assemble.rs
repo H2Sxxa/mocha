@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use ristretto_classfile::{ConstantPool, attributes::Instruction};
+use ristretto_classfile::{
+    ConstantPool,
+    attributes::{ExceptionTableEntry, Instruction},
+};
 
 use crate::bootstrap::BootstrapTable;
 use crate::error::BuildError;
@@ -12,6 +15,7 @@ pub(crate) struct ResolvedCode {
     pub instructions: Vec<Instruction>,
     pub max_stack: u16,
     pub max_locals: u16,
+    pub exception_table: Vec<ExceptionTableEntry>,
 }
 
 pub(super) enum Slot {
@@ -34,7 +38,9 @@ fn slot_len(slot: &Slot, offset: usize) -> usize {
 }
 
 /// Assign byte offsets and rewrite branch operands. `Goto` is widened to `Goto_w` when needed.
-pub(super) fn layout(slots: &mut [Slot]) -> Result<(Vec<Instruction>, Vec<usize>), BuildError> {
+pub(super) fn layout(
+    slots: &mut [Slot],
+) -> Result<(Vec<Instruction>, Vec<usize>, BTreeMap<Label, usize>), BuildError> {
     loop {
         let mut label_offsets = BTreeMap::new();
         let mut offsets = Vec::with_capacity(slots.len());
@@ -109,7 +115,7 @@ pub(super) fn layout(slots: &mut [Slot]) -> Result<(Vec<Instruction>, Vec<usize>
             }
         }
 
-        return Ok((instructions, instruction_offsets));
+        return Ok((instructions, instruction_offsets, label_offsets));
     }
 }
 
@@ -271,6 +277,9 @@ pub(super) fn resolve_insn(
                 InvokeOp::Static => {
                     Instruction::Invokestatic(pool.add_method_ref(class, name, descriptor)?)
                 }
+                InvokeOp::StaticInterface => Instruction::Invokestatic(
+                    pool.add_interface_method_ref(class, name, descriptor)?,
+                ),
                 InvokeOp::Virtual => {
                     Instruction::Invokevirtual(pool.add_method_ref(class, name, descriptor)?)
                 }
@@ -335,7 +344,7 @@ pub(crate) fn assemble(
         slots.push(slot);
     }
 
-    let (instructions, _) = layout(&mut slots)?;
+    let (instructions, _, _) = layout(&mut slots)?;
     if instructions.is_empty() {
         return Err(BuildError::EmptyCode(method.to_string()));
     }

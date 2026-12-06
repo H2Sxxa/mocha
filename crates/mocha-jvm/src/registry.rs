@@ -150,6 +150,7 @@ pub fn build_auto_jar(mut jar: JvmJarBuilder, lib_name: &str) -> Result<JvmJarBu
         && let Some(lib) = lib_opt
     {
         jar = jar.add_class(crate::loader::build_native_loader_class(lib))?;
+        jar = jar.add_class(crate::ffm::build_ffm_binder_class(lib))?;
     }
     for bridge in manifest.build_bridge_classes(lib_opt) {
         if !shared_classes.contains(&bridge.name().replace('.', "/")) {

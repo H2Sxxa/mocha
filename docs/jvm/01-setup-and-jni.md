@@ -55,13 +55,40 @@ pub fn check_class(ctx: &mut NativeContext, name: String) -> Result<bool, Native
 }
 ```
 
-Supported Rust ↔ JVM types: `()`, `bool`, `i8`, `i16`, `u16` (`char`), `i32`,
-`i64`, `f32`, `f64`, `String`, `Vec<u8>` (`[B`), and `JvmObject` (plus optional
-`&mut NativeContext` as the first parameter).
+Supported Rust ↔ JVM types:
+- Scalars: `()`, `bool`, `i8`, `i16`, `u16` (`char`), `i32`, `i64`, `f32`, `f64`
+- Zero-copy primitive slices (when `NativeContext` is not used): `&[u8]` / `&mut [u8]`, `&[i8]` / `&mut [i8]` (`[B`), `&[i16]` / `&mut [i16]` (`[S`), `&[u16]` / `&mut [u16]` (`[C`), `&[i32]` / `&mut [i32]` (`[I`), `&[i64]` / `&mut [i64]`, `&[u64]` / `&mut [u64]` (`[J`), `&[f32]` / `&mut [f32]` (`[F`), `&[f64]` / `&mut [f64]` (`[D`)
+- JVM references: `String`, `Vec<u8>` (`[B`), and `JvmObject` (plus optional `&mut NativeContext` as the first parameter).
+
+### Automatic Panama FFM (`critical(true)`) & Seamless JNI Fallback
+
+Any infallible `#[mocha_native]` function without `NativeContext` whose parameters
+are scalars and/or primitive slices is **automatically upgraded** by `mocha`:
+
+```rust
+#[mocha_native(class = "demo/Bridge")]
+pub fn scale_in_place(data: &[f32], factor: f32, out: &mut [f32]) -> bool {
+    let n = data.len().min(out.len());
+    for i in 0..n {
+        out[i] = data[i] * factor;
+    }
+    true
+}
+```
+
+How it works with **zero downstream configuration**:
+1. **Rust side**: `#[mocha_native]` emits both an exported `extern "C"` symbol (taking `(ptr, len)` pairs for slices) and a panic-safe JNI fallback thunk using `GetPrimitiveArrayCritical` RAII guards.
+2. **Java bytecode side**: The synthesized bridge class declares a `private static final MethodHandle __ffm_N` initialized via `NativeLoader.tryBindFfm(...)`, which probes an isolated `FfmBinder` helper class inside `try { ... } catch (Throwable)`.
+3. **Java 22+**: `FfmBinder` binds the exported symbol with `Linker.Option.critical(true)` and adapts Java primitive arrays via `MethodHandles.filterArguments(MemorySegment::ofArray, MethodHandles::arrayLength)` + `permuteArguments`. Because `__ffm_N` is `static final`, HotSpot C2 constant-folds the null check away—**0 JNI, 0 array copies, 0 branch overhead**.
+4. **Java 8–21 (or restricted runtimes)**: `FfmBinder` is never verified or fails cleanly inside `catch (Throwable)`, `__ffm_N` stays `null`, and calls route directly to the registered `private static native __jni_<name>` fallback.
+
+> [!NOTE]
+> Functions taking `&mut NativeContext` or returning `Result<T, E>` remain on the
+> JNI path so they can access `JNIEnv` and throw typed Java exceptions.
 
 ## 3. Zero-Boilerplate Auto-Registration (`mocha_jvm::export!()`)
 
-Every `#[mocha_native]`, `#[mocha_shared]`, `#[mocha_jvm_class]`,
+Every `#[mocha_native]`, `#[mocha_shared]`, `#[mocha_class]`,
 `#[mocha_inject]`, and `#[mocha_jvm_inject]` across all modules in your crate
 automatically registers itself into a lock-free linker registry.
 

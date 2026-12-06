@@ -81,6 +81,7 @@ pub enum FieldOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvokeOp {
     Static,
+    StaticInterface,
     Virtual,
     Special,
     Interface,
