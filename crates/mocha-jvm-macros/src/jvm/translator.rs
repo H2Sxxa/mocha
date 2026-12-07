@@ -862,6 +862,27 @@ impl<'a> Translator<'a> {
                 self.ops.push(quote! { __code.new_object(#class); });
                 Ok(JvmValType::Ref)
             }
+            "construct" => {
+                if args.len() < 2 {
+                    return Err(syn::Error::new_spanned(
+                        call,
+                        "construct(class, desc, args...) expects at least 2 arguments",
+                    ));
+                }
+                let class = &args[0];
+                let desc = &args[1];
+                self.ops.push(quote! {
+                    __code.new_object(#class);
+                    __code.dup();
+                });
+                for arg in &args[2..] {
+                    self.emit_expr(arg)?;
+                }
+                self.ops.push(quote! {
+                    __code.invoke_special(#class, "<init>", #desc);
+                });
+                Ok(JvmValType::Ref)
+            }
             "check_cast" => {
                 let [value, class] = args.as_slice() else {
                     return Err(syn::Error::new_spanned(
