@@ -3,7 +3,7 @@
 //!
 //! `mocha-jvm` has **zero dependency** on `mocha-agent` or `mocha-plugin-abi`:
 //! - Compile Rust subsets directly into verified JVM bytecode
-//!   ([`mocha_jvm`], [`mocha_jvm_class`], [`mocha_java`]).
+//!   ([`mocha_fn`], [`mocha_class`], [`mocha_bind`]).
 //! - Author panic-safe native JNI handlers ([`mocha_native`], [`NativeContext`],
 //!   [`JvmObject`]) and lock-free off-heap shared state ([`mocha_shared`],
 //!   [`SharedState`]).
@@ -78,9 +78,8 @@ pub use jni;
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub use mocha_bytecode::{self, CompressionMethod, JarBuilder, JarError};
 pub use mocha_jvm_macros::{
-    inject_hooks, mocha_annotation, mocha_bind, mocha_class, mocha_fn, mocha_inject, mocha_java,
-    mocha_jvm, mocha_jvm_class, mocha_jvm_inject, mocha_native, mocha_shared, register_injects,
-    register_natives,
+    inject_hooks, mocha_annotation, mocha_bind, mocha_class, mocha_fn, mocha_inject,
+    mocha_jvm_inject, mocha_native, mocha_shared, register_injects, register_natives,
 };
 
 /// Expands its tokens only when `mocha-jvm` is compiled with build-time

@@ -566,7 +566,7 @@ fn emit_java_binding(
         let _ = writeln!(out, "    #[allow(unused_variables)]");
         let _ = writeln!(
             out,
-            "    pub fn {getter_ident}({getter_params}) -> {rust_ty} {{ ::core::unreachable!(\"call inside #[mocha_jvm] / #[mocha_jvm_class]\") }}"
+            "    pub fn {getter_ident}({getter_params}) -> {rust_ty} {{ ::core::unreachable!(\"call inside #[mocha_fn] / #[mocha_class]\") }}"
         );
         let _ = writeln!(out, "    #[doc(hidden)]");
         let _ = writeln!(out, "    #[inline]");
@@ -589,7 +589,7 @@ fn emit_java_binding(
             let _ = writeln!(out, "    #[allow(unused_variables)]");
             let _ = writeln!(
                 out,
-                "    pub fn {setter_ident}({setter_params}) {{ ::core::unreachable!(\"call inside #[mocha_jvm] / #[mocha_jvm_class]\") }}"
+                "    pub fn {setter_ident}({setter_params}) {{ ::core::unreachable!(\"call inside #[mocha_fn] / #[mocha_class]\") }}"
             );
             let _ = writeln!(out, "    #[doc(hidden)]");
             let _ = writeln!(out, "    #[inline]");
@@ -665,7 +665,7 @@ fn emit_java_binding(
         let _ = writeln!(out, "    #[allow(unused_variables)]");
         let _ = writeln!(
             out,
-            "    pub fn {rust_method}({}){ret_clause} {{ ::core::unreachable!(\"call inside #[mocha_jvm] / #[mocha_jvm_class]\") }}",
+            "    pub fn {rust_method}({}){ret_clause} {{ ::core::unreachable!(\"call inside #[mocha_fn] / #[mocha_class]\") }}",
             sig_parts.join(", ")
         );
         let _ = writeln!(out, "    #[doc(hidden)]");

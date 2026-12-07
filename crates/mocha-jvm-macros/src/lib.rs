@@ -34,13 +34,7 @@ pub fn register_natives(input: TokenStream) -> TokenStream {
 /// Normal parameters map to JVM method arguments (`load_arg`); parameters marked
 /// with `#[rust]` remain Rust builder arguments embedded as JVM constants.
 #[proc_macro_attribute]
-pub fn mocha_fn(attribute: TokenStream, item: TokenStream) -> TokenStream {
-    mocha_jvm(attribute, item)
-}
-
-/// Backward-compatible alias for [`mocha_fn`].
-#[proc_macro_attribute]
-pub fn mocha_jvm(_attribute: TokenStream, item: TokenStream) -> TokenStream {
+pub fn mocha_fn(_attribute: TokenStream, item: TokenStream) -> TokenStream {
     let function = parse_macro_input!(item as ItemFn);
     match jvm::expand_jvm_fn(function) {
         Ok(tokens) => tokens.into(),
@@ -64,15 +58,9 @@ pub fn mocha_jvm_inject(attribute: TokenStream, item: TokenStream) -> TokenStrea
 
 /// Compiles an inline Rust module into a JVM `.class` (`ClassBuilder`),
 /// supporting `extends = ...`, `implements = [...]`, `#[annotate(...)]`,
-/// `#[rename("...")]`, and `#[super_args(N)]`.
+/// `#[rename("...")]`, `#[super_args(N)]`, `use` imports, and `static` fields.
 #[proc_macro_attribute]
 pub fn mocha_class(attribute: TokenStream, item: TokenStream) -> TokenStream {
-    mocha_jvm_class(attribute, item)
-}
-
-/// Backward-compatible alias for [`mocha_class`].
-#[proc_macro_attribute]
-pub fn mocha_jvm_class(attribute: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attribute as jvm::JvmClassArgs);
     let module = parse_macro_input!(item as ItemMod);
     match jvm::expand_jvm_class(args, module) {
@@ -82,8 +70,8 @@ pub fn mocha_jvm_class(attribute: TokenStream, item: TokenStream) -> TokenStream
 }
 
 /// Declares a typed JVM annotation struct implementing
-/// `Into<mocha_bytecode::AnnotationSpec>`, usable with `#[jvm(...)]` on
-/// `#[mocha_jvm_class]` items or `ClassBuilder::annotation(...)`.
+/// `Into<mocha_bytecode::AnnotationSpec>`, usable with `#[annotate(...)]` on
+/// `#[mocha_class]` items or `ClassBuilder::annotation(...)`.
 #[proc_macro_attribute]
 pub fn mocha_annotation(attribute: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attribute as annotation::AnnotationAttrArgs);
@@ -102,12 +90,6 @@ pub fn mocha_annotation(attribute: TokenStream, item: TokenStream) -> TokenStrea
 /// and `#[ctor]` on trait items.
 #[proc_macro_attribute]
 pub fn mocha_bind(attribute: TokenStream, item: TokenStream) -> TokenStream {
-    mocha_java(attribute, item)
-}
-
-/// Backward-compatible alias for [`mocha_bind`].
-#[proc_macro_attribute]
-pub fn mocha_java(attribute: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attribute as java::JavaClassArgs);
     let item = parse_macro_input!(item as ItemTrait);
     match java::expand_java_binding(args, item) {

@@ -14,9 +14,24 @@ use super::{
 
 #[derive(Clone)]
 pub(super) enum Binding {
-    JvmArg { index: usize, ty: JvmValType },
-    JvmLocal { slot: u16, ty: JvmValType },
-    RustConst { ident: syn::Ident, ty: JvmValType },
+    JvmArg {
+        index: usize,
+        ty: JvmValType,
+    },
+    JvmLocal {
+        slot: u16,
+        ty: JvmValType,
+    },
+    RustConst {
+        ident: syn::Ident,
+        ty: JvmValType,
+    },
+    StaticField {
+        owner: TokenStream2,
+        name: String,
+        descriptor: TokenStream2,
+        ty: JvmValType,
+    },
 }
 
 #[derive(Clone)]
@@ -150,12 +165,36 @@ impl<'a> Translator<'a> {
     }
 
     fn emit_assign(&mut self, assign: &ExprAssign) -> syn::Result<()> {
+        if let Some((owner, name, descriptor)) = self.resolve_static_field(&assign.left) {
+            self.emit_expr(&assign.right)?;
+            self.ops.push(quote! {
+                let __desc = #descriptor;
+                __code.put_static(#owner, #name, &__desc);
+            });
+            return Ok(());
+        }
         let (slot, ty) = self.resolve_mutable_local(&assign.left)?;
         self.emit_expr(&assign.right)?;
         let kind_tokens = ty.local_kind_tokens().expect("stored local is non-void");
         self.ops
             .push(quote! { __code.store_local(#kind_tokens, #slot); });
         Ok(())
+    }
+
+    fn resolve_static_field(&self, expr: &Expr) -> Option<(TokenStream2, String, TokenStream2)> {
+        let Expr::Path(path) = expr else {
+            return None;
+        };
+        let ident = path.path.get_ident()?;
+        match self.bindings.get(&ident.to_string()) {
+            Some(Binding::StaticField {
+                owner,
+                name,
+                descriptor,
+                ..
+            }) => Some((owner.clone(), name.clone(), descriptor.clone())),
+            _ => None,
+        }
     }
 
     fn emit_compound_assign(&mut self, bin: &ExprBinary) -> syn::Result<()> {
@@ -521,6 +560,18 @@ impl<'a> Translator<'a> {
                                     ));
                                 }
                             }
+                            Ok(ty)
+                        }
+                        Some(Binding::StaticField {
+                            owner,
+                            name,
+                            descriptor,
+                            ty,
+                        }) => {
+                            self.ops.push(quote! {
+                                let __desc = #descriptor;
+                                __code.get_static(#owner, #name, &__desc);
+                            });
                             Ok(ty)
                         }
                         None => Err(syn::Error::new_spanned(

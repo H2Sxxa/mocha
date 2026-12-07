@@ -154,7 +154,7 @@ pub(crate) enum Command {
         no_compress_natives: bool,
     },
 
-    /// Generate typed Rust `#[mocha_java]` and `#[mocha_annotation]` bindings from `.jar` archives, `.class` files, or directories.
+    /// Generate typed Rust `#[mocha_bind]` and `#[mocha_annotation]` bindings from `.jar` archives, `.class` files, or directories.
     Bindgen {
         /// One or more `.jar` archives, `.class` files, or directories of `.class` files.
         #[arg(required = true)]

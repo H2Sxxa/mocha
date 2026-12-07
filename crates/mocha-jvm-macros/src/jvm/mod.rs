@@ -113,9 +113,11 @@ pub(crate) fn expand_jvm_fn_with_natives(
     bridge_class: Option<String>,
 ) -> syn::Result<(TokenStream2, Vec<Ident>)> {
     let empty_siblings = HashMap::new();
+    let empty_statics = HashMap::new();
     expand_jvm_fn_with_siblings(
         function,
         &empty_siblings,
+        &empty_statics,
         bridge_class,
         MethodKind::Standalone,
     )
@@ -214,60 +216,89 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
         ));
     };
 
+    let mut use_items = Vec::new();
     let mut functions = Vec::new();
     let mut siblings = HashMap::new();
     let mut method_entries = Vec::new();
+    let mut field_entries = Vec::new();
+    let mut static_bindings = HashMap::new();
 
     for item in items {
-        let Item::Fn(mut function) = item else {
-            return Err(syn::Error::new_spanned(
-                item,
-                "#[mocha_jvm_class] modules may only contain `fn` items",
-            ));
-        };
-        let method_annotations = annotation::extract_jvm_annotations(&mut function.attrs)?;
-        let java_name_override = extract_java_method_name(&mut function.attrs)?;
-        let fn_ident = function.sig.ident.clone();
-        let rust_name = fn_ident.to_string();
-        let fn_name = java_name_override.unwrap_or_else(|| rust_name.clone());
-        let has_receiver = matches!(function.sig.inputs.first(), Some(FnArg::Receiver(_)));
-        let is_private = matches!(function.vis, syn::Visibility::Inherited);
-        let (descriptor, return_type) = derive_class_method_descriptor(&function)?;
-        let is_ctor = rust_name == "new";
-        if is_ctor && has_receiver {
-            return Err(syn::Error::new_spanned(
-                &function.sig.inputs,
-                "#[mocha_jvm_class] constructor `fn new(...)` cannot take `&self`",
-            ));
-        }
-        if is_ctor && return_type != JvmValType::Void {
-            return Err(syn::Error::new_spanned(
-                &function.sig.output,
-                "#[mocha_jvm_class] constructor `fn new(...)` must return `()`",
-            ));
-        }
-        if !is_ctor && !has_receiver {
-            siblings.insert(
-                rust_name.clone(),
-                SiblingMethod {
-                    owner: internal_name.clone(),
-                    descriptor: descriptor.clone(),
+        match item {
+            Item::Use(item_use) => {
+                use_items.push(item_use);
+            }
+            Item::Static(mut item_static) => {
+                let field_annotations = annotation::extract_jvm_annotations(&mut item_static.attrs)?;
+                let java_name_override = extract_java_method_name(&mut item_static.attrs)?;
+                let rust_name = item_static.ident.to_string();
+                let jvm_name = java_name_override.unwrap_or_else(|| rust_name.clone());
+                let is_private = matches!(item_static.vis, syn::Visibility::Inherited);
+                let ty = parse_val_type(&item_static.ty)?;
+                let descriptor = type_descriptor_tokens(&item_static.ty)?;
+                static_bindings.insert(
+                    rust_name,
+                    Binding::StaticField {
+                        owner: internal_name.clone(),
+                        name: jvm_name.clone(),
+                        descriptor: descriptor.clone(),
+                        ty,
+                    },
+                );
+                field_entries.push((jvm_name, descriptor, field_annotations, is_private));
+            }
+            Item::Fn(mut function) => {
+                let method_annotations = annotation::extract_jvm_annotations(&mut function.attrs)?;
+                let java_name_override = extract_java_method_name(&mut function.attrs)?;
+                let fn_ident = function.sig.ident.clone();
+                let rust_name = fn_ident.to_string();
+                let fn_name = java_name_override.unwrap_or_else(|| rust_name.clone());
+                let has_receiver = matches!(function.sig.inputs.first(), Some(FnArg::Receiver(_)));
+                let is_private = matches!(function.vis, syn::Visibility::Inherited);
+                let (descriptor, return_type) = derive_class_method_descriptor(&function)?;
+                let is_ctor = rust_name == "new";
+                if is_ctor && has_receiver {
+                    return Err(syn::Error::new_spanned(
+                        &function.sig.inputs,
+                        "#[mocha_jvm_class] constructor `fn new(...)` cannot take `&self`",
+                    ));
+                }
+                if is_ctor && return_type != JvmValType::Void {
+                    return Err(syn::Error::new_spanned(
+                        &function.sig.output,
+                        "#[mocha_jvm_class] constructor `fn new(...)` must return `()`",
+                    ));
+                }
+                if !is_ctor && !has_receiver {
+                    siblings.insert(
+                        rust_name.clone(),
+                        SiblingMethod {
+                            owner: internal_name.clone(),
+                            descriptor: descriptor.clone(),
+                            return_type,
+                        },
+                    );
+                }
+                method_entries.push((
+                    fn_ident,
+                    rust_name,
+                    fn_name,
+                    descriptor,
                     return_type,
-                },
-            );
+                    method_annotations,
+                    is_ctor,
+                    has_receiver,
+                    is_private,
+                ));
+                functions.push((function, is_ctor, has_receiver));
+            }
+            other => {
+                return Err(syn::Error::new_spanned(
+                    other,
+                    "#[mocha_jvm_class] modules may only contain `use`, `static`, and `fn` items",
+                ));
+            }
         }
-        method_entries.push((
-            fn_ident,
-            rust_name,
-            fn_name,
-            descriptor,
-            return_type,
-            method_annotations,
-            is_ctor,
-            has_receiver,
-            is_private,
-        ));
-        functions.push((function, is_ctor, has_receiver));
     }
 
     let mut expanded_fns = Vec::with_capacity(functions.len());
@@ -279,11 +310,33 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
         } else {
             MethodKind::ClassStatic
         };
-        let (tokens, _) = expand_jvm_fn_with_siblings(function, &siblings, None, kind)?;
+        let (tokens, _) = expand_jvm_fn_with_siblings(
+            function,
+            &siblings,
+            &static_bindings,
+            None,
+            kind,
+        )?;
         expanded_fns.push(tokens);
     }
 
     let rt = crate::parse::runtime_crate();
+    let field_registrations = field_entries.iter().map(
+        |(name, descriptor, field_annotations, is_private)| {
+            let vis_flag = if *is_private {
+                quote!(#rt::mocha_bytecode::FieldAccessFlags::PRIVATE)
+            } else {
+                quote!(#rt::mocha_bytecode::FieldAccessFlags::PUBLIC)
+            };
+            let access_flags = quote!(#vis_flag | #rt::mocha_bytecode::FieldAccessFlags::STATIC);
+            quote! {
+                .field(
+                    #rt::mocha_bytecode::FieldSpec::new(#name, #descriptor, #access_flags)
+                        #(#field_annotations)*
+                )
+            }
+        },
+    );
     let method_registrations = method_entries.iter().map(
         |(
             ident,
@@ -380,6 +433,10 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
         #vis mod #mod_ident {
             pub const CLASS_NAME: &str = #internal_name;
 
+            #rt::__if_pack! {
+                #(#[allow(unused_imports)] #use_items)*
+            }
+
             #(#expanded_fns)*
 
             #rt::__if_pack! {
@@ -392,6 +449,7 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
                         #super_call
                         #(#interface_calls)*
                         #(#class_annotations)*
+                        #(#field_registrations)*
                         #(#method_registrations)*
                 }
 
@@ -445,6 +503,7 @@ fn derive_class_method_descriptor(function: &ItemFn) -> syn::Result<(TokenStream
 fn expand_jvm_fn_with_siblings(
     mut function: ItemFn,
     siblings: &HashMap<String, SiblingMethod>,
+    static_bindings: &HashMap<String, Binding>,
     bridge_class: Option<String>,
     kind: MethodKind<'_>,
 ) -> syn::Result<(TokenStream2, Vec<Ident>)> {
@@ -465,7 +524,7 @@ fn expand_jvm_fn_with_siblings(
     let vis = &function.vis;
     let ident = &function.sig.ident;
 
-    let mut bindings = HashMap::new();
+    let mut bindings = static_bindings.clone();
     let mut rust_params = Vec::new();
     let mut jvm_arg_types: Vec<(u16, JvmValType, TokenStream2)> = Vec::new();
     let mut jvm_arg_index = 0usize;

@@ -1,15 +1,15 @@
 use mocha_bytecode::{ClassBuilder, MethodSig, MethodSpec, Type};
-use mocha_plugin_sdk::{InjectAction, mocha_inject, mocha_jvm, mocha_jvm_class, mocha_jvm_inject};
+use mocha_plugin_sdk::{InjectAction, mocha_inject, mocha_fn, mocha_class, mocha_jvm_inject};
 
 mod java_bindings {
-    use mocha_plugin_sdk::mocha_java;
+    use mocha_plugin_sdk::mocha_bind;
 
-    #[mocha_java("java/lang/Math")]
+    #[mocha_bind("java/lang/Math")]
     pub trait JMath {
         fn max(a: i32, b: i32) -> i32;
     }
 
-    #[mocha_java("java/lang/String")]
+    #[mocha_bind("java/lang/String")]
     pub trait JString {
         fn length(&self) -> i32;
 
@@ -20,7 +20,7 @@ mod java_bindings {
 
 use java_bindings::{JMath, JString};
 
-#[mocha_jvm]
+#[mocha_fn]
 fn score_with_bindings(a: i32, b: i32, text: String) -> i32 {
     let m: i32 = JMath::max(a, b);
     let len: i32 = JString::length(text);
@@ -28,7 +28,7 @@ fn score_with_bindings(a: i32, b: i32, text: String) -> i32 {
     m + len
 }
 
-#[mocha_jvm_class("mocha/generated/MathHelper")]
+#[mocha_class("mocha/generated/MathHelper")]
 mod math {
     pub fn double(x: i32) -> i32 {
         x * 2
@@ -45,7 +45,7 @@ mod math {
     }
 }
 
-#[mocha_jvm]
+#[mocha_fn]
 fn greet_and_return(#[rust] message: &str, x: i32) -> i32 {
     println!(message);
     if x < 0 {
@@ -65,7 +65,7 @@ fn overwrite_answer() -> i32 {
 }
 
 #[test]
-fn mocha_jvm_class_supports_sibling_calls() {
+fn mocha_class_supports_sibling_calls() {
     let bytes = math::build_bytes().expect("sibling-calling JVM class should build");
     assert!(!bytes.is_empty());
     assert_eq!(math::CLASS_NAME, "mocha/generated/MathHelper");
@@ -92,7 +92,7 @@ fn mocha_inject_with_jvm_flag_produces_bytecode_action() {
 }
 
 #[test]
-fn mocha_java_cross_module_bindings_build_valid_bytecode() {
+fn mocha_bind_cross_module_bindings_build_valid_bytecode() {
     let bytes = ClassBuilder::new("mocha/generated/JavaBindingsTest")
         .method(
             MethodSpec::public_static(
@@ -105,7 +105,7 @@ fn mocha_java_cross_module_bindings_build_valid_bytecode() {
             .code(score_with_bindings()),
         )
         .build()
-        .expect("cross-module #[mocha_java] method should build");
+        .expect("cross-module #[mocha_bind] method should build");
     assert!(!bytes.is_empty());
     assert_eq!(JMath::CLASS_NAME, "java/lang/Math");
     assert_eq!(JString::CLASS_NAME, "java/lang/String");
@@ -141,7 +141,7 @@ fn mocha_shared_state_reads_writes_and_builds_jvm_class() {
     assert!(!bytes.is_empty());
 }
 
-#[mocha_plugin_sdk::mocha_java("mocha/generated/SecretTarget", widen = "extendable")]
+#[mocha_plugin_sdk::mocha_bind("mocha/generated/SecretTarget", widen = "extendable")]
 trait JSecretTarget {
     #[java(name = "secretStep", widen = "accessible")]
     fn secret_step(&self, delta: i32) -> i32;
@@ -153,7 +153,7 @@ trait JSecretTarget {
     fn set_fps(&self, value: i32);
 }
 
-#[mocha_jvm]
+#[mocha_fn]
 fn boost_fps(target: Object, delta: i32) -> i32 {
     let cur: i32 = JSecretTarget::fps(target);
     let next: i32 = JSecretTarget::secret_step(target, delta);
@@ -162,7 +162,7 @@ fn boost_fps(target: Object, delta: i32) -> i32 {
 }
 
 #[test]
-fn mocha_java_widen_and_field_bindings_apply_to_class_patcher() {
+fn mocha_bind_widen_and_field_bindings_apply_to_class_patcher() {
     use mocha_bytecode::{
         ClassAccessFlags, ClassPatcher, CodeBuilder, FieldAccessFlags, FieldSpec,
         MethodAccessFlags,
@@ -216,7 +216,7 @@ fn mocha_java_widen_and_field_bindings_apply_to_class_patcher() {
             .code(boost_fps()),
         )
         .build()
-        .expect("caller bytecode using #[mocha_java] field/method bindings should assemble");
+        .expect("caller bytecode using #[mocha_bind] field/method bindings should assemble");
     assert!(!caller.is_empty());
 }
 
@@ -225,7 +225,7 @@ fn report_anomaly(value: i32) -> bool {
     value > 100
 }
 
-#[mocha_jvm]
+#[mocha_fn]
 fn direct_hybrid_call(x: i32) -> i32 {
     let doubled: i32 = math::double(x);
     let enabled: bool = SharedTickState::enabled();
@@ -240,7 +240,7 @@ fn direct_hybrid_call(x: i32) -> i32 {
 }
 
 #[test]
-fn mocha_jvm_calls_native_shared_and_jvm_class_without_mocha_java() {
+fn mocha_jvm_calls_native_shared_and_jvm_class_without_mocha_bind() {
     assert!(report_anomaly(200));
     let bytes = ClassBuilder::new("mocha/generated/DirectHybridCaller")
         .method(
@@ -248,7 +248,7 @@ fn mocha_jvm_calls_native_shared_and_jvm_class_without_mocha_java() {
                 .code(direct_hybrid_call()),
         )
         .build()
-        .expect("direct hybrid caller without #[mocha_java] should assemble");
+        .expect("direct hybrid caller without #[mocha_bind] should assemble");
     assert!(!bytes.is_empty());
 }
 
