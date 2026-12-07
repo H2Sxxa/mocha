@@ -136,25 +136,6 @@ enum MethodKind<'a> {
 /// Extracts an optional `#[rename("jvmMethodName")]` (or legacy
 /// `#[java(name = "jvmMethodName")]`) override from a `#[mocha_class]` method's
 /// attributes (removing it before rustc sees it).
-fn extract_array_elem_type(ty: &syn::Type) -> syn::Result<Option<JvmValType>> {
-    let syn::Type::Path(tp) = ty else {
-        return Ok(None);
-    };
-    let Some(last) = tp.path.segments.last() else {
-        return Ok(None);
-    };
-    if last.ident != "Array" {
-        return Ok(None);
-    }
-    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
-        return Ok(None);
-    };
-    let Some(syn::GenericArgument::Type(inner)) = args.args.first() else {
-        return Ok(None);
-    };
-    Ok(Some(parse_val_type(inner)?))
-}
-
 fn extract_java_method_name(attrs: &mut Vec<syn::Attribute>) -> syn::Result<Option<String>> {
     let mut java_name = None;
     let mut keep = Vec::with_capacity(attrs.len());
@@ -254,6 +235,7 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
                 let jvm_name = java_name_override.unwrap_or_else(|| rust_name.clone());
                 let is_private = matches!(item_static.vis, syn::Visibility::Inherited);
                 let ty = parse_val_type(&item_static.ty)?;
+                let array_elem = types::extract_array_elem_kind(&item_static.ty)?;
                 let descriptor = type_descriptor_tokens(&item_static.ty)?;
                 static_bindings.insert(
                     rust_name,
@@ -262,6 +244,7 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
                         name: jvm_name.clone(),
                         descriptor: descriptor.clone(),
                         ty,
+                        array_elem,
                     },
                 );
                 field_entries.push((jvm_name, descriptor, field_annotations, is_private, true));
@@ -280,7 +263,7 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
                     let jvm_name = java_name_override.unwrap_or_else(|| rust_name.clone());
                     let is_private = matches!(field.vis, syn::Visibility::Inherited);
                     let ty = parse_val_type(&field.ty)?;
-                    let array_elem = extract_array_elem_type(&field.ty)?;
+                    let array_elem = types::extract_array_elem_kind(&field.ty)?;
                     let descriptor = type_descriptor_tokens(&field.ty)?;
                     static_bindings.insert(
                         format!("__field_{rust_name}"),

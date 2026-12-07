@@ -9,7 +9,7 @@ use syn::{
 
 use super::{
     native_block::{LiftedNatives, NativeBlockInput, parse_return_types, rust_type_for_val},
-    types::{JvmValType, descriptor_type, parse_val_type, return_descriptor_type},
+    types::{ArrayElemKind, JvmValType, descriptor_type, parse_val_type, return_descriptor_type},
 };
 
 #[derive(Clone)]
@@ -31,13 +31,14 @@ pub(super) enum Binding {
         name: String,
         descriptor: TokenStream2,
         ty: JvmValType,
+        array_elem: Option<ArrayElemKind>,
     },
     InstanceField {
         owner: TokenStream2,
         name: String,
         descriptor: TokenStream2,
         ty: JvmValType,
-        array_elem: Option<JvmValType>,
+        array_elem: Option<ArrayElemKind>,
     },
 }
 
@@ -172,6 +173,29 @@ impl<'a> Translator<'a> {
     }
 
     fn emit_assign(&mut self, assign: &ExprAssign) -> syn::Result<()> {
+        if let Expr::Index(idx) = &*assign.left {
+            let elem_kind = self
+                .resolve_array_elem_kind(&idx.expr)
+                .unwrap_or(ArrayElemKind::Ref);
+            self.emit_expr(&idx.expr)?;
+            self.emit_expr(&idx.index)?;
+            self.emit_expr(&assign.right)?;
+            let rt = crate::parse::runtime_crate();
+            let store_insn = match elem_kind {
+                ArrayElemKind::Byte => quote!(#rt::mocha_bytecode::Instruction::Bastore),
+                ArrayElemKind::Short => quote!(#rt::mocha_bytecode::Instruction::Sastore),
+                ArrayElemKind::Char => quote!(#rt::mocha_bytecode::Instruction::Castore),
+                ArrayElemKind::Int => quote!(#rt::mocha_bytecode::Instruction::Iastore),
+                ArrayElemKind::Long => quote!(#rt::mocha_bytecode::Instruction::Lastore),
+                ArrayElemKind::Float => quote!(#rt::mocha_bytecode::Instruction::Fastore),
+                ArrayElemKind::Double => quote!(#rt::mocha_bytecode::Instruction::Dastore),
+                ArrayElemKind::Ref => quote!(#rt::mocha_bytecode::Instruction::Aastore),
+            };
+            self.ops.push(quote! {
+                __code.emit(#rt::mocha_bytecode::Insn::Raw(#store_insn));
+            });
+            return Ok(());
+        }
         if let Some((owner, name, descriptor)) = self.resolve_static_field(&assign.left) {
             self.emit_expr(&assign.right)?;
             self.ops.push(quote! {
@@ -197,10 +221,24 @@ impl<'a> Translator<'a> {
         Ok(())
     }
 
+    fn resolve_array_elem_kind(&self, expr: &Expr) -> Option<ArrayElemKind> {
+        if let Some((_, _, _, _, elem)) = self.resolve_instance_field(expr) {
+            return elem;
+        }
+        if let Expr::Path(path) = expr
+            && let Some(ident) = path.path.get_ident()
+            && let Some(Binding::StaticField { array_elem, .. }) =
+                self.bindings.get(&ident.to_string())
+        {
+            return *array_elem;
+        }
+        None
+    }
+
     fn resolve_instance_field(
         &self,
         expr: &Expr,
-    ) -> Option<(TokenStream2, String, TokenStream2, JvmValType, Option<JvmValType>)> {
+    ) -> Option<(TokenStream2, String, TokenStream2, JvmValType, Option<ArrayElemKind>)> {
         let Expr::Field(ef) = expr else {
             return None;
         };
@@ -612,6 +650,7 @@ impl<'a> Translator<'a> {
                             name,
                             descriptor,
                             ty,
+                            ..
                         }) => {
                             self.ops.push(quote! {
                                 let __desc = #descriptor;
@@ -674,7 +713,11 @@ impl<'a> Translator<'a> {
                 let src_ty = self.emit_expr(expr)?;
                 let dst_ty = parse_val_type(ty)?;
                 let effective_src = if src_ty == JvmValType::Dynamic {
-                    JvmValType::Int
+                    if dst_ty == JvmValType::Ref {
+                        JvmValType::Ref
+                    } else {
+                        JvmValType::Int
+                    }
                 } else {
                     src_ty
                 };
@@ -705,6 +748,9 @@ impl<'a> Translator<'a> {
                     (JvmValType::Double, JvmValType::Int) => Some(quote! { __code.d2i(); }),
                     (JvmValType::Double, JvmValType::Long) => Some(quote! { __code.d2l(); }),
                     (JvmValType::Double, JvmValType::Float) => Some(quote! { __code.d2f(); }),
+                    (JvmValType::Ref | JvmValType::StringRef, JvmValType::Ref) => {
+                        Some(quote! { __code.check_cast(#ty::CLASS_NAME); })
+                    }
                     _ => {
                         return Err(syn::Error::new_spanned(
                             ty,
@@ -801,24 +847,26 @@ impl<'a> Translator<'a> {
                 }
             }
             Expr::Index(idx) => {
-                let elem_ty = self
-                    .resolve_instance_field(&idx.expr)
-                    .and_then(|(_, _, _, _, elem)| elem)
-                    .unwrap_or(JvmValType::Ref);
+                let elem_kind = self
+                    .resolve_array_elem_kind(&idx.expr)
+                    .unwrap_or(ArrayElemKind::Ref);
                 self.emit_expr(&idx.expr)?;
                 self.emit_expr(&idx.index)?;
                 let rt = crate::parse::runtime_crate();
-                let load_insn = match elem_ty {
-                    JvmValType::Int => quote!(#rt::mocha_bytecode::Instruction::Iaload),
-                    JvmValType::Long => quote!(#rt::mocha_bytecode::Instruction::Laload),
-                    JvmValType::Float => quote!(#rt::mocha_bytecode::Instruction::Faload),
-                    JvmValType::Double => quote!(#rt::mocha_bytecode::Instruction::Daload),
-                    _ => quote!(#rt::mocha_bytecode::Instruction::Aaload),
+                let load_insn = match elem_kind {
+                    ArrayElemKind::Byte => quote!(#rt::mocha_bytecode::Instruction::Baload),
+                    ArrayElemKind::Short => quote!(#rt::mocha_bytecode::Instruction::Saload),
+                    ArrayElemKind::Char => quote!(#rt::mocha_bytecode::Instruction::Caload),
+                    ArrayElemKind::Int => quote!(#rt::mocha_bytecode::Instruction::Iaload),
+                    ArrayElemKind::Long => quote!(#rt::mocha_bytecode::Instruction::Laload),
+                    ArrayElemKind::Float => quote!(#rt::mocha_bytecode::Instruction::Faload),
+                    ArrayElemKind::Double => quote!(#rt::mocha_bytecode::Instruction::Daload),
+                    ArrayElemKind::Ref => quote!(#rt::mocha_bytecode::Instruction::Aaload),
                 };
                 self.ops.push(quote! {
                     __code.emit(#rt::mocha_bytecode::Insn::Raw(#load_insn));
                 });
-                Ok(elem_ty)
+                Ok(elem_kind.val_type())
             }
             Expr::Call(call) => self.emit_call(call),
             other => Err(syn::Error::new_spanned(

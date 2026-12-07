@@ -61,6 +61,63 @@ impl JvmValType {
     }
 }
 
+pub(crate) fn extract_array_elem_kind(ty: &syn::Type) -> syn::Result<Option<ArrayElemKind>> {
+    let syn::Type::Path(tp) = ty else {
+        return Ok(None);
+    };
+    let Some(last) = tp.path.segments.last() else {
+        return Ok(None);
+    };
+    if last.ident != "Array" {
+        return Ok(None);
+    }
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return Ok(None);
+    };
+    let Some(syn::GenericArgument::Type(inner)) = args.args.first() else {
+        return Ok(None);
+    };
+    if let syn::Type::Path(itp) = inner
+        && let Some(id) = itp.path.get_ident()
+    {
+        return Ok(Some(match id.to_string().as_str() {
+            "bool" | "i8" => ArrayElemKind::Byte,
+            "i16" => ArrayElemKind::Short,
+            "u16" => ArrayElemKind::Char,
+            "i32" => ArrayElemKind::Int,
+            "i64" => ArrayElemKind::Long,
+            "f32" => ArrayElemKind::Float,
+            "f64" => ArrayElemKind::Double,
+            _ => ArrayElemKind::Ref,
+        }));
+    }
+    Ok(Some(ArrayElemKind::Ref))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArrayElemKind {
+    Byte,
+    Short,
+    Char,
+    Int,
+    Long,
+    Float,
+    Double,
+    Ref,
+}
+
+impl ArrayElemKind {
+    pub(crate) fn val_type(self) -> JvmValType {
+        match self {
+            Self::Byte | Self::Short | Self::Char | Self::Int => JvmValType::Int,
+            Self::Long => JvmValType::Long,
+            Self::Float => JvmValType::Float,
+            Self::Double => JvmValType::Double,
+            Self::Ref => JvmValType::Ref,
+        }
+    }
+}
+
 pub(crate) fn parse_val_type(ty: &Type) -> syn::Result<JvmValType> {
     if let Type::Reference(reference) = ty
         && let Type::Path(path) = reference.elem.as_ref()
