@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{
-    BinOp, Expr, ExprAssign, ExprBinary, ExprBlock, ExprCall, ExprIf, ExprLit, ExprMacro,
-    ExprParen, ExprPath, ExprReturn, ExprUnary, ExprWhile, Lit, Pat, Stmt, UnOp,
+    BinOp, Expr, ExprAssign, ExprBinary, ExprBlock, ExprCall, ExprCast, ExprIf, ExprLit,
+    ExprMacro, ExprParen, ExprPath, ExprReturn, ExprUnary, ExprWhile, Lit, Pat, Stmt, UnOp,
 };
 
 use super::{
@@ -553,6 +553,73 @@ impl<'a> Translator<'a> {
                 };
                 self.ops.push(op);
                 Ok(ty)
+            }
+            Expr::Unary(ExprUnary {
+                op: UnOp::Not(_),
+                expr,
+                ..
+            }) => {
+                let ty = self.emit_expr(expr)?;
+                match ty {
+                    JvmValType::Int | JvmValType::Dynamic => {
+                        self.ops.push(quote! {
+                            __code.int(1);
+                            __code.ixor();
+                        });
+                        Ok(JvmValType::Int)
+                    }
+                    _ => Err(syn::Error::new_spanned(
+                        expr,
+                        "unary `!` requires a boolean or int JVM expression",
+                    )),
+                }
+            }
+            Expr::Cast(ExprCast { expr, ty, .. }) => {
+                let src_ty = self.emit_expr(expr)?;
+                let dst_ty = parse_val_type(ty)?;
+                let effective_src = if src_ty == JvmValType::Dynamic {
+                    JvmValType::Int
+                } else {
+                    src_ty
+                };
+                let narrow_hint = if let syn::Type::Path(tp) = ty.as_ref() {
+                    tp.path.get_ident().map(|id| id.to_string())
+                } else {
+                    None
+                };
+                let conv = match (effective_src, dst_ty) {
+                    (JvmValType::Int, JvmValType::Int) => match narrow_hint.as_deref() {
+                        Some("i8") => Some(quote! { __code.i2b(); }),
+                        Some("i16") => Some(quote! { __code.i2s(); }),
+                        Some("u16" | "char") => Some(quote! { __code.i2c(); }),
+                        _ => None,
+                    },
+                    (JvmValType::Long, JvmValType::Long)
+                    | (JvmValType::Float, JvmValType::Float)
+                    | (JvmValType::Double, JvmValType::Double) => None,
+                    (JvmValType::Int, JvmValType::Long) => Some(quote! { __code.i2l(); }),
+                    (JvmValType::Int, JvmValType::Float) => Some(quote! { __code.i2f(); }),
+                    (JvmValType::Int, JvmValType::Double) => Some(quote! { __code.i2d(); }),
+                    (JvmValType::Long, JvmValType::Int) => Some(quote! { __code.l2i(); }),
+                    (JvmValType::Long, JvmValType::Float) => Some(quote! { __code.l2f(); }),
+                    (JvmValType::Long, JvmValType::Double) => Some(quote! { __code.l2d(); }),
+                    (JvmValType::Float, JvmValType::Int) => Some(quote! { __code.f2i(); }),
+                    (JvmValType::Float, JvmValType::Long) => Some(quote! { __code.f2l(); }),
+                    (JvmValType::Float, JvmValType::Double) => Some(quote! { __code.f2d(); }),
+                    (JvmValType::Double, JvmValType::Int) => Some(quote! { __code.d2i(); }),
+                    (JvmValType::Double, JvmValType::Long) => Some(quote! { __code.d2l(); }),
+                    (JvmValType::Double, JvmValType::Float) => Some(quote! { __code.d2f(); }),
+                    _ => {
+                        return Err(syn::Error::new_spanned(
+                            ty,
+                            "unsupported primitive cast in #[mocha_jvm]",
+                        ));
+                    }
+                };
+                if let Some(op) = conv {
+                    self.ops.push(op);
+                }
+                Ok(dst_ty)
             }
             Expr::Binary(ExprBinary {
                 left, op, right, ..
