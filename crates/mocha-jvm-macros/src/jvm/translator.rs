@@ -32,6 +32,13 @@ pub(super) enum Binding {
         descriptor: TokenStream2,
         ty: JvmValType,
     },
+    InstanceField {
+        owner: TokenStream2,
+        name: String,
+        descriptor: TokenStream2,
+        ty: JvmValType,
+        array_elem: Option<JvmValType>,
+    },
 }
 
 #[derive(Clone)]
@@ -173,12 +180,50 @@ impl<'a> Translator<'a> {
             });
             return Ok(());
         }
+        if let Some((owner, name, descriptor, _, _)) = self.resolve_instance_field(&assign.left) {
+            self.ops.push(quote! { __code.aload(0); });
+            self.emit_expr(&assign.right)?;
+            self.ops.push(quote! {
+                let __desc = #descriptor;
+                __code.put_field(#owner, #name, &__desc);
+            });
+            return Ok(());
+        }
         let (slot, ty) = self.resolve_mutable_local(&assign.left)?;
         self.emit_expr(&assign.right)?;
         let kind_tokens = ty.local_kind_tokens().expect("stored local is non-void");
         self.ops
             .push(quote! { __code.store_local(#kind_tokens, #slot); });
         Ok(())
+    }
+
+    fn resolve_instance_field(
+        &self,
+        expr: &Expr,
+    ) -> Option<(TokenStream2, String, TokenStream2, JvmValType, Option<JvmValType>)> {
+        let Expr::Field(ef) = expr else {
+            return None;
+        };
+        let Expr::Path(base) = ef.base.as_ref() else {
+            return None;
+        };
+        let base_ident = base.path.get_ident()?;
+        if base_ident != "self" && base_ident != "this" {
+            return None;
+        }
+        let syn::Member::Named(member) = &ef.member else {
+            return None;
+        };
+        match self.bindings.get(&format!("__field_{member}")) {
+            Some(Binding::InstanceField {
+                owner,
+                name,
+                descriptor,
+                ty,
+                array_elem,
+            }) => Some((owner.clone(), name.clone(), descriptor.clone(), *ty, *array_elem)),
+            _ => None,
+        }
     }
 
     fn resolve_static_field(&self, expr: &Expr) -> Option<(TokenStream2, String, TokenStream2)> {
@@ -574,7 +619,7 @@ impl<'a> Translator<'a> {
                             });
                             Ok(ty)
                         }
-                        None => Err(syn::Error::new_spanned(
+                        Some(Binding::InstanceField { .. }) | None => Err(syn::Error::new_spanned(
                             ident,
                             format!("unknown variable `{name}` in #[mocha_jvm]"),
                         )),
@@ -702,6 +747,26 @@ impl<'a> Translator<'a> {
                     (JvmValType::Long, BinOp::Mul(_)) => quote! { __code.lmul(); },
                     (JvmValType::Long, BinOp::Div(_)) => quote! { __code.ldiv(); },
                     (JvmValType::Long, BinOp::Rem(_)) => quote! { __code.lrem(); },
+                    (JvmValType::Long, BinOp::BitAnd(_)) => {
+                        let rt = crate::parse::runtime_crate();
+                        quote! { __code.emit(#rt::mocha_bytecode::Insn::Raw(#rt::mocha_bytecode::Instruction::Land)); }
+                    }
+                    (JvmValType::Long, BinOp::BitOr(_)) => {
+                        let rt = crate::parse::runtime_crate();
+                        quote! { __code.emit(#rt::mocha_bytecode::Insn::Raw(#rt::mocha_bytecode::Instruction::Lor)); }
+                    }
+                    (JvmValType::Long, BinOp::BitXor(_)) => {
+                        let rt = crate::parse::runtime_crate();
+                        quote! { __code.emit(#rt::mocha_bytecode::Insn::Raw(#rt::mocha_bytecode::Instruction::Lxor)); }
+                    }
+                    (JvmValType::Long, BinOp::Shl(_)) => {
+                        let rt = crate::parse::runtime_crate();
+                        quote! { __code.emit(#rt::mocha_bytecode::Insn::Raw(#rt::mocha_bytecode::Instruction::Lshl)); }
+                    }
+                    (JvmValType::Long, BinOp::Shr(_)) => {
+                        let rt = crate::parse::runtime_crate();
+                        quote! { __code.emit(#rt::mocha_bytecode::Insn::Raw(#rt::mocha_bytecode::Instruction::Lshr)); }
+                    }
                     (JvmValType::Float, BinOp::Add(_)) => quote! { __code.fadd(); },
                     (JvmValType::Float, BinOp::Sub(_)) => quote! { __code.fsub(); },
                     (JvmValType::Float, BinOp::Mul(_)) => quote! { __code.fmul(); },
@@ -719,6 +784,41 @@ impl<'a> Translator<'a> {
                 };
                 self.ops.push(insn);
                 Ok(effective)
+            }
+            Expr::Field(_) => {
+                if let Some((owner, name, descriptor, ty, _)) = self.resolve_instance_field(expr) {
+                    self.ops.push(quote! {
+                        __code.aload(0);
+                        let __desc = #descriptor;
+                        __code.get_field(#owner, #name, &__desc);
+                    });
+                    Ok(ty)
+                } else {
+                    Err(syn::Error::new_spanned(
+                        expr,
+                        "unsupported field access in #[mocha_class] (expected `self.<field>` or `this.<field>`)",
+                    ))
+                }
+            }
+            Expr::Index(idx) => {
+                let elem_ty = self
+                    .resolve_instance_field(&idx.expr)
+                    .and_then(|(_, _, _, _, elem)| elem)
+                    .unwrap_or(JvmValType::Ref);
+                self.emit_expr(&idx.expr)?;
+                self.emit_expr(&idx.index)?;
+                let rt = crate::parse::runtime_crate();
+                let load_insn = match elem_ty {
+                    JvmValType::Int => quote!(#rt::mocha_bytecode::Instruction::Iaload),
+                    JvmValType::Long => quote!(#rt::mocha_bytecode::Instruction::Laload),
+                    JvmValType::Float => quote!(#rt::mocha_bytecode::Instruction::Faload),
+                    JvmValType::Double => quote!(#rt::mocha_bytecode::Instruction::Daload),
+                    _ => quote!(#rt::mocha_bytecode::Instruction::Aaload),
+                };
+                self.ops.push(quote! {
+                    __code.emit(#rt::mocha_bytecode::Insn::Raw(#load_insn));
+                });
+                Ok(elem_ty)
             }
             Expr::Call(call) => self.emit_call(call),
             other => Err(syn::Error::new_spanned(

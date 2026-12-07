@@ -136,6 +136,25 @@ enum MethodKind<'a> {
 /// Extracts an optional `#[rename("jvmMethodName")]` (or legacy
 /// `#[java(name = "jvmMethodName")]`) override from a `#[mocha_class]` method's
 /// attributes (removing it before rustc sees it).
+fn extract_array_elem_type(ty: &syn::Type) -> syn::Result<Option<JvmValType>> {
+    let syn::Type::Path(tp) = ty else {
+        return Ok(None);
+    };
+    let Some(last) = tp.path.segments.last() else {
+        return Ok(None);
+    };
+    if last.ident != "Array" {
+        return Ok(None);
+    }
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return Ok(None);
+    };
+    let Some(syn::GenericArgument::Type(inner)) = args.args.first() else {
+        return Ok(None);
+    };
+    Ok(Some(parse_val_type(inner)?))
+}
+
 fn extract_java_method_name(attrs: &mut Vec<syn::Attribute>) -> syn::Result<Option<String>> {
     let mut java_name = None;
     let mut keep = Vec::with_capacity(attrs.len());
@@ -245,7 +264,36 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
                         ty,
                     },
                 );
-                field_entries.push((jvm_name, descriptor, field_annotations, is_private));
+                field_entries.push((jvm_name, descriptor, field_annotations, is_private, true));
+            }
+            Item::Struct(item_struct) => {
+                let syn::Fields::Named(named) = item_struct.fields else {
+                    return Err(syn::Error::new_spanned(
+                        item_struct,
+                        "#[mocha_class] field struct must use named fields",
+                    ));
+                };
+                for mut field in named.named {
+                    let field_annotations = annotation::extract_jvm_annotations(&mut field.attrs)?;
+                    let java_name_override = extract_java_method_name(&mut field.attrs)?;
+                    let rust_name = field.ident.as_ref().expect("named field").to_string();
+                    let jvm_name = java_name_override.unwrap_or_else(|| rust_name.clone());
+                    let is_private = matches!(field.vis, syn::Visibility::Inherited);
+                    let ty = parse_val_type(&field.ty)?;
+                    let array_elem = extract_array_elem_type(&field.ty)?;
+                    let descriptor = type_descriptor_tokens(&field.ty)?;
+                    static_bindings.insert(
+                        format!("__field_{rust_name}"),
+                        Binding::InstanceField {
+                            owner: internal_name.clone(),
+                            name: jvm_name.clone(),
+                            descriptor: descriptor.clone(),
+                            ty,
+                            array_elem,
+                        },
+                    );
+                    field_entries.push((jvm_name, descriptor, field_annotations, is_private, false));
+                }
             }
             Item::Fn(mut function) => {
                 let method_annotations = annotation::extract_jvm_annotations(&mut function.attrs)?;
@@ -322,13 +370,17 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
 
     let rt = crate::parse::runtime_crate();
     let field_registrations = field_entries.iter().map(
-        |(name, descriptor, field_annotations, is_private)| {
+        |(name, descriptor, field_annotations, is_private, is_static)| {
             let vis_flag = if *is_private {
                 quote!(#rt::mocha_bytecode::FieldAccessFlags::PRIVATE)
             } else {
                 quote!(#rt::mocha_bytecode::FieldAccessFlags::PUBLIC)
             };
-            let access_flags = quote!(#vis_flag | #rt::mocha_bytecode::FieldAccessFlags::STATIC);
+            let access_flags = if *is_static {
+                quote!(#vis_flag | #rt::mocha_bytecode::FieldAccessFlags::STATIC)
+            } else {
+                vis_flag
+            };
             quote! {
                 .field(
                     #rt::mocha_bytecode::FieldSpec::new(#name, #descriptor, #access_flags)
