@@ -52,7 +52,7 @@ pub use loader::{build_native_loader_class, emit_native_loader_call, native_load
 pub use onload::{JniRegistrar, run_jni_onload};
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub use pack::{MochaPackBuffer, free_mocha_pack_buffer, run_mocha_pack};
-pub use registrar::{NativeRegistrar, NativeRegistrarFn};
+pub use registrar::{FfmMode, NativeRegistrar, NativeRegistrarFn};
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub use registrar::{NativeManifest, NativeSignature};
 pub use registry::{AutoItem, register_all_natives};

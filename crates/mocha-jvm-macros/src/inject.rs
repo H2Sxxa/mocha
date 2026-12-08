@@ -245,6 +245,7 @@ pub(crate) fn expand_inject(args: InjectArgs, function: ItemFn) -> syn::Result<T
             class: syn::parse_quote!(#bridge_class),
             name: Some(bridge_method.clone()),
             descriptor: None,
+            ffm: None,
         },
         function,
     )?;

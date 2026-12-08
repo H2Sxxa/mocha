@@ -90,8 +90,18 @@ pub fn build_ffm_binder_class(lib_name: &str) -> ClassBuilder {
             FieldAccessFlags::PRIVATE | FieldAccessFlags::STATIC,
         ))
         .field(FieldSpec::new(
-            "CRITICAL_OPT",
-            "Ljava/lang/foreign/Linker$Option;",
+            "NO_OPTS",
+            "[Ljava/lang/foreign/Linker$Option;",
+            FieldAccessFlags::PRIVATE | FieldAccessFlags::STATIC,
+        ))
+        .field(FieldSpec::new(
+            "CRITICAL_OPTS",
+            "[Ljava/lang/foreign/Linker$Option;",
+            FieldAccessFlags::PRIVATE | FieldAccessFlags::STATIC,
+        ))
+        .field(FieldSpec::new(
+            "CRITICAL_HEAP_OPTS",
+            "[Ljava/lang/foreign/Linker$Option;",
             FieldAccessFlags::PRIVATE | FieldAccessFlags::STATIC,
         ))
         .method(
@@ -121,7 +131,7 @@ pub fn build_ffm_binder_class(lib_name: &str) -> ClassBuilder {
         .method(
             MethodSpec::new(
                 "bind",
-                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/invoke/MethodHandle;",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/invoke/MethodHandle;",
                 MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC,
             )
             .code(build_bind(&internal_name)),
@@ -234,7 +244,7 @@ fn build_of_array_handle(owner: &str) -> CodeBuilder {
 fn build_bind(owner: &str) -> CodeBuilder {
     let mut c = CodeBuilder::new();
 
-    // Lazy init LOOKUP / LINKER / CRITICAL_OPT
+    // Lazy init LOOKUP / LINKER / NO_OPTS / CRITICAL_OPTS / CRITICAL_HEAP_OPTS
     let already_init = c.new_label();
     c.get_static(owner, "LOOKUP", "Ljava/lang/foreign/SymbolLookup;")
         .branch(BranchOp::NonNull, already_init);
@@ -246,13 +256,42 @@ fn build_bind(owner: &str) -> CodeBuilder {
     )
     .put_static(owner, "LINKER", "Ljava/lang/foreign/Linker;");
 
+    // NO_OPTS = new Linker$Option[0];
+    c.int(0)
+        .new_array("java/lang/foreign/Linker$Option")
+        .put_static(owner, "NO_OPTS", "[Ljava/lang/foreign/Linker$Option;");
+
+    // CRITICAL_OPTS = new Linker$Option[] { Linker.Option.critical(false) };
     c.int(1)
+        .new_array("java/lang/foreign/Linker$Option")
+        .dup()
+        .int(0)
+        .int(0)
         .invoke_static_interface(
             "java/lang/foreign/Linker$Option",
             "critical",
             "(Z)Ljava/lang/foreign/Linker$Option;",
         )
-        .put_static(owner, "CRITICAL_OPT", "Ljava/lang/foreign/Linker$Option;");
+        .raw(Instruction::Aastore)
+        .put_static(owner, "CRITICAL_OPTS", "[Ljava/lang/foreign/Linker$Option;");
+
+    // CRITICAL_HEAP_OPTS = new Linker$Option[] { Linker.Option.critical(true) };
+    c.int(1)
+        .new_array("java/lang/foreign/Linker$Option")
+        .dup()
+        .int(0)
+        .int(1)
+        .invoke_static_interface(
+            "java/lang/foreign/Linker$Option",
+            "critical",
+            "(Z)Ljava/lang/foreign/Linker$Option;",
+        )
+        .raw(Instruction::Aastore)
+        .put_static(
+            owner,
+            "CRITICAL_HEAP_OPTS",
+            "[Ljava/lang/foreign/Linker$Option;",
+        );
 
     let use_loader_lookup = c.new_label();
     let after_lookup = c.new_label();
@@ -292,7 +331,7 @@ fn build_bind(owner: &str) -> CodeBuilder {
     c.place(after_lookup);
     c.place(already_init);
 
-    // slot 4: MemorySegment addr = (MemorySegment) LOOKUP.find(symbol).orElse(null);
+    // slot 5: MemorySegment addr = (MemorySegment) LOOKUP.find(symbol).orElse(null);
     c.get_static(owner, "LOOKUP", "Ljava/lang/foreign/SymbolLookup;")
         .aload(1)
         .invoke_interface(
@@ -303,99 +342,99 @@ fn build_bind(owner: &str) -> CodeBuilder {
         .null()
         .invoke_virtual("java/util/Optional", "orElse", "(Ljava/lang/Object;)Ljava/lang/Object;")
         .check_cast("java/lang/foreign/MemorySegment")
-        .astore(4);
+        .astore(5);
 
     // if (addr == null) return null;
     let found = c.new_label();
-    c.aload(4)
+    c.aload(5)
         .branch(BranchOp::NonNull, found)
         .null()
         .return_object()
         .place(found);
 
-    // slot 5: int n = paramSpec.length();
-    // slot 6: int cCount = n;
-    // slot 7: int k = 0;
+    // slot 6: int n = paramSpec.length();
+    // slot 7: int cCount = n;
+    // slot 8: int k = 0;
     c.aload(2)
         .invoke_virtual("java/lang/String", "length", "()I")
         .dup()
-        .istore(5)
         .istore(6)
+        .istore(7)
         .int(0)
-        .istore(7);
+        .istore(8);
 
     // Count extra C args for array parameters (lowercase chars >= 'a').
     let count_loop = c.new_label();
     let count_done = c.new_label();
     let count_next = c.new_label();
     c.place(count_loop)
-        .iload(7)
-        .iload(5)
+        .iload(8)
+        .iload(6)
         .branch(BranchOp::ICmpGe, count_done)
         .aload(2)
-        .iload(7)
+        .iload(8)
         .invoke_virtual("java/lang/String", "charAt", "(I)C")
         .int(b'a' as i32)
         .branch(BranchOp::ICmpLt, count_next)
-        .iload(6)
-        .int(1)
-        .iadd()
-        .istore(6)
-        .place(count_next)
         .iload(7)
         .int(1)
         .iadd()
         .istore(7)
+        .place(count_next)
+        .iload(8)
+        .int(1)
+        .iadd()
+        .istore(8)
         .goto(count_loop)
         .place(count_done);
 
     // Allocate arrays:
-    // slot 8:  MemoryLayout[] cLayouts = new MemoryLayout[cCount];
-    // slot 9:  int[] reorder = new int[cCount];
-    // slot 10: Class[] javaPtypes = new Class[n];
-    // slot 11: MethodHandle[] filters = new MethodHandle[cCount];
-    // slot 12: int ci = 0;
-    c.iload(6)
+    // slot 9:  MemoryLayout[] cLayouts = new MemoryLayout[cCount];
+    // slot 10: int[] reorder = new int[cCount];
+    // slot 11: Class[] javaPtypes = new Class[n];
+    // slot 12: MethodHandle[] filters = new MethodHandle[cCount];
+    // slot 13: int ci = 0;
+    c.iload(7)
         .new_array("java/lang/foreign/MemoryLayout")
-        .astore(8)
-        .iload(6)
-        .raw(Instruction::Newarray(ArrayType::Int))
         .astore(9)
-        .iload(5)
-        .new_array("java/lang/Class")
+        .iload(7)
+        .raw(Instruction::Newarray(ArrayType::Int))
         .astore(10)
         .iload(6)
-        .new_array("java/lang/invoke/MethodHandle")
+        .new_array("java/lang/Class")
         .astore(11)
+        .iload(7)
+        .new_array("java/lang/invoke/MethodHandle")
+        .astore(12)
         .int(0)
-        .istore(12)
+        .istore(13)
         .int(0)
-        .istore(7);
+        .istore(8);
 
     // Populate cLayouts, reorder, javaPtypes, filters.
-    // slot 13: int ch;
+    // slot 14: int ch;
     let fill_loop = c.new_label();
     let fill_done = c.new_label();
     let is_scalar = c.new_label();
     let fill_next = c.new_label();
     c.place(fill_loop)
-        .iload(7)
-        .iload(5)
+        .iload(8)
+        .iload(6)
         .branch(BranchOp::ICmpGe, fill_done)
         .aload(2)
-        .iload(7)
+        .iload(8)
         .invoke_virtual("java/lang/String", "charAt", "(I)C")
-        .istore(13);
+        .istore(14);
 
     // javaPtypes[k] = classFor(ch);
-    c.aload(10)
-        .iload(7)
-        .iload(13)
+    c.aload(11)
+        .iload(8)
+        .iload(14)
         .invoke_static(owner, "classFor", "(I)Ljava/lang/Class;")
         .raw(Instruction::Aastore);
 
     // if (ch < 'a') goto is_scalar;
-    c.iload(13).int(b'a' as i32).branch(BranchOp::ICmpLt, is_scalar);
+    c.iload(14).int(b'a' as i32).branch(BranchOp::ICmpLt, is_scalar);
 
     // Array parameter:
     // cLayouts[ci] = ValueLayout.ADDRESS;
@@ -405,16 +444,16 @@ fn build_bind(owner: &str) -> CodeBuilder {
     // filters[ci] = ofArrayHandle(ch);
     // filters[ci + 1] = MethodHandles.arrayLength(javaPtypes[k]);
     // ci += 2;
-    c.aload(8)
-        .iload(12)
+    c.aload(9)
+        .iload(13)
         .get_static(
             "java/lang/foreign/ValueLayout",
             "ADDRESS",
             "Ljava/lang/foreign/AddressLayout;",
         )
         .raw(Instruction::Aastore)
-        .aload(8)
-        .iload(12)
+        .aload(9)
+        .iload(13)
         .int(1)
         .iadd()
         .get_static(
@@ -423,27 +462,27 @@ fn build_bind(owner: &str) -> CodeBuilder {
             "Ljava/lang/foreign/ValueLayout$OfInt;",
         )
         .raw(Instruction::Aastore)
-        .aload(9)
-        .iload(12)
-        .iload(7)
+        .aload(10)
+        .iload(13)
+        .iload(8)
         .raw(Instruction::Iastore)
-        .aload(9)
-        .iload(12)
+        .aload(10)
+        .iload(13)
         .int(1)
         .iadd()
-        .iload(7)
+        .iload(8)
         .raw(Instruction::Iastore)
-        .aload(11)
-        .iload(12)
+        .aload(12)
         .iload(13)
+        .iload(14)
         .invoke_static(owner, "ofArrayHandle", "(I)Ljava/lang/invoke/MethodHandle;")
         .raw(Instruction::Aastore)
-        .aload(11)
-        .iload(12)
+        .aload(12)
+        .iload(13)
         .int(1)
         .iadd()
-        .aload(10)
-        .iload(7)
+        .aload(11)
+        .iload(8)
         .raw(Instruction::Aaload)
         .invoke_static(
             "java/lang/invoke/MethodHandles",
@@ -451,10 +490,10 @@ fn build_bind(owner: &str) -> CodeBuilder {
             "(Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;",
         )
         .raw(Instruction::Aastore)
-        .iload(12)
+        .iload(13)
         .int(2)
         .iadd()
-        .istore(12)
+        .istore(13)
         .goto(fill_next);
 
     // Scalar parameter:
@@ -462,82 +501,97 @@ fn build_bind(owner: &str) -> CodeBuilder {
     // reorder[ci] = k;
     // ci += 1;
     c.place(is_scalar)
-        .aload(8)
-        .iload(12)
+        .aload(9)
         .iload(13)
+        .iload(14)
         .invoke_static(owner, "layoutFor", "(I)Ljava/lang/foreign/MemoryLayout;")
         .raw(Instruction::Aastore)
-        .aload(9)
-        .iload(12)
-        .iload(7)
+        .aload(10)
+        .iload(13)
+        .iload(8)
         .raw(Instruction::Iastore)
-        .iload(12)
+        .iload(13)
         .int(1)
         .iadd()
-        .istore(12);
+        .istore(13);
 
     c.place(fill_next)
-        .iload(7)
+        .iload(8)
         .int(1)
         .iadd()
-        .istore(7)
+        .istore(8)
         .goto(fill_loop)
         .place(fill_done);
 
-    // slot 14: FunctionDescriptor fdesc;
+    // slot 15: FunctionDescriptor fdesc;
     let non_void_ret = c.new_label();
     let after_fdesc = c.new_label();
     c.iload(3)
         .int(b'V' as i32)
         .branch(BranchOp::ICmpNe, non_void_ret)
-        .aload(8)
+        .aload(9)
         .invoke_static_interface(
             "java/lang/foreign/FunctionDescriptor",
             "ofVoid",
             "([Ljava/lang/foreign/MemoryLayout;)Ljava/lang/foreign/FunctionDescriptor;",
         )
-        .astore(14)
+        .astore(15)
         .goto(after_fdesc)
         .place(non_void_ret)
         .iload(3)
         .invoke_static(owner, "layoutFor", "(I)Ljava/lang/foreign/MemoryLayout;")
-        .aload(8)
+        .aload(9)
         .invoke_static_interface(
             "java/lang/foreign/FunctionDescriptor",
             "of",
             "(Ljava/lang/foreign/MemoryLayout;[Ljava/lang/foreign/MemoryLayout;)Ljava/lang/foreign/FunctionDescriptor;",
         )
-        .astore(14)
+        .astore(15)
         .place(after_fdesc);
 
-    // slot 15: MethodHandle mh = LINKER.downcallHandle(addr, fdesc, new Linker$Option[] { CRITICAL_OPT });
+    // slot 16: MethodHandle mh = LINKER.downcallHandle(addr, fdesc, optsFor(mode));
+    let check_critical = c.new_label();
+    let use_no_opts = c.new_label();
+    let call_downcall = c.new_label();
     c.get_static(owner, "LINKER", "Ljava/lang/foreign/Linker;")
-        .aload(4)
-        .aload(14)
+        .aload(5)
+        .aload(15)
+        .iload(4)
+        .int(2)
+        .branch(BranchOp::ICmpNe, check_critical)
+        .get_static(
+            owner,
+            "CRITICAL_HEAP_OPTS",
+            "[Ljava/lang/foreign/Linker$Option;",
+        )
+        .goto(call_downcall)
+        .place(check_critical)
+        .iload(4)
         .int(1)
-        .new_array("java/lang/foreign/Linker$Option")
-        .dup()
-        .int(0)
-        .get_static(owner, "CRITICAL_OPT", "Ljava/lang/foreign/Linker$Option;")
-        .raw(Instruction::Aastore)
+        .branch(BranchOp::ICmpNe, use_no_opts)
+        .get_static(owner, "CRITICAL_OPTS", "[Ljava/lang/foreign/Linker$Option;")
+        .goto(call_downcall)
+        .place(use_no_opts)
+        .get_static(owner, "NO_OPTS", "[Ljava/lang/foreign/Linker$Option;")
+        .place(call_downcall)
         .invoke_interface(
             "java/lang/foreign/Linker",
             "downcallHandle",
             "(Ljava/lang/foreign/MemorySegment;Ljava/lang/foreign/FunctionDescriptor;[Ljava/lang/foreign/Linker$Option;)Ljava/lang/invoke/MethodHandle;",
         )
-        .astore(15);
+        .astore(16);
 
     // if (cCount > n) {
     //   mh = MethodHandles.filterArguments(mh, 0, filters);
     //   mh = MethodHandles.permuteArguments(mh, MethodType.methodType(classFor(retChar), javaPtypes), reorder);
     // }
     let no_arrays = c.new_label();
-    c.iload(6)
-        .iload(5)
+    c.iload(7)
+        .iload(6)
         .branch(BranchOp::ICmpLe, no_arrays)
-        .aload(15)
+        .aload(16)
         .int(0)
-        .aload(11)
+        .aload(12)
         .invoke_static(
             "java/lang/invoke/MethodHandles",
             "filterArguments",
@@ -545,22 +599,22 @@ fn build_bind(owner: &str) -> CodeBuilder {
         )
         .iload(3)
         .invoke_static(owner, "classFor", "(I)Ljava/lang/Class;")
-        .aload(10)
+        .aload(11)
         .invoke_static(
             "java/lang/invoke/MethodType",
             "methodType",
             "(Ljava/lang/Class;[Ljava/lang/Class;)Ljava/lang/invoke/MethodType;",
         )
-        .aload(9)
+        .aload(10)
         .invoke_static(
             "java/lang/invoke/MethodHandles",
             "permuteArguments",
             "(Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;[I)Ljava/lang/invoke/MethodHandle;",
         )
-        .astore(15)
+        .astore(16)
         .place(no_arrays);
 
-    c.aload(15).return_object();
+    c.aload(16).return_object();
     c
 }
 
@@ -593,12 +647,23 @@ mod tests {
                 )
                 .unwrap();
             manifest
-                .register_native_ffm(
+                .register_native_ffm_with_mode(
                     "dev/crema/TestBridge",
                     "add",
                     "(DD)D",
                     std::ptr::null_mut(),
                     "__mocha_ffm_crema_add_87654321",
+                    crate::FfmMode::Critical,
+                )
+                .unwrap();
+            manifest
+                .register_native_ffm_with_mode(
+                    "dev/crema/TestBridge",
+                    "save",
+                    "()Z",
+                    std::ptr::null_mut(),
+                    "__mocha_ffm_crema_save_11223344",
+                    crate::FfmMode::Standard,
                 )
                 .unwrap();
         }

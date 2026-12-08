@@ -160,10 +160,20 @@ pub(crate) fn default_bridge_class(suffix: &str) -> String {
     format!("mocha/generated/{pkg}_{suffix}")
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum FfmOption {
+    Auto,
+    Standard,
+    Critical,
+    CriticalHeap,
+    Off,
+}
+
 pub(crate) struct NativeArgs {
     pub(crate) class: Expr,
     pub(crate) name: Option<LitStr>,
     pub(crate) descriptor: Option<LitStr>,
+    pub(crate) ffm: Option<(FfmOption, Span)>,
 }
 
 impl Parse for NativeArgs {
@@ -171,6 +181,7 @@ impl Parse for NativeArgs {
         let mut class: Option<Expr> = None;
         let mut name = None;
         let mut descriptor = None;
+        let mut ffm = None;
         for meta in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
             let Meta::NameValue(value) = meta else {
                 return Err(syn::Error::new_spanned(meta, "expected `key = value`"));
@@ -182,6 +193,25 @@ impl Parse for NativeArgs {
                 "class" => class = Some(value.value),
                 "name" => name = Some(expression_string(&value.value)?),
                 "descriptor" => descriptor = Some(expression_string(&value.value)?),
+                "ffm" => {
+                    let lit = expression_string(&value.value)?;
+                    let opt = match lit.value().as_str() {
+                        "auto" => FfmOption::Auto,
+                        "standard" => FfmOption::Standard,
+                        "critical" => FfmOption::Critical,
+                        "critical_heap" => FfmOption::CriticalHeap,
+                        "off" => FfmOption::Off,
+                        other => {
+                            return Err(syn::Error::new(
+                                lit.span(),
+                                format!(
+                                    "unknown `ffm` mode `{other}`; expected `auto`, `standard`, `critical`, `critical_heap`, or `off`"
+                                ),
+                            ));
+                        }
+                    };
+                    ffm = Some((opt, lit.span()));
+                }
                 _ => {
                     return Err(syn::Error::new_spanned(
                         value.path,
@@ -198,6 +228,7 @@ impl Parse for NativeArgs {
             class,
             name,
             descriptor,
+            ffm,
         })
     }
 }
@@ -407,7 +438,61 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
         quote!(#rt::__private::AutoItem::Native(#register_ident)),
     );
 
-    let (ffm_thunk_tokens, register_call) = if ffm_eligible {
+    let resolved_ffm_mode = match args.ffm {
+        Some((FfmOption::Off, _)) => None,
+        Some((FfmOption::Standard, span)) => {
+            if !ffm_eligible {
+                return Err(syn::Error::new(
+                    span,
+                    "`ffm = \"standard\"` requires an FFM-eligible signature (scalars/slices only, no `NativeContext` or `Result`)",
+                ));
+            }
+            if has_slice_param {
+                return Err(syn::Error::new(
+                    span,
+                    "primitive slice parameters (`&[T]` / `&mut [T]`) require `ffm = \"critical_heap\"` (or default `\"auto\"`) because Panama FFM only allows heap segments with `Linker.Option.critical(true)`",
+                ));
+            }
+            Some(quote!(#rt::FfmMode::Standard))
+        }
+        Some((FfmOption::Critical, span)) => {
+            if !ffm_eligible {
+                return Err(syn::Error::new(
+                    span,
+                    "`ffm = \"critical\"` requires an FFM-eligible signature (scalars only, no `NativeContext` or `Result`)",
+                ));
+            }
+            if has_slice_param {
+                return Err(syn::Error::new(
+                    span,
+                    "primitive slice parameters (`&[T]` / `&mut [T]`) require `ffm = \"critical_heap\"` (or default `\"auto\"`) because Panama FFM only allows heap segments with `Linker.Option.critical(true)`",
+                ));
+            }
+            Some(quote!(#rt::FfmMode::Critical))
+        }
+        Some((FfmOption::CriticalHeap, span)) => {
+            if !ffm_eligible {
+                return Err(syn::Error::new(
+                    span,
+                    "`ffm = \"critical_heap\"` requires an FFM-eligible signature (scalars/slices only, no `NativeContext` or `Result`)",
+                ));
+            }
+            Some(quote!(#rt::FfmMode::CriticalHeap))
+        }
+        Some((FfmOption::Auto, _)) | None => {
+            if ffm_eligible {
+                if has_slice_param {
+                    Some(quote!(#rt::FfmMode::CriticalHeap))
+                } else {
+                    Some(quote!(#rt::FfmMode::Standard))
+                }
+            } else {
+                None
+            }
+        }
+    };
+
+    let (ffm_thunk_tokens, register_call) = if let Some(ffm_mode_tokens) = resolved_ffm_mode {
         let pkg = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|_| "mocha".to_string());
         let class_str = class.to_token_stream().to_string();
         let name_val = name.value();
@@ -448,12 +533,13 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
 
         let reg = quote! {
             unsafe {
-                __mocha_ctx.register_native_ffm(
+                __mocha_ctx.register_native_ffm_with_mode(
                     #class,
                     #name,
                     &__mocha_descriptor,
                     #thunk_ident as *mut ::core::ffi::c_void,
                     #ffm_symbol_lit,
+                    #ffm_mode_tokens,
                 )
             }
         };

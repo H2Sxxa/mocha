@@ -54,6 +54,7 @@ impl LiftedNatives {
                 class: syn::parse_quote!(#bridge_lit),
                 name: Some(name_lit),
                 descriptor: None,
+                ffm: None,
             },
             synthetic_fn,
         )?;

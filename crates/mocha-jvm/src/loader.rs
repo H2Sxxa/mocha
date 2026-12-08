@@ -296,16 +296,17 @@ pub fn build_native_loader_class(lib_name: &str) -> ClassBuilder {
         .null()
         .return_object()
         .place(not_disabled)
-        // try { return FfmBinder.bind(LOADED_PATH, symbol, paramSpec, retChar); }
+        // try { return FfmBinder.bind(LOADED_PATH, symbol, paramSpec, retChar, mode); }
         .place(try_start)
         .get_static(&internal_name, "LOADED_PATH", "Ljava/lang/String;")
         .aload(0)
         .aload(1)
         .iload(2)
+        .iload(3)
         .invoke_static(
             &ffm_binder,
             "bind",
-            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/invoke/MethodHandle;",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/invoke/MethodHandle;",
         )
         .place(try_end)
         .return_object()
@@ -352,7 +353,7 @@ pub fn build_native_loader_class(lib_name: &str) -> ClassBuilder {
         .method(
             MethodSpec::new(
                 "tryBindFfm",
-                "(Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/invoke/MethodHandle;",
+                "(Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/invoke/MethodHandle;",
                 MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC,
             )
             .code(try_bind),
