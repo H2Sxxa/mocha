@@ -59,6 +59,9 @@ pub fn mocha_jvm_inject(attribute: TokenStream, item: TokenStream) -> TokenStrea
 /// Compiles an inline Rust module into a JVM `.class` (`ClassBuilder`),
 /// supporting `extends = ...`, `implements = [...]`, `#[annotate(...)]`,
 /// `#[rename("...")]`, `#[super_args(N)]`, `use` imports, and `static` fields.
+///
+/// The class name may be a string literal or any `&str` expression, including
+/// a bare constant from the enclosing scope.
 #[proc_macro_attribute]
 pub fn mocha_class(attribute: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attribute as jvm::JvmClassArgs);

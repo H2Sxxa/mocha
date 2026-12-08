@@ -466,7 +466,11 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
 
         #(#mod_attrs)*
         #vis mod #mod_ident {
-            pub const CLASS_NAME: &str = #internal_name;
+            pub const CLASS_NAME: &str = {
+                #[allow(unused_imports)]
+                use super::*;
+                #internal_name
+            };
 
             #rt::__if_pack! {
                 #(#[allow(unused_imports)] #use_items)*

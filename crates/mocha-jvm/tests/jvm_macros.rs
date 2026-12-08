@@ -71,6 +71,22 @@ fn mocha_class_supports_sibling_calls() {
     assert_eq!(math::CLASS_NAME, "mocha/generated/MathHelper");
 }
 
+const BARE_CLASS_NAME: &str = "mocha/generated/BareClassName";
+
+#[mocha_class(BARE_CLASS_NAME)]
+mod bare_class_name {
+    pub fn answer() -> i32 {
+        42
+    }
+}
+
+#[test]
+fn mocha_class_accepts_bare_const_class_name() {
+    assert_eq!(bare_class_name::CLASS_NAME, "mocha/generated/BareClassName");
+    let bytes = bare_class_name::build_bytes().expect("bare const class name should build");
+    assert!(!bytes.is_empty());
+}
+
 #[test]
 fn mocha_jvm_function_builds_valid_method() {
     let bytes = ClassBuilder::new("mocha/generated/Greet")
