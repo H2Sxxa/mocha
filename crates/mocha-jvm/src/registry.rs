@@ -33,6 +33,9 @@ pub enum AutoItem {
     /// A `#[mocha_inject]` or `#[mocha_jvm_inject]` hook specification.
     #[cfg(all(feature = "pack", not(mocha_runtime)))]
     Inject(fn() -> InjectHook),
+    /// A `#[mocha_bind]` trait that opted in to Panama FFM upcalls (`#[ffm]`).
+    #[cfg(all(feature = "pack", not(mocha_runtime)))]
+    UpcallBinding(&'static str),
 }
 
 /// Static intrusive linked-list node emitted by proc-macros.
@@ -92,6 +95,12 @@ pub fn iter() -> impl Iterator<Item = AutoItem> {
     }
 }
 
+/// Returns `true` if any `#[mocha_bind]` method opted in to Panama FFM upcalls.
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
+pub fn has_any_upcalls() -> bool {
+    iter().any(|item| matches!(item, AutoItem::UpcallBinding(_)))
+}
+
 /// Returns `true` if any `#[mocha_native]`, `#[mocha_shared]`, `#[mocha_inject]`,
 /// or inline `native!(...)` method is registered in this library.
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
@@ -146,11 +155,15 @@ pub fn build_auto_jar(mut jar: JvmJarBuilder, lib_name: &str) -> Result<JvmJarBu
     }
 
     let lib_opt = (!lib_name.is_empty()).then_some(lib_name);
-    if has_any_natives()
-        && let Some(lib) = lib_opt
-    {
+    let need_loader = has_any_natives() || has_any_upcalls();
+    if need_loader && let Some(lib) = lib_opt {
         jar = jar.add_class(crate::loader::build_native_loader_class(lib))?;
-        jar = jar.add_class(crate::ffm::build_ffm_binder_class(lib))?;
+        if has_any_natives() {
+            jar = jar.add_class(crate::ffm::build_ffm_binder_class(lib))?;
+        }
+        if has_any_upcalls() {
+            jar = jar.add_class(crate::ffm_upcall::build_ffm_upcall_runtime_class(lib))?;
+        }
     }
     for bridge in manifest.build_bridge_classes(lib_opt) {
         if !shared_classes.contains(&bridge.name().replace('.', "/")) {

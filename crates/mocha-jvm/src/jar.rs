@@ -62,6 +62,15 @@ impl JvmJarBuilder {
         self
     }
 
+    /// Adds the isolated Java 22+ `FfmUpcallRuntime` class for `library_name`
+    /// (needed for native → Java FFM upcalls and handle table).
+    pub fn add_ffm_upcall_runtime(mut self, library_name: &str) -> Result<Self, JarError> {
+        self.inner = self
+            .inner
+            .add_class(crate::ffm_upcall::build_ffm_upcall_runtime_class(library_name))?;
+        Ok(self)
+    }
+
     /// Synthesizes and adds all native bridge classes recorded in `manifest`
     /// (plus the self-extracting `NativeLoader` class when `library_name` is `Some`).
     pub fn add_native_manifest(

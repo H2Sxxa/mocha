@@ -298,7 +298,8 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
                 ));
             }
             call_arguments.push(quote!(&mut __mocha_ctx));
-            ffm_eligible = false;
+            ffm_conversions.push(quote!(let mut __mocha_ctx = #rt::NativeContext::detached();));
+            ffm_call_args.push(quote!(&mut __mocha_ctx));
             continue;
         }
         let ty = &parameter.ty;
@@ -444,7 +445,7 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
             if !ffm_eligible {
                 return Err(syn::Error::new(
                     span,
-                    "`ffm = \"standard\"` requires an FFM-eligible signature (scalars/slices only, no `NativeContext` or `Result`)",
+                    "`ffm = \"standard\"` requires an FFM-eligible signature (scalars + optional `NativeContext`, no `Result`)",
                 ));
             }
             if has_slice_param {
@@ -456,6 +457,12 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
             Some(quote!(#rt::FfmMode::Standard))
         }
         Some((FfmOption::Critical, span)) => {
+            if context_index.is_some() {
+                return Err(syn::Error::new(
+                    span,
+                    "`NativeContext` is not allowed in `ffm = \"critical\"` mode (use `ffm = \"standard\"` or `ffm = \"off\"`)",
+                ));
+            }
             if !ffm_eligible {
                 return Err(syn::Error::new(
                     span,
@@ -471,6 +478,12 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
             Some(quote!(#rt::FfmMode::Critical))
         }
         Some((FfmOption::CriticalHeap, span)) => {
+            if context_index.is_some() {
+                return Err(syn::Error::new(
+                    span,
+                    "`NativeContext` is not allowed in `ffm = \"critical_heap\"` mode (use `ffm = \"standard\"` or `ffm = \"off\"`)",
+                ));
+            }
             if !ffm_eligible {
                 return Err(syn::Error::new(
                     span,

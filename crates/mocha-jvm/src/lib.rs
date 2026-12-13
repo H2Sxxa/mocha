@@ -14,10 +14,14 @@
 
 extern crate self as mocha_jvm;
 
+mod cache;
 mod context;
 mod error;
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 mod ffm;
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
+mod ffm_upcall;
+mod handle;
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 mod inject;
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
@@ -31,9 +35,15 @@ mod pack;
 mod registrar;
 mod registry;
 mod shared;
+pub mod upcall;
+mod vm;
 
+pub use cache::{CachedClass, CachedFieldId, CachedMethodId, IdentityCache};
 pub use context::NativeContext;
 pub use error::NativeError;
+pub use handle::{HandleScope, JvmHandle};
+pub use upcall::{BindingBackend, BindingDescriptor, BindingKind};
+pub use vm::JavaVm;
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub use inject::{
     InjectAction, InjectHook, InjectPoint, apply_inject_hook, apply_inject_hooks_to_bytes,
@@ -47,6 +57,8 @@ pub use jvm::{
 };
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub use ffm::{build_ffm_binder_class, ffm_binder_class_name};
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
+pub use ffm_upcall::{build_ffm_upcall_runtime_class, ffm_upcall_runtime_class_name};
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub use loader::{build_native_loader_class, emit_native_loader_call, native_loader_class_name};
 pub use onload::{JniRegistrar, run_jni_onload};
@@ -144,127 +156,141 @@ macro_rules! __if_pack {
 #[doc(hidden)]
 pub mod __private {
     use std::any::Any;
-    use std::sync::OnceLock;
 
     use jni::JNIEnv;
-    use jni::objects::{GlobalRef, JClass, JFieldID, JMethodID, JStaticFieldID, JStaticMethodID};
-    use jni::signature::{Primitive, ReturnType};
+    use jni::objects::{GlobalRef, JClass, JValue, JValueOwned};
+    use jni::signature::{JavaType, Primitive, ReturnType};
 
     pub use jni::sys::{
         JNIEnv as RawJniEnv, jarray, jboolean, jbyte, jchar, jdouble, jfloat, jint, jlong,
-        jobject, jshort, jstring,
+        jobject, jshort, jstring, jvalue,
     };
+    pub use crate::cache::{CachedClass, CachedFieldId, CachedMethodId};
     pub use crate::registry::{AutoItem, RegistryNode, submit as submit_registry_node};
     pub use crate::shared::bind_shared_state_thunk;
 
-    use crate::NativeError;
+    use crate::{JvmHandle, NativeError};
 
-    /// Process-lifetime cached `GlobalRef` to a JVM `Class` for `#[mocha_java]` runtime JNI calls.
-    pub struct CachedClass(OnceLock<GlobalRef>);
+    pub fn jni_resolve_receiver(handle: u64) -> Result<GlobalRef, NativeError> {
+        JvmHandle::<crate::Object>::from_raw(handle)
+            .resolve_jni_ref()?
+            .ok_or_else(|| {
+                NativeError::java("java/lang/NullPointerException", "null receiver handle")
+            })
+    }
 
-    impl CachedClass {
-        pub const fn new() -> Self {
-            Self(OnceLock::new())
-        }
+    pub fn jni_call_instance<'local>(
+        env: &mut JNIEnv<'local>,
+        cls_ref: &GlobalRef,
+        cache: &CachedMethodId,
+        receiver_handle: u64,
+        name: &str,
+        desc: &str,
+        ret_desc: &str,
+        args: &[jvalue],
+    ) -> Result<JValueOwned<'local>, NativeError> {
+        let self_ref = jni_resolve_receiver(receiver_handle)?;
+        let cls: &JClass<'_> = cls_ref.as_obj().into();
+        let mid = cache.get_instance(env, cls, name, desc)?;
+        let ret_ty = jni_ret_type(ret_desc);
+        unsafe { env.call_method_unchecked(self_ref.as_obj(), mid, ret_ty, args) }
+            .map_err(|e| take_jni_exception(env, e))
+    }
 
-        pub fn get<'a>(
-            &'a self,
-            env: &mut JNIEnv<'_>,
-            internal_name: &str,
-        ) -> Result<&'a GlobalRef, NativeError> {
-            if let Some(cls) = self.0.get() {
-                return Ok(cls);
-            }
-            let local = env.find_class(internal_name)?;
-            let global = env.new_global_ref(&local)?;
-            let _ = self.0.set(global);
-            self.0
-                .get()
-                .ok_or_else(|| NativeError::runtime("failed to cache GlobalRef"))
+    pub fn jni_call_static<'local>(
+        env: &mut JNIEnv<'local>,
+        cls_ref: &GlobalRef,
+        cache: &CachedMethodId,
+        name: &str,
+        desc: &str,
+        ret_desc: &str,
+        args: &[jvalue],
+    ) -> Result<JValueOwned<'local>, NativeError> {
+        let cls: &JClass<'_> = cls_ref.as_obj().into();
+        let mid = cache.get_static(env, cls, name, desc)?;
+        let ret_ty = jni_ret_type(ret_desc);
+        unsafe { env.call_static_method_unchecked(cls, mid, ret_ty, args) }
+            .map_err(|e| take_jni_exception(env, e))
+    }
+
+    pub fn jni_new_object_handle<T>(
+        env: &mut JNIEnv<'_>,
+        cls_ref: &GlobalRef,
+        cache: &CachedMethodId,
+        desc: &str,
+        args: &[jvalue],
+    ) -> Result<JvmHandle<T>, NativeError> {
+        let cls: &JClass<'_> = cls_ref.as_obj().into();
+        let mid = cache.get_instance(env, cls, "<init>", desc)?;
+        let obj = unsafe { env.new_object_unchecked(cls, mid, args) }
+            .map_err(|e| take_jni_exception(env, e))?;
+        if obj.is_null() {
+            Ok(JvmHandle::NULL)
+        } else {
+            Ok(JvmHandle::from_global_ref(env.new_global_ref(&obj)?))
         }
     }
 
-    /// Process-lifetime cached `jfieldID` stored as `usize` (`Send + Sync`).
-    pub struct CachedFieldId(OnceLock<usize>);
-
-    impl CachedFieldId {
-        pub const fn new() -> Self {
-            Self(OnceLock::new())
-        }
-
-        pub fn get_instance(
-            &self,
-            env: &mut JNIEnv<'_>,
-            cls: &JClass<'_>,
-            name: &str,
-            descriptor: &str,
-        ) -> Result<JFieldID, NativeError> {
-            if let Some(&raw) = self.0.get() {
-                // SAFETY: Cached raw `jfieldID` from `get_field_id` on the declaring class.
-                return Ok(unsafe { JFieldID::from_raw(raw as jni::sys::jfieldID) });
-            }
-            let id = env.get_field_id(cls, name, descriptor)?;
-            let raw = id.into_raw();
-            let _ = self.0.set(raw as usize);
-            Ok(unsafe { JFieldID::from_raw(raw) })
-        }
-
-        pub fn get_static(
-            &self,
-            env: &mut JNIEnv<'_>,
-            cls: &JClass<'_>,
-            name: &str,
-            descriptor: &str,
-        ) -> Result<JStaticFieldID, NativeError> {
-            if let Some(&raw) = self.0.get() {
-                return Ok(unsafe { JStaticFieldID::from_raw(raw as jni::sys::jfieldID) });
-            }
-            let id = env.get_static_field_id(cls, name, descriptor)?;
-            let raw = id.into_raw();
-            let _ = self.0.set(raw as usize);
-            Ok(unsafe { JStaticFieldID::from_raw(raw) })
-        }
+    pub fn jni_get_instance_field<'local>(
+        env: &mut JNIEnv<'local>,
+        cls_ref: &GlobalRef,
+        cache: &CachedFieldId,
+        receiver_handle: u64,
+        name: &str,
+        desc: &str,
+    ) -> Result<JValueOwned<'local>, NativeError> {
+        let self_ref = jni_resolve_receiver(receiver_handle)?;
+        let cls: &JClass<'_> = cls_ref.as_obj().into();
+        let fid = cache.get_instance(env, cls, name, desc)?;
+        let ret_ty = jni_ret_type(desc);
+        env.get_field_unchecked(self_ref.as_obj(), fid, ret_ty)
+            .map_err(|e| take_jni_exception(env, e))
     }
 
-    /// Process-lifetime cached `jmethodID` stored as `usize` (`Send + Sync`).
-    pub struct CachedMethodId(OnceLock<usize>);
+    pub fn jni_set_instance_field(
+        env: &mut JNIEnv<'_>,
+        cls_ref: &GlobalRef,
+        cache: &CachedFieldId,
+        receiver_handle: u64,
+        name: &str,
+        desc: &str,
+        val: JValue<'_, '_>,
+    ) -> Result<(), NativeError> {
+        let self_ref = jni_resolve_receiver(receiver_handle)?;
+        let cls: &JClass<'_> = cls_ref.as_obj().into();
+        let fid = cache.get_instance(env, cls, name, desc)?;
+        env.set_field_unchecked(self_ref.as_obj(), fid, val)
+            .map_err(|e| take_jni_exception(env, e))
+    }
 
-    impl CachedMethodId {
-        pub const fn new() -> Self {
-            Self(OnceLock::new())
-        }
+    pub fn jni_get_static_field<'local>(
+        env: &mut JNIEnv<'local>,
+        cls_ref: &GlobalRef,
+        cache: &CachedFieldId,
+        name: &str,
+        desc: &str,
+    ) -> Result<JValueOwned<'local>, NativeError> {
+        let cls: &JClass<'_> = cls_ref.as_obj().into();
+        let fid = cache.get_static(env, cls, name, desc)?;
+        let java_ty = desc
+            .parse::<JavaType>()
+            .map_err(|e| NativeError::runtime(format!("invalid field descriptor {desc}: {e}")))?;
+        env.get_static_field_unchecked(cls, fid, java_ty)
+            .map_err(|e| take_jni_exception(env, e))
+    }
 
-        pub fn get_instance(
-            &self,
-            env: &mut JNIEnv<'_>,
-            cls: &JClass<'_>,
-            name: &str,
-            descriptor: &str,
-        ) -> Result<JMethodID, NativeError> {
-            if let Some(&raw) = self.0.get() {
-                return Ok(unsafe { JMethodID::from_raw(raw as jni::sys::jmethodID) });
-            }
-            let id = env.get_method_id(cls, name, descriptor)?;
-            let raw = id.into_raw();
-            let _ = self.0.set(raw as usize);
-            Ok(unsafe { JMethodID::from_raw(raw) })
-        }
-
-        pub fn get_static(
-            &self,
-            env: &mut JNIEnv<'_>,
-            cls: &JClass<'_>,
-            name: &str,
-            descriptor: &str,
-        ) -> Result<JStaticMethodID, NativeError> {
-            if let Some(&raw) = self.0.get() {
-                return Ok(unsafe { JStaticMethodID::from_raw(raw as jni::sys::jmethodID) });
-            }
-            let id = env.get_static_method_id(cls, name, descriptor)?;
-            let raw = id.into_raw();
-            let _ = self.0.set(raw as usize);
-            Ok(unsafe { JStaticMethodID::from_raw(raw) })
-        }
+    pub fn jni_set_static_field(
+        env: &mut JNIEnv<'_>,
+        cls_ref: &GlobalRef,
+        cache: &CachedFieldId,
+        name: &str,
+        desc: &str,
+        val: JValue<'_, '_>,
+    ) -> Result<(), NativeError> {
+        let cls: &JClass<'_> = cls_ref.as_obj().into();
+        let fid = cache.get_static(env, cls, name, desc)?;
+        env.set_static_field(cls, fid, val)
+            .map_err(|e| take_jni_exception(env, e))
     }
 
     /// Maps a JVM field or return-type descriptor to `jni::signature::ReturnType`.
@@ -436,6 +462,60 @@ pub mod __private {
             "java/lang/RuntimeException",
             format!("native handler panicked: {message}"),
         )
+    }
+
+    /// Converts a `jni::errors::Error` into a [`NativeError`], capturing and
+    /// clearing any pending JVM exception's class name and message so callers can
+    /// handle `Err(NativeError)` cleanly without leaving a dangling exception on
+    /// the JVM thread.
+    pub fn take_jni_exception(env: &mut JNIEnv<'_>, err: jni::errors::Error) -> NativeError {
+        if !env.exception_check().unwrap_or(false) {
+            return NativeError::from(err);
+        }
+        let Ok(exc) = env.exception_occurred() else {
+            let _ = env.exception_clear();
+            return NativeError::from(err);
+        };
+        let _ = env.exception_clear();
+
+        let class_name = env
+            .get_object_class(&exc)
+            .ok()
+            .and_then(|cls| {
+                env.call_method(&cls, "getName", "()Ljava/lang/String;", &[])
+                    .ok()
+            })
+            .and_then(|v| v.l().ok())
+            .and_then(|obj| {
+                if obj.is_null() {
+                    None
+                } else {
+                    let js = jni::objects::JString::from(obj);
+                    env.get_string(&js)
+                        .ok()
+                        .map(|s| String::from(s).replace('.', "/"))
+                }
+            })
+            .unwrap_or_else(|| "java/lang/RuntimeException".to_string());
+
+        let msg = env
+            .call_method(&exc, "getMessage", "()Ljava/lang/String;", &[])
+            .ok()
+            .and_then(|v| v.l().ok())
+            .and_then(|obj| {
+                if obj.is_null() {
+                    None
+                } else {
+                    let js = jni::objects::JString::from(obj);
+                    env.get_string(&js).ok().map(String::from)
+                }
+            })
+            .unwrap_or_else(|| err.to_string());
+
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+        NativeError::java(class_name, msg)
     }
 
     /// # Safety

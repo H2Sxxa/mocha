@@ -15,10 +15,21 @@ use syn::{
 
 use crate::jvm::{JvmValType, parse_val_type, type_descriptor_tokens};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindBackendAttr {
+    Auto,
+    Ffm,
+    FfmDynamic,
+    Jni,
+    Bytecode,
+}
+
 pub(crate) struct JavaClassArgs {
     owner: LitStr,
     is_interface: bool,
     widen: Option<String>,
+    backend: BindBackendAttr,
+    lazy: bool,
 }
 
 impl Parse for JavaClassArgs {
@@ -26,6 +37,8 @@ impl Parse for JavaClassArgs {
         let mut owner = None;
         let mut is_interface = false;
         let mut widen = None;
+        let mut backend = BindBackendAttr::Auto;
+        let mut lazy = true;
 
         if input.peek(LitStr) {
             owner = Some(input.parse::<LitStr>()?);
@@ -39,15 +52,25 @@ impl Parse for JavaClassArgs {
                 let Meta::NameValue(nv) = meta else {
                     return Err(syn::Error::new_spanned(
                         meta,
-                        "expected `\"pkg/Class\"`, `class = \"pkg/Class\"`, `interface = \"pkg/Iface\"`, or `widen = \"accessible\" | \"extendable\"`",
+                        "expected `\"pkg/Class\"`, `class = \"...\"`, `interface = \"...\"`, `widen = \"...\"`, `backend = \"...\"`, or `lazy = true|false`",
                     ));
                 };
                 let Some(ident) = nv.path.get_ident().map(ToString::to_string) else {
                     return Err(syn::Error::new_spanned(
                         nv.path,
-                        "unknown mocha_java option",
+                        "unknown mocha_bind option",
                     ));
                 };
+                if ident == "lazy" {
+                    let Expr::Lit(ExprLit {
+                        lit: Lit::Bool(b), ..
+                    }) = &nv.value
+                    else {
+                        return Err(syn::Error::new_spanned(nv.value, "expected boolean literal"));
+                    };
+                    lazy = b.value;
+                    continue;
+                }
                 let Expr::Lit(ExprLit {
                     lit: Lit::Str(lit), ..
                 }) = &nv.value
@@ -73,10 +96,25 @@ impl Parse for JavaClassArgs {
                         }
                         widen = Some(value);
                     }
+                    "backend" => {
+                        backend = match lit.value().as_str() {
+                            "auto" => BindBackendAttr::Auto,
+                            "ffm" | "ffm_static" => BindBackendAttr::Ffm,
+                            "ffm_dynamic" => BindBackendAttr::FfmDynamic,
+                            "jni" => BindBackendAttr::Jni,
+                            "bytecode" => BindBackendAttr::Bytecode,
+                            other => {
+                                return Err(syn::Error::new_spanned(
+                                    lit,
+                                    format!("unknown `backend` `{other}`; expected `auto`, `ffm`, `ffm_dynamic`, `jni`, or `bytecode`"),
+                                ));
+                            }
+                        };
+                    }
                     _ => {
                         return Err(syn::Error::new_spanned(
                             nv.path,
-                            format!("unknown mocha_java option `{ident}`"),
+                            format!("unknown mocha_bind option `{ident}`"),
                         ));
                     }
                 }
@@ -86,15 +124,24 @@ impl Parse for JavaClassArgs {
         let owner = owner.ok_or_else(|| {
             syn::Error::new(
                 Span::call_site(),
-                "#[mocha_java] requires a class or interface name",
+                "#[mocha_bind] requires a class or interface name",
             )
         })?;
         Ok(Self {
             owner,
             is_interface,
             widen,
+            backend,
+            lazy,
         })
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MemberBackendOverride {
+    Ffm,
+    Jni,
+    Bytecode,
 }
 
 struct MemberAttrOverrides {
@@ -104,6 +151,7 @@ struct MemberAttrOverrides {
     setter: bool,
     ctor: bool,
     widen: Option<(String, Span)>,
+    backend: Option<MemberBackendOverride>,
 }
 
 fn parse_member_overrides(attrs: &[syn::Attribute]) -> syn::Result<MemberAttrOverrides> {
@@ -113,8 +161,21 @@ fn parse_member_overrides(attrs: &[syn::Attribute]) -> syn::Result<MemberAttrOve
     let mut setter = false;
     let mut ctor = false;
     let mut widen = None;
+    let mut backend = None;
 
     for attr in attrs {
+        if attr.path().is_ident("ffm") {
+            backend = Some(MemberBackendOverride::Ffm);
+            continue;
+        }
+        if attr.path().is_ident("jni") {
+            backend = Some(MemberBackendOverride::Jni);
+            continue;
+        }
+        if attr.path().is_ident("bytecode") {
+            backend = Some(MemberBackendOverride::Bytecode);
+            continue;
+        }
         if attr.path().is_ident("rename") {
             let lit: LitStr = attr.parse_args()?;
             java_name = Some(lit.value());
@@ -267,6 +328,7 @@ fn parse_member_overrides(attrs: &[syn::Attribute]) -> syn::Result<MemberAttrOve
         setter,
         ctor,
         widen,
+        backend,
     })
 }
 
@@ -317,6 +379,103 @@ fn classify_jni_type(ty: &Type) -> JniKind {
 }
 
 impl JniKind {
+    fn ffm_c_ty(self) -> TokenStream2 {
+        match self {
+            Self::Bool => quote!(u8),
+            Self::Byte => quote!(i8),
+            Self::Short => quote!(i16),
+            Self::Char => quote!(u16),
+            Self::Int => quote!(i32),
+            Self::Long => quote!(i64),
+            Self::Float => quote!(f32),
+            Self::Double => quote!(f64),
+            Self::Object => quote!(i64),
+            Self::Void => quote!(()),
+            Self::String => quote!(i64),
+        }
+    }
+
+    fn ffm_rust_ty(self, ty: Option<&Type>, rt: &TokenStream2) -> syn::Result<TokenStream2> {
+        match self {
+            Self::Bool => Ok(quote!(bool)),
+            Self::Byte => Ok(quote!(i8)),
+            Self::Short => Ok(quote!(i16)),
+            Self::Char => Ok(quote!(u16)),
+            Self::Int => Ok(quote!(i32)),
+            Self::Long => Ok(quote!(i64)),
+            Self::Float => Ok(quote!(f32)),
+            Self::Double => Ok(quote!(f64)),
+            Self::Void => Ok(quote!(())),
+            Self::Object => {
+                let tag = ffm_handle_tag(ty, rt);
+                Ok(quote!(#rt::JvmHandle<#tag>))
+            }
+            Self::String => Err(syn::Error::new_spanned(
+                ty,
+                "`#[ffm]` methods cannot marshal Rust `String` directly; use `Object` (`JvmHandle`) or `#[jni]`",
+            )),
+        }
+    }
+
+    fn ffm_to_c_arg(self, ident: &syn::Ident) -> TokenStream2 {
+        match self {
+            Self::Bool => quote!(u8::from(#ident)),
+            Self::Object => quote!(#ident.raw() as i64),
+            _ => quote!(#ident),
+        }
+    }
+
+    fn ffm_from_c_ret(self, rt: &TokenStream2) -> TokenStream2 {
+        match self {
+            Self::Bool => quote!(__mocha_raw != 0),
+            Self::Object => quote!(#rt::JvmHandle::from_raw(__mocha_raw as u64)),
+            Self::Void => quote!(()),
+            _ => quote!(__mocha_raw),
+        }
+    }
+
+    fn ffm_arg_to_jvalue(
+        self,
+        rt: &TokenStream2,
+        ident: &syn::Ident,
+        idx: usize,
+    ) -> (TokenStream2, TokenStream2) {
+        match self {
+            Self::Object => {
+                let ref_ident = format_ident!("__mocha_gref_{idx}");
+                let null_ident = format_ident!("__mocha_null_{idx}");
+                let obj_ident = format_ident!("__mocha_hobj_{idx}");
+                (
+                    quote! {
+                        let #ref_ident = #ident.resolve_jni_ref()?;
+                        let #null_ident = #rt::jni::objects::JObject::null();
+                        let #obj_ident: &#rt::jni::objects::JObject<'_> = match &#ref_ident {
+                            ::core::option::Option::Some(__g) => __g.as_obj(),
+                            ::core::option::Option::None => &#null_ident,
+                        };
+                    },
+                    quote!(#rt::jni::objects::JValue::Object(#obj_ident)),
+                )
+            }
+            other => other.arg_to_jvalue(rt, ident, idx),
+        }
+    }
+
+    fn ffm_extract_jni_return(self, rt: &TokenStream2) -> TokenStream2 {
+        match self {
+            Self::Object => quote!({
+                let __mocha_obj = __mocha_val.l()?;
+                if __mocha_obj.is_null() {
+                    Ok(#rt::JvmHandle::NULL)
+                } else {
+                    let __mocha_global = env.new_global_ref(&__mocha_obj)?;
+                    Ok(#rt::JvmHandle::from_global_ref(__mocha_global))
+                }
+            }),
+            other => other.extract_return(rt),
+        }
+    }
+
     fn param_ty(self, rt: &TokenStream2) -> TokenStream2 {
         match self {
             Self::Bool => quote!(bool),
@@ -407,6 +566,82 @@ impl JniKind {
     }
 }
 
+fn ffm_handle_tag(ty: Option<&Type>, rt: &TokenStream2) -> TokenStream2 {
+    if let Some(Type::Path(tp)) = ty
+        && tp.qself.is_none()
+        && let Some(seg) = tp.path.segments.last()
+    {
+        let name = seg.ident.to_string();
+        if name != "Object" && name != "Array" && name != "String" {
+            return quote!(#ty);
+        }
+    }
+    quote!(#rt::Object)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_ffm_method_body(
+    rt: &TokenStream2,
+    strict_ffm: bool,
+    java_name: &str,
+    binding_kind: TokenStream2,
+    desc_expr: &TokenStream2,
+    is_instance: bool,
+    param_kinds: &[JniKind],
+    param_idents: &[syn::Ident],
+    ret_kind: JniKind,
+    jni_fallback: TokenStream2,
+) -> TokenStream2 {
+    let mut c_param_tys = vec![quote!(*mut u8)];
+    let mut c_call_args = vec![quote!(&mut __mocha_err as *mut u8)];
+    if is_instance {
+        c_param_tys.push(quote!(i64));
+        c_call_args.push(quote!(obj.raw() as i64));
+    }
+    for (&kind, ident) in param_kinds.iter().zip(param_idents.iter()) {
+        c_param_tys.push(kind.ffm_c_ty());
+        c_call_args.push(kind.ffm_to_c_arg(ident));
+    }
+    let c_ret_ty = ret_kind.ffm_c_ty();
+    let convert_ret = ret_kind.ffm_from_c_ret(rt);
+    let fallback_branch = if strict_ffm {
+        quote! {
+            ::core::result::Result::Err(#rt::NativeError::unsupported_backend(
+                "Panama FFM upcalls are unavailable (requires Java 22+)",
+            ))
+        }
+    } else {
+        quote! {
+            let mut env = ctx.env()?;
+            #jni_fallback
+        }
+    };
+
+    quote! {
+        if #rt::upcall::is_ffm_available() {
+            static __MOCHA_STUB: ::core::sync::atomic::AtomicUsize =
+                ::core::sync::atomic::AtomicUsize::new(0);
+            let __desc: ::std::string::String = #desc_expr;
+            let __addr = #rt::upcall::get_or_register_direct(
+                &__MOCHA_STUB,
+                Self::CLASS_NAME,
+                #java_name,
+                &__desc,
+                #rt::BindingKind::#binding_kind,
+            )?;
+            let __f: unsafe extern "C" fn(#(#c_param_tys),*) -> #c_ret_ty =
+                unsafe { ::core::mem::transmute(__addr) };
+            let mut __mocha_err: u8 = 0;
+            let __mocha_raw = unsafe { __f(#(#c_call_args),*) };
+            if __mocha_err != 0 {
+                return ::core::result::Result::Err(#rt::upcall::take_pending_exception());
+            }
+            return ::core::result::Result::Ok(#convert_ret);
+        }
+        #fallback_branch
+    }
+}
+
 pub(crate) fn expand_java_binding(
     args: JavaClassArgs,
     item: ItemTrait,
@@ -417,11 +652,12 @@ pub(crate) fn expand_java_binding(
     if owner.is_empty() {
         return Err(syn::Error::new_spanned(
             args.owner,
-            "#[mocha_java] class/interface name must not be empty",
+            "#[mocha_bind] class/interface name must not be empty",
         ));
     }
 
     let rt = crate::parse::runtime_crate();
+    let _lazy = args.lazy;
     let class_widen_tokens = match args.widen.as_deref() {
         Some("accessible") => quote! { ::core::option::Option::Some(#rt::mocha_bytecode::ClassWiden::Accessible) },
         Some("extendable") => quote! { ::core::option::Option::Some(#rt::mocha_bytecode::ClassWiden::Extendable) },
@@ -432,15 +668,24 @@ pub(crate) fn expand_java_binding(
     let mut jni_methods = Vec::new();
     let mut widen_methods = Vec::new();
     let mut widen_fields = Vec::new();
+    let mut has_ffm_methods = false;
+    let mut prewarm_calls = Vec::new();
 
     for member in &item.items {
         let TraitItem::Fn(method) = member else {
             return Err(syn::Error::new_spanned(
                 member,
-                "#[mocha_java] trait may only contain method declarations",
+                "#[mocha_bind] trait may only contain method declarations",
             ));
         };
         let overrides = parse_member_overrides(&method.attrs)?;
+        let use_ffm = match overrides.backend {
+            Some(MemberBackendOverride::Ffm) => true,
+            Some(MemberBackendOverride::Jni | MemberBackendOverride::Bytecode) => false,
+            None => matches!(args.backend, BindBackendAttr::Ffm | BindBackendAttr::FfmDynamic),
+        };
+        let strict_ffm = matches!(args.backend, BindBackendAttr::Ffm | BindBackendAttr::FfmDynamic)
+            && overrides.backend != Some(MemberBackendOverride::Jni);
         let fn_ident = &method.sig.ident;
         let raw_rust_name = fn_ident.to_string();
         let rust_name = raw_rust_name
@@ -585,8 +830,138 @@ pub(crate) fn expand_java_binding(
                 }
             });
 
-            // Runtime cached JNI field getter / setter
-            if overrides.setter {
+            // Runtime field getter / setter (FFM upcall + JNI fallback, or JNI-only)
+            if use_ffm {
+                has_ffm_methods = true;
+                let kind_ident = if overrides.setter {
+                    if is_instance { quote!(InstanceFieldSetter) } else { quote!(StaticFieldSetter) }
+                } else if is_instance {
+                    quote!(InstanceFieldGetter)
+                } else {
+                    quote!(StaticFieldGetter)
+                };
+                prewarm_calls.push(quote! {
+                    {
+                        let __desc: ::std::string::String = #field_desc_expr;
+                        let _ = #rt::upcall::register_direct_stub(
+                            Self::CLASS_NAME,
+                            #field_name,
+                            &__desc,
+                            #rt::BindingKind::#kind_ident,
+                        )?;
+                    }
+                });
+
+                if overrides.setter {
+                    let val_kind = classify_jni_type(&param_syn_types[0]);
+                    let val_ty = val_kind.ffm_rust_ty(Some(&param_syn_types[0]), &rt)?;
+                    let val_ident = format_ident!("value");
+                    let (prep, jval) = val_kind.ffm_arg_to_jvalue(&rt, &val_ident, 0);
+                    let jni_fallback = if is_instance {
+                        quote! {
+                            static FIELD_ID: #rt::CachedFieldId = #rt::CachedFieldId::new();
+                            let __cls_ref = Self::jclass(&mut env)?;
+                            let __desc: ::std::string::String = #field_desc_expr;
+                            #prep
+                            #rt::__private::jni_set_instance_field(&mut env, __cls_ref, &FIELD_ID, obj.raw(), #field_name, &__desc, #jval)
+                        }
+                    } else {
+                        quote! {
+                            static FIELD_ID: #rt::CachedFieldId = #rt::CachedFieldId::new();
+                            let __cls_ref = Self::jclass(&mut env)?;
+                            let __desc: ::std::string::String = #field_desc_expr;
+                            #prep
+                            #rt::__private::jni_set_static_field(&mut env, __cls_ref, &FIELD_ID, #field_name, &__desc, #jval)
+                        }
+                    };
+                    let body = emit_ffm_method_body(
+                        &rt,
+                        strict_ffm,
+                        &field_name,
+                        kind_ident,
+                        &field_desc_expr,
+                        is_instance,
+                        &[val_kind],
+                        std::slice::from_ref(&val_ident),
+                        JniKind::Void,
+                        jni_fallback,
+                    );
+                    if is_instance {
+                        jni_methods.push(quote! {
+                            #[allow(dead_code, non_snake_case)]
+                            pub fn #fn_ident(
+                                ctx: &mut #rt::NativeContext,
+                                obj: #rt::JvmHandle<Self>,
+                                #val_ident: #val_ty,
+                            ) -> ::core::result::Result<(), #rt::NativeError> {
+                                #body
+                            }
+                        });
+                    } else {
+                        jni_methods.push(quote! {
+                            #[allow(dead_code, non_snake_case)]
+                            pub fn #fn_ident(
+                                ctx: &mut #rt::NativeContext,
+                                #val_ident: #val_ty,
+                            ) -> ::core::result::Result<(), #rt::NativeError> {
+                                #body
+                            }
+                        });
+                    }
+                } else {
+                    let ret_out = ret_jni_kind.ffm_rust_ty(ret_syn_ty.as_ref(), &rt)?;
+                    let extract = ret_jni_kind.ffm_extract_jni_return(&rt);
+                    let jni_fallback = if is_instance {
+                        quote! {
+                            static FIELD_ID: #rt::CachedFieldId = #rt::CachedFieldId::new();
+                            let __cls_ref = Self::jclass(&mut env)?;
+                            let __desc: ::std::string::String = #field_desc_expr;
+                            let __mocha_val = #rt::__private::jni_get_instance_field(&mut env, __cls_ref, &FIELD_ID, obj.raw(), #field_name, &__desc)?;
+                            #extract
+                        }
+                    } else {
+                        quote! {
+                            static FIELD_ID: #rt::CachedFieldId = #rt::CachedFieldId::new();
+                            let __cls_ref = Self::jclass(&mut env)?;
+                            let __desc: ::std::string::String = #field_desc_expr;
+                            let __mocha_val = #rt::__private::jni_get_static_field(&mut env, __cls_ref, &FIELD_ID, #field_name, &__desc)?;
+                            #extract
+                        }
+                    };
+                    let body = emit_ffm_method_body(
+                        &rt,
+                        strict_ffm,
+                        &field_name,
+                        kind_ident,
+                        &field_desc_expr,
+                        is_instance,
+                        &[],
+                        &[],
+                        ret_jni_kind,
+                        jni_fallback,
+                    );
+                    if is_instance {
+                        jni_methods.push(quote! {
+                            #[allow(dead_code, non_snake_case)]
+                            pub fn #fn_ident(
+                                ctx: &mut #rt::NativeContext,
+                                obj: #rt::JvmHandle<Self>,
+                            ) -> ::core::result::Result<#ret_out, #rt::NativeError> {
+                                #body
+                            }
+                        });
+                    } else {
+                        jni_methods.push(quote! {
+                            #[allow(dead_code, non_snake_case)]
+                            pub fn #fn_ident(
+                                ctx: &mut #rt::NativeContext,
+                            ) -> ::core::result::Result<#ret_out, #rt::NativeError> {
+                                #body
+                            }
+                        });
+                    }
+                }
+            } else if overrides.setter {
                 let val_kind = classify_jni_type(&param_syn_types[0]);
                 let val_ty = val_kind.param_ty(&rt);
                 let val_ident = format_ident!("value");
@@ -725,6 +1100,68 @@ pub(crate) fn expand_java_binding(
         // 2. Constructor (`#[java(ctor)]`)
         // -------------------------------------------------------------------
         if overrides.ctor {
+            if use_ffm {
+                has_ffm_methods = true;
+                prewarm_calls.push(quote! {
+                    {
+                        let __desc: ::std::string::String = #descriptor_expr;
+                        let _ = #rt::upcall::register_direct_stub(
+                            Self::CLASS_NAME,
+                            "<init>",
+                            &__desc,
+                            #rt::BindingKind::Constructor,
+                        )?;
+                    }
+                });
+
+                let mut ffm_params = Vec::new();
+                let mut ffm_param_kinds = Vec::new();
+                let mut ffm_param_idents = Vec::new();
+                let mut jni_preps = Vec::new();
+                let mut jni_jvals = Vec::new();
+                for (idx, pty) in param_syn_types.iter().enumerate() {
+                    let p_ident = format_ident!("arg_{idx}");
+                    let p_kind = classify_jni_type(pty);
+                    let p_ty = p_kind.ffm_rust_ty(Some(pty), &rt)?;
+                    let (prep, jval) = p_kind.ffm_arg_to_jvalue(&rt, &p_ident, idx);
+                    ffm_params.push(quote!(#p_ident: #p_ty));
+                    ffm_param_kinds.push(p_kind);
+                    ffm_param_idents.push(p_ident);
+                    jni_preps.push(prep);
+                    jni_jvals.push(quote!(#jval.as_jni()));
+                }
+                let jni_fallback = quote! {
+                    static CTOR_ID: #rt::CachedMethodId = #rt::CachedMethodId::new();
+                    let __cls_ref = Self::jclass(&mut env)?;
+                    let __desc: ::std::string::String = #descriptor_expr;
+                    #(#jni_preps)*
+                    let __args = [#(#jni_jvals),*];
+                    #rt::__private::jni_new_object_handle(&mut env, __cls_ref, &CTOR_ID, &__desc, &__args)
+                };
+                let body = emit_ffm_method_body(
+                    &rt,
+                    strict_ffm,
+                    "<init>",
+                    quote!(Constructor),
+                    &descriptor_expr,
+                    false,
+                    &ffm_param_kinds,
+                    &ffm_param_idents,
+                    JniKind::Object,
+                    jni_fallback,
+                );
+                jni_methods.push(quote! {
+                    #[allow(dead_code, non_snake_case, clippy::too_many_arguments)]
+                    pub fn #fn_ident(
+                        ctx: &mut #rt::NativeContext,
+                        #(#ffm_params),*
+                    ) -> ::core::result::Result<#rt::JvmHandle<Self>, #rt::NativeError> {
+                        #body
+                    }
+                });
+                continue;
+            }
+
             let mut jni_params = Vec::new();
             let mut jni_preps = Vec::new();
             let mut jni_jvals = Vec::new();
@@ -812,6 +1249,109 @@ pub(crate) fn expand_java_binding(
             }
         });
 
+        // Runtime method wrapper (FFM upcall + JNI fallback, or JNI-only)
+        if use_ffm {
+            has_ffm_methods = true;
+            let kind_ident = if is_instance {
+                quote!(InstanceMethod)
+            } else {
+                quote!(StaticMethod)
+            };
+            prewarm_calls.push(quote! {
+                {
+                    let __desc: ::std::string::String = #descriptor_expr;
+                    let _ = #rt::upcall::register_direct_stub(
+                        Self::CLASS_NAME,
+                        #java_name,
+                        &__desc,
+                        #rt::BindingKind::#kind_ident,
+                    )?;
+                }
+            });
+
+            let mut ffm_params = Vec::new();
+            let mut ffm_param_kinds = Vec::new();
+            let mut ffm_param_idents = Vec::new();
+            let mut jni_preps = Vec::new();
+            let mut jni_jvals = Vec::new();
+            for (idx, pty) in param_syn_types.iter().enumerate() {
+                let p_ident = format_ident!("arg_{idx}");
+                let p_kind = classify_jni_type(pty);
+                let p_ty = p_kind.ffm_rust_ty(Some(pty), &rt)?;
+                let (prep, jval) = p_kind.ffm_arg_to_jvalue(&rt, &p_ident, idx);
+                ffm_params.push(quote!(#p_ident: #p_ty));
+                ffm_param_kinds.push(p_kind);
+                ffm_param_idents.push(p_ident);
+                jni_preps.push(prep);
+                jni_jvals.push(quote!(#jval.as_jni()));
+            }
+            let ret_out = ret_jni_kind.ffm_rust_ty(ret_syn_ty.as_ref(), &rt)?;
+            let extract = ret_jni_kind.ffm_extract_jni_return(&rt);
+            let ret_desc_for_jni: TokenStream2 = match &overrides.descriptor {
+                Some(d) => {
+                    let after_paren = d.rsplit(')').next().unwrap_or("V");
+                    quote!(#after_paren)
+                }
+                None => quote!(&{ let __r: ::std::string::String = #ret_desc_token; __r }),
+            };
+            let jni_fallback = if is_instance {
+                quote! {
+                    static METHOD_ID: #rt::CachedMethodId = #rt::CachedMethodId::new();
+                    let __cls_ref = Self::jclass(&mut env)?;
+                    let __desc: ::std::string::String = #descriptor_expr;
+                    #(#jni_preps)*
+                    let __args = [#(#jni_jvals),*];
+                    let __mocha_val = #rt::__private::jni_call_instance(&mut env, __cls_ref, &METHOD_ID, obj.raw(), #java_name, &__desc, #ret_desc_for_jni, &__args)?;
+                    #extract
+                }
+            } else {
+                quote! {
+                    static METHOD_ID: #rt::CachedMethodId = #rt::CachedMethodId::new();
+                    let __cls_ref = Self::jclass(&mut env)?;
+                    let __desc: ::std::string::String = #descriptor_expr;
+                    #(#jni_preps)*
+                    let __args = [#(#jni_jvals),*];
+                    let __mocha_val = #rt::__private::jni_call_static(&mut env, __cls_ref, &METHOD_ID, #java_name, &__desc, #ret_desc_for_jni, &__args)?;
+                    #extract
+                }
+            };
+            let body = emit_ffm_method_body(
+                &rt,
+                strict_ffm,
+                &java_name,
+                kind_ident,
+                &descriptor_expr,
+                is_instance,
+                &ffm_param_kinds,
+                &ffm_param_idents,
+                ret_jni_kind,
+                jni_fallback,
+            );
+            if is_instance {
+                jni_methods.push(quote! {
+                    #[allow(dead_code, non_snake_case, clippy::too_many_arguments)]
+                    pub fn #fn_ident(
+                        ctx: &mut #rt::NativeContext,
+                        obj: #rt::JvmHandle<Self>,
+                        #(#ffm_params),*
+                    ) -> ::core::result::Result<#ret_out, #rt::NativeError> {
+                        #body
+                    }
+                });
+            } else {
+                jni_methods.push(quote! {
+                    #[allow(dead_code, non_snake_case, clippy::too_many_arguments)]
+                    pub fn #fn_ident(
+                        ctx: &mut #rt::NativeContext,
+                        #(#ffm_params),*
+                    ) -> ::core::result::Result<#ret_out, #rt::NativeError> {
+                        #body
+                    }
+                });
+            }
+            continue;
+        }
+
         // Runtime cached JNI method wrapper
         let mut jni_params = Vec::new();
         let mut jni_preps = Vec::new();
@@ -889,7 +1429,41 @@ pub(crate) fn expand_java_binding(
         }
     }
 
+    let upcall_pack_submit = if has_ffm_methods {
+        let submit = crate::parse::emit_auto_submit(
+            &rt,
+            &format!("bind_ffm_{ident}"),
+            quote!(#rt::__private::AutoItem::UpcallBinding(#owner)),
+        );
+        quote! {
+            #rt::__if_pack! {
+                #submit
+            }
+        }
+    } else {
+        quote!()
+    };
+
+    let prewarm_method = if has_ffm_methods {
+        quote! {
+            /// Eagerly registers all `#[ffm]` upcall stubs declared on this binding.
+            ///
+            /// No-op when Panama FFM upcalls are unavailable (Java 8–21).
+            #[allow(dead_code)]
+            pub fn prewarm_ffm() -> ::core::result::Result<(), #rt::NativeError> {
+                if #rt::upcall::is_ffm_available() {
+                    #(#prewarm_calls)*
+                }
+                ::core::result::Result::Ok(())
+            }
+        }
+    } else {
+        quote!()
+    };
+
     Ok(quote! {
+        #upcall_pack_submit
+
         #[allow(non_camel_case_types)]
         #[derive(Clone, Copy, Debug)]
         #vis struct #ident(pub #rt::JvmObject);
@@ -931,6 +1505,8 @@ pub(crate) fn expand_java_binding(
             }
 
             #(#jni_methods)*
+
+            #prewarm_method
 
             #rt::__if_pack! {
                 /// Returns the access-widening rules declared on this binding and its members.

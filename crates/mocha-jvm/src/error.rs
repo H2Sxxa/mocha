@@ -1,16 +1,17 @@
-use std::{error::Error, fmt};
+use std::{borrow::Cow, error::Error, fmt};
 
-/// An error that should be surfaced to Java as an exception.
+/// An error that should be surfaced to Java as an exception or returned from a
+/// native-to-Java binding call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeError {
-    class: &'static str,
+    class: Cow<'static, str>,
     message: String,
 }
 
 impl NativeError {
-    pub fn java(class: &'static str, message: impl Into<String>) -> Self {
+    pub fn java(class: impl Into<Cow<'static, str>>, message: impl Into<String>) -> Self {
         Self {
-            class,
+            class: class.into(),
             message: message.into(),
         }
     }
@@ -19,8 +20,26 @@ impl NativeError {
         Self::java("java/lang/RuntimeException", message)
     }
 
-    pub fn class(&self) -> &'static str {
-        self.class
+    pub fn stale_handle(handle: u64) -> Self {
+        Self::java(
+            "java/lang/IllegalStateException",
+            format!("stale or invalid JVM object handle: 0x{handle:016x}"),
+        )
+    }
+
+    pub fn method_not_registered(class: &str, name: &str, descriptor: &str) -> Self {
+        Self::java(
+            "java/lang/NoSuchMethodError",
+            format!("FFM upcall method not registered: {class}.{name}{descriptor}"),
+        )
+    }
+
+    pub fn unsupported_backend(reason: impl Into<String>) -> Self {
+        Self::java("java/lang/UnsupportedOperationException", reason)
+    }
+
+    pub fn class(&self) -> &str {
+        &self.class
     }
 
     pub fn message(&self) -> &str {

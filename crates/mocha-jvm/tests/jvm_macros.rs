@@ -607,3 +607,57 @@ fn jvm_class_supports_extends_implements_and_instance_methods() {
     assert_eq!(bonus_desc, "(I)I");
     assert!(!bonus_method.access_flags.contains(MethodAccessFlags::STATIC));
 }
+
+#[mocha_jvm::mocha_bind("demo/FfmPlayer", backend = "auto", lazy = true)]
+pub trait JFfmPlayer {
+    #[ffm]
+    #[ctor]
+    fn new(hp: i32) -> JFfmPlayer;
+
+    #[ffm]
+    fn health(&self) -> i32;
+
+    #[ffm]
+    #[rename("setHealth")]
+    fn set_health(&self, value: i32);
+
+    #[ffm]
+    #[field("hp")]
+    fn hp_field(&self) -> i32;
+
+    #[ffm]
+    #[field("hp", setter)]
+    fn set_hp_field(&self, value: i32);
+
+    fn display_name(&self) -> String;
+}
+
+#[mocha_jvm::mocha_native(class = "demo/FfmBridge", ffm = "standard")]
+fn ffm_standard_with_ctx(ctx: &mut mocha_jvm::NativeContext, x: i32) -> i32 {
+    let _ = ctx.has_jni_env();
+    x + 1
+}
+
+#[test]
+fn mocha_bind_ffm_packs_upcall_runtime_and_compiles_all_member_kinds() {
+    let jar = mocha_jvm::build_auto_jar(mocha_jvm::JvmJarBuilder::new(), "ffmtest")
+        .expect("build_auto_jar should succeed");
+    assert!(
+        jar.entry("mocha/generated/ffmtest/FfmUpcallRuntime.class")
+            .is_some(),
+        "FfmUpcallRuntime.class should be packed when #[ffm] bindings exist"
+    );
+    assert!(
+        jar.entry("mocha/generated/ffmtest/NativeLoader.class")
+            .is_some(),
+        "NativeLoader.class should be packed"
+    );
+    // Reference generated FFM methods to ensure type-checking across all kinds
+    let _ = JFfmPlayer::new;
+    let _ = JFfmPlayer::health;
+    let _ = JFfmPlayer::set_health;
+    let _ = JFfmPlayer::hp_field;
+    let _ = JFfmPlayer::set_hp_field;
+    let _ = JFfmPlayer::prewarm_ffm;
+    let _ = JFfmPlayer::display_name;
+}

@@ -146,6 +146,7 @@ where
     }
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<jint, NativeError> {
         // SAFETY: Caller guarantees `vm` is the live `JavaVM*` from `JNI_OnLoad`.
+        let _ = unsafe { crate::vm::JavaVm::init_global(vm) };
         let jvm = unsafe { JavaVM::from_raw(vm) }?;
         let env = jvm.get_env()?;
         let registrar = JniRegistrar::new(env);
@@ -165,8 +166,9 @@ where
     }
 }
 
-/// Exports a standard `JNI_OnLoad` symbol for a standalone Rust `cdylib` that
-/// runs without `mocha-agent`.
+/// Exports a standard `JNI_OnLoad` symbol (and the Panama FFM upcall handshake
+/// symbol `__mocha_ffm_init_upcalls`) for a standalone Rust `cdylib` that runs
+/// without `mocha-agent`.
 ///
 /// # Example
 /// ```ignore
@@ -190,6 +192,32 @@ macro_rules! mocha_jni_onload {
                     $body
                 })
             }
+        }
+
+        #[unsafe(no_mangle)]
+        #[allow(clippy::too_many_arguments)]
+        pub extern "C" fn __mocha_ffm_init_upcalls(
+            register_fn: usize,
+            handle_release_fn: usize,
+            handle_release_batch_fn: usize,
+            take_exc_fn: usize,
+            tramp_void_i64: usize,
+            tramp_i32_i64: usize,
+            tramp_i64_i64: usize,
+            tramp_void_i64_i32: usize,
+            tramp_i32_i64_i32: usize,
+        ) {
+            $crate::upcall::init_upcalls(
+                register_fn,
+                handle_release_fn,
+                handle_release_batch_fn,
+                take_exc_fn,
+                tramp_void_i64,
+                tramp_i32_i64,
+                tramp_i64_i64,
+                tramp_void_i64_i32,
+                tramp_i32_i64_i32,
+            );
         }
     };
 }

@@ -214,7 +214,7 @@ pub fn build_native_loader_class(lib_name: &str) -> ClassBuilder {
         )
         .astore(7);
 
-    // if (in == null) { LOADED = true; System.loadLibrary(lib_name); return; }
+    // if (in == null) { LOADED = true; System.loadLibrary(lib_name); tryInitUpcalls(); return; }
     let has_resource = code.new_label();
     code.aload(7)
         .branch(BranchOp::NonNull, has_resource)
@@ -222,6 +222,7 @@ pub fn build_native_loader_class(lib_name: &str) -> ClassBuilder {
         .put_static(&internal_name, "LOADED", "Z")
         .string(lib_name)
         .invoke_static("java/lang/System", "loadLibrary", "(Ljava/lang/String;)V")
+        .invoke_static(&internal_name, "tryInitUpcalls", "()V")
         .return_void()
         .place(has_resource);
 
@@ -280,7 +281,29 @@ pub fn build_native_loader_class(lib_name: &str) -> ClassBuilder {
         .dup()
         .put_static(&internal_name, "LOADED_PATH", "Ljava/lang/String;")
         .invoke_static("java/lang/System", "load", "(Ljava/lang/String;)V")
+        .invoke_static(&internal_name, "tryInitUpcalls", "()V")
         .return_void();
+
+    let upcall_runtime = crate::ffm_upcall::ffm_upcall_runtime_class_name(lib_name);
+    let mut try_init_upcalls = CodeBuilder::new();
+    let up_try_start = try_init_upcalls.new_label();
+    let up_try_end = try_init_upcalls.new_label();
+    let up_catch = try_init_upcalls.new_label();
+    try_init_upcalls
+        .place(up_try_start)
+        .get_static(&internal_name, "LOADED_PATH", "Ljava/lang/String;")
+        .invoke_static(&upcall_runtime, "init", "(Ljava/lang/String;)V")
+        .place(up_try_end)
+        .return_void()
+        .place(up_catch)
+        .pop()
+        .return_void()
+        .try_catch(
+            up_try_start,
+            up_try_end,
+            up_catch,
+            Some("java/lang/Throwable"),
+        );
 
     let ffm_binder = crate::ffm::ffm_binder_class_name(lib_name);
     let mut try_bind = CodeBuilder::new();
@@ -349,6 +372,14 @@ pub fn build_native_loader_class(lib_name: &str) -> ClassBuilder {
                     | MethodAccessFlags::SYNCHRONIZED,
             )
             .code(code),
+        )
+        .method(
+            MethodSpec::new(
+                "tryInitUpcalls",
+                "()V",
+                MethodAccessFlags::PRIVATE | MethodAccessFlags::STATIC,
+            )
+            .code(try_init_upcalls),
         )
         .method(
             MethodSpec::new(
