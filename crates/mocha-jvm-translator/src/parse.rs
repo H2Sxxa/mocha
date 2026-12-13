@@ -6,7 +6,7 @@ use syn::{
 
 /// Emits a zero-allocation, lock-free linker constructor that registers
 /// `item_expr` into `mocha_jvm`'s distributed registry at library load time.
-pub(crate) fn emit_auto_submit(
+pub fn emit_auto_submit(
     rt: &TokenStream2,
     tag: &str,
     item_expr: TokenStream2,
@@ -39,7 +39,7 @@ pub(crate) fn emit_auto_submit(
 /// Resolves the runtime crate path (`::mocha_jvm` or `::mocha_plugin_sdk`) based
 /// on the invoking crate's `Cargo.toml` so macros work both standalone with
 /// `mocha-jvm` and inside Mocha plugins that only depend on `mocha-plugin-sdk`.
-pub(crate) fn runtime_crate() -> TokenStream2 {
+pub fn runtime_crate() -> TokenStream2 {
     let pkg = std::env::var("CARGO_PKG_NAME").unwrap_or_default();
     if pkg == "mocha-jvm" || pkg == "mocha-plugin-sdk" {
         return quote!(::mocha_jvm);
@@ -56,7 +56,7 @@ pub(crate) fn runtime_crate() -> TokenStream2 {
     quote!(::mocha_jvm)
 }
 
-pub(crate) fn validate_function(function: &ItemFn) -> syn::Result<()> {
+pub fn validate_function(function: &ItemFn) -> syn::Result<()> {
     if function.sig.asyncness.is_some() {
         return Err(syn::Error::new_spanned(
             &function.sig,
@@ -90,7 +90,7 @@ pub(crate) fn validate_function(function: &ItemFn) -> syn::Result<()> {
     Ok(())
 }
 
-pub(crate) fn expression_string(expression: &Expr) -> syn::Result<LitStr> {
+pub fn expression_string(expression: &Expr) -> syn::Result<LitStr> {
     match expression {
         Expr::Lit(ExprLit {
             lit: Lit::Str(value),
@@ -103,14 +103,14 @@ pub(crate) fn expression_string(expression: &Expr) -> syn::Result<LitStr> {
     }
 }
 
-pub(crate) fn return_type(output: &ReturnType) -> Type {
+pub fn return_type(output: &ReturnType) -> Type {
     match output {
         ReturnType::Default => syn::parse_quote!(()),
         ReturnType::Type(_, ty) => (**ty).clone(),
     }
 }
 
-pub(crate) fn result_value_type(ty: &Type) -> Option<&Type> {
+pub fn result_value_type(ty: &Type) -> Option<&Type> {
     let Type::Path(path) = ty else {
         return None;
     };
@@ -127,11 +127,11 @@ pub(crate) fn result_value_type(ty: &Type) -> Option<&Type> {
     }
 }
 
-pub(crate) fn is_native_context(ty: &Type) -> bool {
+pub fn is_native_context(ty: &Type) -> bool {
     reference_path(ty, "NativeContext")
 }
 
-pub(crate) fn reference_path(ty: &Type, name: &str) -> bool {
+pub fn reference_path(ty: &Type, name: &str) -> bool {
     let Type::Reference(reference) = ty else {
         return false;
     };

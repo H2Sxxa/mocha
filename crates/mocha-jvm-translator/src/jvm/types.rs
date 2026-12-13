@@ -3,7 +3,7 @@ use quote::quote;
 use syn::{Expr, ExprLit, Lit, Type};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum JvmValType {
+pub enum JvmValType {
     Int,
     Long,
     Float,
@@ -23,7 +23,7 @@ impl JvmValType {
         }
     }
 
-    pub(crate) fn java_value_kind_tokens(self) -> TokenStream2 {
+    pub fn java_value_kind_tokens(self) -> TokenStream2 {
         let rt = crate::parse::runtime_crate();
         match self {
             Self::Void => quote!(#rt::__private::JavaValueKind::Void),
@@ -61,7 +61,7 @@ impl JvmValType {
     }
 }
 
-pub(crate) fn extract_array_elem_kind(ty: &syn::Type) -> syn::Result<Option<ArrayElemKind>> {
+pub fn extract_array_elem_kind(ty: &syn::Type) -> syn::Result<Option<ArrayElemKind>> {
     let syn::Type::Path(tp) = ty else {
         return Ok(None);
     };
@@ -95,7 +95,7 @@ pub(crate) fn extract_array_elem_kind(ty: &syn::Type) -> syn::Result<Option<Arra
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ArrayElemKind {
+pub enum ArrayElemKind {
     Byte,
     Short,
     Char,
@@ -107,7 +107,7 @@ pub(crate) enum ArrayElemKind {
 }
 
 impl ArrayElemKind {
-    pub(crate) fn val_type(self) -> JvmValType {
+    pub fn val_type(self) -> JvmValType {
         match self {
             Self::Byte | Self::Short | Self::Char | Self::Int => JvmValType::Int,
             Self::Long => JvmValType::Long,
@@ -118,7 +118,7 @@ impl ArrayElemKind {
     }
 }
 
-pub(crate) fn parse_val_type(ty: &Type) -> syn::Result<JvmValType> {
+pub fn parse_val_type(ty: &Type) -> syn::Result<JvmValType> {
     if let Type::Reference(reference) = ty
         && let Type::Path(path) = reference.elem.as_ref()
         && path.path.is_ident("str")
@@ -151,7 +151,7 @@ pub(crate) fn parse_val_type(ty: &Type) -> syn::Result<JvmValType> {
 
 /// Returns a compile-time `&'static str` descriptor literal if `ty` is a
 /// primitive, `String`/`&str`, `Object`/`Ref`, `()`, or a 1D array of one.
-pub(crate) fn static_type_descriptor_lit(ty: &Type) -> Option<&'static str> {
+pub fn static_type_descriptor_lit(ty: &Type) -> Option<&'static str> {
     if let Type::Reference(reference) = ty
         && let Type::Path(path) = reference.elem.as_ref()
         && path.path.is_ident("str")
@@ -206,7 +206,7 @@ pub(crate) fn static_type_descriptor_lit(ty: &Type) -> Option<&'static str> {
 /// Emits a `Cow<'static, str>` expression representing the exact JVM
 /// field/parameter type descriptor for `ty` without heap allocation for
 /// primitives, `String`, `Object`, primitive arrays, and `#[mocha_bind]` types.
-pub(crate) fn type_descriptor_cow_tokens(ty: &Type) -> syn::Result<TokenStream2> {
+pub fn type_descriptor_cow_tokens(ty: &Type) -> syn::Result<TokenStream2> {
     if let Some(lit) = static_type_descriptor_lit(ty) {
         return Ok(quote!(::std::borrow::Cow::Borrowed(#lit)));
     }
@@ -230,7 +230,7 @@ pub(crate) fn type_descriptor_cow_tokens(ty: &Type) -> syn::Result<TokenStream2>
 /// Emits a `String` expression representing the exact JVM field/parameter type
 /// descriptor for `ty` (e.g. `"Z"`, `"I"`, `"Ljava/lang/String;"`, `"[I"`, or
 /// `format!("L{};", Player::CLASS_NAME)`).
-pub(crate) fn type_descriptor_tokens(ty: &Type) -> syn::Result<TokenStream2> {
+pub fn type_descriptor_tokens(ty: &Type) -> syn::Result<TokenStream2> {
     if let Some(lit) = static_type_descriptor_lit(ty) {
         return Ok(quote!(::std::string::String::from(#lit)));
     }

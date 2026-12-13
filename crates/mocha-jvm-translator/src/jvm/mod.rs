@@ -1,7 +1,7 @@
 mod annotation;
 mod native_block;
-mod translator;
-mod types;
+pub mod translator;
+pub mod types;
 
 use std::collections::HashMap;
 
@@ -13,8 +13,8 @@ use syn::{
 };
 
 use native_block::LiftedNatives;
-use translator::{Binding, SiblingMethod, Translator};
-pub(crate) use types::{
+use translator::{Binding, SiblingMethod, SyntaxRegistry, translate_stmts_with_registry};
+pub use types::{
     JvmValType, parse_val_type, static_type_descriptor_lit, type_descriptor_cow_tokens,
     type_descriptor_tokens,
 };
@@ -51,7 +51,7 @@ impl ClassRef {
 }
 
 /// Parsed arguments for `#[mocha_jvm_class("pkg/Name", extends = ..., implements = [...])]`.
-pub(crate) struct JvmClassArgs {
+pub struct JvmClassArgs {
     class_name: Expr,
     extends: Option<ClassRef>,
     implements: Vec<ClassRef>,
@@ -103,26 +103,46 @@ impl Parse for JvmClassArgs {
 
 /// Expands `#[mocha_jvm]` on a Rust function into a zero-JNI builder function
 /// returning `mocha_bytecode::CodeBuilder`.
-pub(crate) fn expand_jvm_fn(function: ItemFn) -> syn::Result<TokenStream2> {
-    let (tokens, _) = expand_jvm_fn_with_natives(function, None)?;
+pub fn expand_jvm_fn(function: ItemFn) -> syn::Result<TokenStream2> {
+    let registry = SyntaxRegistry::standard();
+    expand_jvm_fn_with_registry(function, &registry)
+}
+
+/// Expands `#[mocha_jvm]` on a Rust function using a custom [`SyntaxRegistry`].
+pub fn expand_jvm_fn_with_registry(
+    function: ItemFn,
+    registry: &SyntaxRegistry,
+) -> syn::Result<TokenStream2> {
+    let empty_siblings = HashMap::new();
+    let empty_statics = HashMap::new();
+    let (tokens, _) = expand_jvm_fn_with_siblings(
+        function,
+        &empty_siblings,
+        &empty_statics,
+        None,
+        MethodKind::Standalone,
+        registry,
+    )?;
     Ok(tokens)
 }
 
 /// Expands a `#[mocha_jvm]` function and returns both its generated tokens
 /// (including any lifted inline `native!(...)` functions) and the registrar
 /// function identifiers for auto-registration by `#[mocha_inject]`.
-pub(crate) fn expand_jvm_fn_with_natives(
+pub fn expand_jvm_fn_with_natives(
     function: ItemFn,
     bridge_class: Option<String>,
 ) -> syn::Result<(TokenStream2, Vec<Ident>)> {
     let empty_siblings = HashMap::new();
     let empty_statics = HashMap::new();
+    let registry = SyntaxRegistry::standard();
     expand_jvm_fn_with_siblings(
         function,
         &empty_siblings,
         &empty_statics,
         bridge_class,
         MethodKind::Standalone,
+        &registry,
     )
 }
 
@@ -184,7 +204,18 @@ fn extract_java_method_name(attrs: &mut Vec<syn::Attribute>) -> syn::Result<Opti
     Ok(java_name)
 }
 
-pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::Result<TokenStream2> {
+pub fn expand_jvm_class(args: JvmClassArgs, module: ItemMod) -> syn::Result<TokenStream2> {
+    let registry = SyntaxRegistry::standard();
+    expand_jvm_class_with_registry(args, module, &registry)
+}
+
+/// Expands `#[mocha_class]` using a caller-supplied [`SyntaxRegistry`], allowing
+/// downstream proc-macro crates to add custom [`StmtRule`] / [`ExprRule`] syntax extensions.
+pub fn expand_jvm_class_with_registry(
+    args: JvmClassArgs,
+    mut module: ItemMod,
+    registry: &SyntaxRegistry,
+) -> syn::Result<TokenStream2> {
     let internal_name: TokenStream2 = match &args.class_name {
         Expr::Lit(syn::ExprLit {
             lit: syn::Lit::Str(lit),
@@ -350,6 +381,7 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
             &static_bindings,
             None,
             kind,
+            registry,
         )?;
         expanded_fns.push(tokens);
     }
@@ -549,6 +581,7 @@ fn expand_jvm_fn_with_siblings(
     static_bindings: &HashMap<String, Binding>,
     bridge_class: Option<String>,
     kind: MethodKind<'_>,
+    registry: &SyntaxRegistry,
 ) -> syn::Result<(TokenStream2, Vec<Ident>)> {
     let is_instance = matches!(kind, MethodKind::Instance | MethodKind::Constructor(_));
     let mut super_arg_count = 0usize;
@@ -637,17 +670,15 @@ fn expand_jvm_fn_with_siblings(
     };
 
     let mut lifted = LiftedNatives::new(ident.to_string(), bridge_class);
-    let ops = {
-        let mut translator = Translator::new(
-            bindings,
-            siblings,
-            &mut lifted,
-            next_local,
-            expected_return,
-        );
-        translator.emit_stmts(&function.block.stmts)?;
-        translator.into_ops()
-    };
+    let ops = translate_stmts_with_registry(
+        &function.block.stmts,
+        bindings,
+        siblings,
+        &mut lifted,
+        next_local,
+        expected_return,
+        registry,
+    )?;
     let lifted_items = lifted.items;
     let registrars = lifted.registrars;
 

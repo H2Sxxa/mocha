@@ -1,11 +1,10 @@
 mod annotation;
 mod inject;
 mod java;
-mod jvm;
-mod native;
-mod parse;
 mod shared;
 mod txn;
+
+use mocha_jvm_translator::{jvm, native, parse};
 
 use proc_macro::TokenStream;
 use syn::{ItemFn, ItemMod, ItemStruct, ItemTrait, parse_macro_input};

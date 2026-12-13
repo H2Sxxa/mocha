@@ -31,3 +31,4 @@ Both crates share the exact same authoring macros (`#[mocha_native]`,
 3. [`mocha pack`, Multi-Platform Fat JARs & Offline AOT Injection](03-jar-and-aot-inject.md) — one-command self-extracting `.jar` packaging, `--native` multi-platform merging, and offline AOT patching.
 4. [Mixing Rust with Existing `.java` Sources](04-java-interop.md) — two-way interop between `.java` and `mocha-jvm`, Gradle integration, and `IClassTransformer` / `ClassFileTransformer` runtime hooks.
 5. [Migrating to Mocha Agent](05-migrating-to-agent.md) — switch the exact same code to dynamic startup/attach hot-patching when needed.
+6. [Extending the `#[mocha_class]` Bytecode Translator (`mocha-jvm-translator`)](06-extensible-translator.md) — three-stage IR pipeline, `jvm!` escape hatch, and registering custom `StmtRule` / `ExprRule` syntax extensions in downstream crates.

@@ -151,7 +151,7 @@ fn sanitize_symbol_part(raw: &str) -> String {
         .collect()
 }
 
-pub(crate) fn default_bridge_class(suffix: &str) -> String {
+pub fn default_bridge_class(suffix: &str) -> String {
     let pkg = std::env::var("CARGO_PKG_NAME")
         .unwrap_or_else(|_| "Plugin".to_string())
         .chars()
@@ -161,7 +161,7 @@ pub(crate) fn default_bridge_class(suffix: &str) -> String {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum FfmOption {
+pub enum FfmOption {
     Auto,
     Standard,
     Critical,
@@ -169,11 +169,11 @@ pub(crate) enum FfmOption {
     Off,
 }
 
-pub(crate) struct NativeArgs {
-    pub(crate) class: Expr,
-    pub(crate) name: Option<LitStr>,
-    pub(crate) descriptor: Option<LitStr>,
-    pub(crate) ffm: Option<(FfmOption, Span)>,
+pub struct NativeArgs {
+    pub class: Expr,
+    pub name: Option<LitStr>,
+    pub descriptor: Option<LitStr>,
+    pub ffm: Option<(FfmOption, Span)>,
 }
 
 impl Parse for NativeArgs {
@@ -233,7 +233,7 @@ impl Parse for NativeArgs {
     }
 }
 
-pub(crate) struct RegisterNativesInput {
+pub struct RegisterNativesInput {
     context: Expr,
     handlers: Punctuated<syn::Path, Token![,]>,
 }
@@ -253,7 +253,7 @@ impl Parse for RegisterNativesInput {
     }
 }
 
-pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<TokenStream2> {
+pub fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<TokenStream2> {
     validate_function(&function)?;
     let rt = crate::parse::runtime_crate();
 
@@ -650,7 +650,7 @@ pub(crate) fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<T
     Ok(expanded)
 }
 
-pub(crate) fn expand_register_natives(input: RegisterNativesInput) -> syn::Result<TokenStream2> {
+pub fn expand_register_natives(input: RegisterNativesInput) -> syn::Result<TokenStream2> {
     let rt = crate::parse::runtime_crate();
     let context = input.context;
     let mut registrations = Vec::with_capacity(input.handlers.len());

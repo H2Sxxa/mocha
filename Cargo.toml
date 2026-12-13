@@ -6,6 +6,7 @@ members = [
     "crates/mocha-bytecode",
     "crates/mocha-patch-schema",
     "crates/mocha-plugin-abi",
+    "crates/mocha-jvm-translator",
     "crates/mocha-jvm-macros",
     "crates/mocha-jvm",
     "crates/mocha-plugin-macros",
@@ -28,6 +29,7 @@ mocha-core = { version = "0.1.0", path = "crates/mocha-core" }
 mocha-bytecode = { version = "0.1.0", path = "crates/mocha-bytecode" }
 mocha-patch-schema = { version = "0.1.0", path = "crates/mocha-patch-schema" }
 mocha-plugin-abi = { version = "0.1.0", path = "crates/mocha-plugin-abi" }
+mocha-jvm-translator = { version = "0.1.0", path = "crates/mocha-jvm-translator" }
 mocha-jvm-macros = { version = "0.1.0", path = "crates/mocha-jvm-macros" }
 mocha-jvm = { version = "0.1.0", path = "crates/mocha-jvm" }
 mocha-plugin-macros = { version = "0.1.0", path = "crates/mocha-plugin-macros" }
