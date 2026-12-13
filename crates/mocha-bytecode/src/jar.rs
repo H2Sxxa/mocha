@@ -15,6 +15,8 @@ const CENTRAL_DIR_HEADER_SIG: u32 = 0x0201_4b50;
 const END_OF_CENTRAL_DIR_SIG: u32 = 0x0605_4b50;
 const METHOD_STORE: u16 = 0;
 const METHOD_DEFLATE: u16 = 8;
+const MANIFEST_PATH: &str = "META-INF/MANIFEST.MF";
+const VERSIONS_PREFIX: &str = "META-INF/versions/";
 
 /// Errors produced when reading, transforming, or writing a `.jar` archive.
 #[derive(Debug, Error)]
@@ -110,6 +112,11 @@ impl JarBuilder {
     }
 
     /// Inserts or replaces an arbitrary archive entry with an explicit [`CompressionMethod`].
+    ///
+    /// When `path` is `META-INF/MANIFEST.MF` and the archive already contains a manifest
+    /// with non-default attributes, the incoming manifest's attributes are merged on top
+    /// of the existing manifest (incoming attributes win on conflict) instead of silently
+    /// discarding previously generated attributes.
     pub fn add_entry_with_compression(
         mut self,
         path: impl Into<String>,
@@ -117,9 +124,48 @@ impl JarBuilder {
         compression: CompressionMethod,
     ) -> Self {
         let normalized = path.into().replace('\\', "/");
+        if normalized == MANIFEST_PATH {
+            return self.merge_manifest_entry(bytes, compression);
+        }
         self.entries
             .insert(normalized, JarEntry { bytes, compression });
         self
+    }
+
+    fn merge_manifest_entry(
+        mut self,
+        bytes: Vec<u8>,
+        compression: CompressionMethod,
+    ) -> Self {
+        let merged_bytes = match self.entries.get(MANIFEST_PATH) {
+            Some(existing) => match (
+                ParsedManifest::parse(&existing.bytes),
+                ParsedManifest::parse(&bytes),
+            ) {
+                (Some(mut base), Some(incoming)) if !base.is_minimal_default() => {
+                    base.merge_from(incoming);
+                    base.render()
+                }
+                _ => bytes,
+            },
+            None => bytes,
+        };
+        self.entries.insert(
+            MANIFEST_PATH.to_string(),
+            JarEntry {
+                bytes: merged_bytes,
+                compression,
+            },
+        );
+        self
+    }
+
+    /// Returns `true` if the archive contains any Multi-Release versioned entry
+    /// under `META-INF/versions/`.
+    pub fn has_versioned_entries(&self) -> bool {
+        self.entries
+            .keys()
+            .any(|path| path.starts_with(VERSIONS_PREFIX) && !path.ends_with('/'))
     }
 
     /// Compiles a [`ClassBuilder`] and inserts it at `<internal_name>.class`.
@@ -250,20 +296,41 @@ impl JarBuilder {
     /// Serializes the archive into standard `.jar` bytes.
     pub fn build_bytes(&self) -> Result<Vec<u8>, JarError> {
         let mut final_entries = self.entries.clone();
-        if !self.manifest_attrs.is_empty() || !final_entries.contains_key("META-INF/MANIFEST.MF") {
-            let mut manifest = String::from("Manifest-Version: 1.0\r\n");
+        let needs_multi_release = self.has_versioned_entries();
+        let existing_manifest = final_entries
+            .get(MANIFEST_PATH)
+            .map(|entry| entry.bytes.as_slice());
+        let existing_has_multi_release = existing_manifest
+            .and_then(ParsedManifest::parse)
+            .is_some_and(|manifest| {
+                manifest
+                    .get_attr("Multi-Release")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+            });
+
+        let must_write_manifest = existing_manifest.is_none()
+            || !self.manifest_attrs.is_empty()
+            || (needs_multi_release && !existing_has_multi_release);
+
+        if must_write_manifest {
+            let mut manifest = existing_manifest
+                .and_then(ParsedManifest::parse)
+                .unwrap_or_default();
             for (key, value) in &self.manifest_attrs {
-                manifest.push_str(key);
-                manifest.push_str(": ");
-                manifest.push_str(value);
-                manifest.push_str("\r\n");
+                manifest.set_attr(key, value);
             }
-            manifest.push_str("\r\n");
+            if needs_multi_release {
+                manifest.set_attr("Multi-Release", "true");
+            }
+            let compression = final_entries
+                .get(MANIFEST_PATH)
+                .map(|entry| entry.compression)
+                .unwrap_or(CompressionMethod::Stored);
             final_entries.insert(
-                "META-INF/MANIFEST.MF".to_string(),
+                MANIFEST_PATH.to_string(),
                 JarEntry {
-                    bytes: manifest.into_bytes(),
-                    compression: CompressionMethod::Stored,
+                    bytes: manifest.render(),
+                    compression,
                 },
             );
         }
@@ -292,11 +359,11 @@ fn write_zip_entries(entries: &BTreeMap<String, JarEntry>) -> Result<Vec<u8>, Ja
 
     // Place META-INF/MANIFEST.MF first per JAR specification convention.
     let mut ordered: Vec<(&String, &JarEntry)> = Vec::with_capacity(entries.len());
-    if let Some((k, v)) = entries.get_key_value("META-INF/MANIFEST.MF") {
+    if let Some((k, v)) = entries.get_key_value(MANIFEST_PATH) {
         ordered.push((k, v));
     }
     for (k, v) in entries {
-        if k != "META-INF/MANIFEST.MF" {
+        if k != MANIFEST_PATH {
             ordered.push((k, v));
         }
     }
@@ -485,4 +552,142 @@ fn crc32(data: &[u8]) -> u32 {
         }
     }
     !crc
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedManifest {
+    version: String,
+    attrs: Vec<(String, String)>,
+    extra_sections: Option<String>,
+}
+
+impl Default for ParsedManifest {
+    fn default() -> Self {
+        Self {
+            version: "1.0".to_string(),
+            attrs: Vec::new(),
+            extra_sections: None,
+        }
+    }
+}
+
+impl ParsedManifest {
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        let normalized = text
+            .strip_prefix('\u{feff}')
+            .unwrap_or(text)
+            .replace("\r\n", "\n")
+            .replace('\r', "\n");
+
+        let mut main_lines: Vec<String> = Vec::new();
+        let mut rest_lines: Vec<&str> = Vec::new();
+        let mut in_main = true;
+
+        for line in normalized.split('\n') {
+            if in_main {
+                if line.is_empty() {
+                    if !main_lines.is_empty() {
+                        in_main = false;
+                    }
+                } else if let Some(continuation) = line.strip_prefix(' ') {
+                    if let Some(last) = main_lines.last_mut() {
+                        last.push_str(continuation);
+                    }
+                } else {
+                    main_lines.push(line.to_string());
+                }
+            } else {
+                rest_lines.push(line);
+            }
+        }
+
+        let mut manifest = Self::default();
+        for line in main_lines {
+            let Some((raw_key, raw_value)) = line.split_once(':') else {
+                continue;
+            };
+            let key = raw_key.trim();
+            if key.is_empty() {
+                continue;
+            }
+            manifest.set_attr(key, raw_value.trim());
+        }
+
+        let start = rest_lines.iter().position(|line| !line.is_empty());
+        let end = rest_lines.iter().rposition(|line| !line.is_empty());
+        if let (Some(start), Some(end)) = (start, end) {
+            manifest.extra_sections = Some(rest_lines[start..=end].join("\r\n"));
+        }
+
+        Some(manifest)
+    }
+
+    fn is_minimal_default(&self) -> bool {
+        self.version == "1.0" && self.attrs.is_empty() && self.extra_sections.is_none()
+    }
+
+    fn get_attr(&self, key: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn set_attr(&mut self, key: &str, value: &str) {
+        if key.eq_ignore_ascii_case("Manifest-Version") {
+            self.version = value.to_string();
+            return;
+        }
+        if let Some(existing) = self
+            .attrs
+            .iter_mut()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        {
+            existing.0 = key.to_string();
+            existing.1 = value.to_string();
+        } else {
+            self.attrs.push((key.to_string(), value.to_string()));
+        }
+    }
+
+    fn merge_from(&mut self, incoming: Self) {
+        if incoming.version != "1.0" {
+            self.version = incoming.version;
+        }
+        for (key, value) in incoming.attrs {
+            self.set_attr(&key, &value);
+        }
+        if let Some(extra) = incoming.extra_sections {
+            match &mut self.extra_sections {
+                Some(existing) => {
+                    existing.push_str("\r\n\r\n");
+                    existing.push_str(&extra);
+                }
+                None => self.extra_sections = Some(extra),
+            }
+        }
+    }
+
+    fn render(&self) -> Vec<u8> {
+        let mut out = format!("Manifest-Version: {}\r\n", self.version);
+        for (key, value) in &self.attrs {
+            out.push_str(key);
+            out.push_str(": ");
+            out.push_str(value);
+            out.push_str("\r\n");
+        }
+        out.push_str("\r\n");
+        if let Some(extra) = &self.extra_sections {
+            out.push_str(extra);
+            if !extra.ends_with("\r\n\r\n") {
+                if extra.ends_with("\r\n") {
+                    out.push_str("\r\n");
+                } else {
+                    out.push_str("\r\n\r\n");
+                }
+            }
+        }
+        out.into_bytes()
+    }
 }

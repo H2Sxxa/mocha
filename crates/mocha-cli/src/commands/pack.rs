@@ -284,6 +284,10 @@ pub(crate) fn run(options: PackOptions) -> Result<(), MochaError> {
         }
     });
 
+    if jar.has_versioned_entries() {
+        jar = jar.multi_release();
+    }
+
     jar.write(&out_path).map_err(|error| {
         pb.finish_and_clear();
         MochaError::InvalidInput(format!("failed to write {}: {error}", out_path.display()))
