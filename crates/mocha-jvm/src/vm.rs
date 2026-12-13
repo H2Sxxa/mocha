@@ -81,10 +81,7 @@ impl JavaVm {
         &self,
         f: impl FnOnce(&mut NativeContext) -> Result<R, NativeError>,
     ) -> Result<R, NativeError> {
-        let guard = self.attach_current_thread()?;
-        let raw = guard.get_raw();
-        let mut ctx = unsafe { NativeContext::from_raw(raw) }
-            .ok_or_else(|| NativeError::runtime("AttachCurrentThread returned null JNIEnv"))?;
-        f(&mut ctx)
+        let mut guard = self.attach_current_thread()?;
+        NativeContext::with_env(&mut guard, f)
     }
 }
