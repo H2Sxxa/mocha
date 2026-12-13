@@ -13,7 +13,10 @@ use syn::{
     punctuated::Punctuated,
 };
 
-use crate::jvm::{JvmValType, parse_val_type, type_descriptor_tokens};
+use crate::jvm::{
+    JvmValType, parse_val_type, static_type_descriptor_lit, type_descriptor_cow_tokens,
+    type_descriptor_tokens,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BindBackendAttr {
@@ -564,6 +567,42 @@ impl JniKind {
             Self::Void => quote!(Ok(())),
         }
     }
+
+    /// Emits a zero-allocation compile-time `jni::signature::ReturnType`.
+    fn jni_return_type_tokens(self, rt: &TokenStream2) -> TokenStream2 {
+        match self {
+            Self::Bool => quote!(#rt::jni::signature::ReturnType::Primitive(#rt::jni::signature::Primitive::Boolean)),
+            Self::Byte => quote!(#rt::jni::signature::ReturnType::Primitive(#rt::jni::signature::Primitive::Byte)),
+            Self::Short => quote!(#rt::jni::signature::ReturnType::Primitive(#rt::jni::signature::Primitive::Short)),
+            Self::Char => quote!(#rt::jni::signature::ReturnType::Primitive(#rt::jni::signature::Primitive::Char)),
+            Self::Int => quote!(#rt::jni::signature::ReturnType::Primitive(#rt::jni::signature::Primitive::Int)),
+            Self::Long => quote!(#rt::jni::signature::ReturnType::Primitive(#rt::jni::signature::Primitive::Long)),
+            Self::Float => quote!(#rt::jni::signature::ReturnType::Primitive(#rt::jni::signature::Primitive::Float)),
+            Self::Double => quote!(#rt::jni::signature::ReturnType::Primitive(#rt::jni::signature::Primitive::Double)),
+            Self::Void => quote!(#rt::jni::signature::ReturnType::Primitive(#rt::jni::signature::Primitive::Void)),
+            Self::String | Self::Object => quote!(#rt::jni::signature::ReturnType::Object),
+        }
+    }
+
+    /// Emits a zero-allocation `jni::signature::JavaType` for `get_static_field_unchecked`.
+    fn jni_java_type_tokens(self, rt: &TokenStream2) -> TokenStream2 {
+        match self {
+            Self::Bool => quote!(#rt::jni::signature::JavaType::Primitive(#rt::jni::signature::Primitive::Boolean)),
+            Self::Byte => quote!(#rt::jni::signature::JavaType::Primitive(#rt::jni::signature::Primitive::Byte)),
+            Self::Short => quote!(#rt::jni::signature::JavaType::Primitive(#rt::jni::signature::Primitive::Short)),
+            Self::Char => quote!(#rt::jni::signature::JavaType::Primitive(#rt::jni::signature::Primitive::Char)),
+            Self::Int => quote!(#rt::jni::signature::JavaType::Primitive(#rt::jni::signature::Primitive::Int)),
+            Self::Long => quote!(#rt::jni::signature::JavaType::Primitive(#rt::jni::signature::Primitive::Long)),
+            Self::Float => quote!(#rt::jni::signature::JavaType::Primitive(#rt::jni::signature::Primitive::Float)),
+            Self::Double => quote!(#rt::jni::signature::JavaType::Primitive(#rt::jni::signature::Primitive::Double)),
+            Self::Void => quote!(#rt::jni::signature::JavaType::Primitive(#rt::jni::signature::Primitive::Void)),
+            // `String::new()` does not allocate on the heap; `jni` only inspects the
+            // `JavaType::Object` variant when dispatching `GetStaticObjectField`.
+            Self::String | Self::Object => {
+                quote!(#rt::jni::signature::JavaType::Object(::std::string::String::new()))
+            }
+        }
+    }
 }
 
 fn ffm_handle_tag(ty: Option<&Type>, rt: &TokenStream2) -> TokenStream2 {
@@ -621,12 +660,11 @@ fn emit_ffm_method_body(
         if #rt::upcall::is_ffm_available() {
             static __MOCHA_STUB: ::core::sync::atomic::AtomicUsize =
                 ::core::sync::atomic::AtomicUsize::new(0);
-            let __desc: ::std::string::String = #desc_expr;
-            let __addr = #rt::upcall::get_or_register_direct(
+            let __addr = #rt::upcall::get_or_register_direct_with(
                 &__MOCHA_STUB,
                 Self::CLASS_NAME,
                 #java_name,
-                &__desc,
+                || #desc_expr,
                 #rt::BindingKind::#binding_kind,
             )?;
             let __f: unsafe extern "C" fn(#(#c_param_tys),*) -> #c_ret_ty =
@@ -729,8 +767,8 @@ pub(crate) fn expand_java_binding(
                 .or(overrides.java_name)
                 .unwrap_or_else(|| rust_name.clone());
 
-            let field_desc_expr: TokenStream2 = match &overrides.descriptor {
-                Some(d) => quote!(::std::string::String::from(#d)),
+            let field_desc_cow_expr: TokenStream2 = match &overrides.descriptor {
+                Some(d) => quote!(::std::borrow::Cow::Borrowed(#d)),
                 None => {
                     if overrides.setter {
                         if param_syn_types.len() != 1 || ret_ty != JvmValType::Void {
@@ -739,7 +777,7 @@ pub(crate) fn expand_java_binding(
                                 "#[java(field, setter)] must take exactly one value parameter and return `()`",
                             ));
                         }
-                        type_descriptor_tokens(&param_syn_types[0])?
+                        type_descriptor_cow_tokens(&param_syn_types[0])?
                     } else {
                         let Some(rty) = &ret_syn_ty else {
                             return Err(syn::Error::new_spanned(
@@ -753,7 +791,17 @@ pub(crate) fn expand_java_binding(
                                 "#[java(field)] getter must take no value parameters and return a non-void type",
                             ));
                         }
-                        type_descriptor_tokens(rty)?
+                        type_descriptor_cow_tokens(rty)?
+                    }
+                }
+            };
+            let field_desc_expr: TokenStream2 = match &overrides.descriptor {
+                Some(d) => quote!(::std::string::String::from(#d)),
+                None => {
+                    if overrides.setter {
+                        type_descriptor_tokens(&param_syn_types[0])?
+                    } else {
+                        type_descriptor_tokens(ret_syn_ty.as_ref().unwrap())?
                     }
                 }
             };
@@ -842,7 +890,7 @@ pub(crate) fn expand_java_binding(
                 };
                 prewarm_calls.push(quote! {
                     {
-                        let __desc: ::std::string::String = #field_desc_expr;
+                        let __desc: ::std::borrow::Cow<'static, str> = #field_desc_cow_expr;
                         let _ = #rt::upcall::register_direct_stub(
                             Self::CLASS_NAME,
                             #field_name,
@@ -861,17 +909,15 @@ pub(crate) fn expand_java_binding(
                         quote! {
                             static FIELD_ID: #rt::CachedFieldId = #rt::CachedFieldId::new();
                             let __cls_ref = Self::jclass(&mut env)?;
-                            let __desc: ::std::string::String = #field_desc_expr;
                             #prep
-                            #rt::__private::jni_set_instance_field(&mut env, __cls_ref, &FIELD_ID, obj.raw(), #field_name, &__desc, #jval)
+                            #rt::__private::jni_set_instance_field(&mut env, __cls_ref, &FIELD_ID, obj.raw(), Self::CLASS_NAME, #field_name, || #field_desc_cow_expr, #jval)
                         }
                     } else {
                         quote! {
                             static FIELD_ID: #rt::CachedFieldId = #rt::CachedFieldId::new();
                             let __cls_ref = Self::jclass(&mut env)?;
-                            let __desc: ::std::string::String = #field_desc_expr;
                             #prep
-                            #rt::__private::jni_set_static_field(&mut env, __cls_ref, &FIELD_ID, #field_name, &__desc, #jval)
+                            #rt::__private::jni_set_static_field(&mut env, __cls_ref, &FIELD_ID, #field_name, || #field_desc_cow_expr, #jval)
                         }
                     };
                     let body = emit_ffm_method_body(
@@ -879,7 +925,7 @@ pub(crate) fn expand_java_binding(
                         strict_ffm,
                         &field_name,
                         kind_ident,
-                        &field_desc_expr,
+                        &field_desc_cow_expr,
                         is_instance,
                         &[val_kind],
                         std::slice::from_ref(&val_ident),
@@ -911,20 +957,20 @@ pub(crate) fn expand_java_binding(
                 } else {
                     let ret_out = ret_jni_kind.ffm_rust_ty(ret_syn_ty.as_ref(), &rt)?;
                     let extract = ret_jni_kind.ffm_extract_jni_return(&rt);
+                    let ret_ty_tok = ret_jni_kind.jni_return_type_tokens(&rt);
+                    let java_ty_tok = ret_jni_kind.jni_java_type_tokens(&rt);
                     let jni_fallback = if is_instance {
                         quote! {
                             static FIELD_ID: #rt::CachedFieldId = #rt::CachedFieldId::new();
                             let __cls_ref = Self::jclass(&mut env)?;
-                            let __desc: ::std::string::String = #field_desc_expr;
-                            let __mocha_val = #rt::__private::jni_get_instance_field(&mut env, __cls_ref, &FIELD_ID, obj.raw(), #field_name, &__desc)?;
+                            let __mocha_val = #rt::__private::jni_get_instance_field(&mut env, __cls_ref, &FIELD_ID, obj.raw(), Self::CLASS_NAME, #field_name, || #field_desc_cow_expr, #ret_ty_tok)?;
                             #extract
                         }
                     } else {
                         quote! {
                             static FIELD_ID: #rt::CachedFieldId = #rt::CachedFieldId::new();
                             let __cls_ref = Self::jclass(&mut env)?;
-                            let __desc: ::std::string::String = #field_desc_expr;
-                            let __mocha_val = #rt::__private::jni_get_static_field(&mut env, __cls_ref, &FIELD_ID, #field_name, &__desc)?;
+                            let __mocha_val = #rt::__private::jni_get_static_field(&mut env, __cls_ref, &FIELD_ID, #field_name, || #field_desc_cow_expr, #java_ty_tok)?;
                             #extract
                         }
                     };
@@ -933,7 +979,7 @@ pub(crate) fn expand_java_binding(
                         strict_ffm,
                         &field_name,
                         kind_ident,
-                        &field_desc_expr,
+                        &field_desc_cow_expr,
                         is_instance,
                         &[],
                         &[],
@@ -968,6 +1014,10 @@ pub(crate) fn expand_java_binding(
                 let (prep, jval) = val_kind.arg_to_jvalue(&rt, &val_ident, 0);
                 if is_instance {
                     jni_methods.push(quote! {
+                        /// Sets this Java instance field.
+                        ///
+                        /// The caller must pass an `obj` that is an instance of `Self::CLASS_NAME`
+                        /// (verified via `debug_assert!` in debug builds).
                         #[allow(dead_code, non_snake_case)]
                         pub fn #fn_ident(
                             env: &mut #rt::jni::JNIEnv<'_>,
@@ -977,10 +1027,10 @@ pub(crate) fn expand_java_binding(
                             static FIELD_ID: #rt::__private::CachedFieldId = #rt::__private::CachedFieldId::new();
                             let __cls_ref = Self::jclass(env)?;
                             let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
-                            let __desc: ::std::string::String = #field_desc_expr;
-                            let __fid = FIELD_ID.get_instance(env, __cls, #field_name, &__desc)?;
+                            let __fid = FIELD_ID.get_instance_with(env, __cls, #field_name, || #field_desc_cow_expr)?;
+                            #rt::__private::debug_check_receiver(env, __cls, obj, Self::CLASS_NAME, #field_name);
                             #prep
-                            // SAFETY: `__fid` was resolved from `Self::CLASS_NAME` with exact descriptor `__desc`.
+                            // SAFETY: `__fid` was resolved from `Self::CLASS_NAME` with exact descriptor.
                             unsafe {
                                 env.set_field_unchecked(obj, __fid, #jval)?;
                             }
@@ -997,8 +1047,7 @@ pub(crate) fn expand_java_binding(
                             static FIELD_ID: #rt::__private::CachedFieldId = #rt::__private::CachedFieldId::new();
                             let __cls_ref = Self::jclass(env)?;
                             let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
-                            let __desc: ::std::string::String = #field_desc_expr;
-                            let __fid = FIELD_ID.get_static(env, __cls, #field_name, &__desc)?;
+                            let __fid = FIELD_ID.get_static_with(env, __cls, #field_name, || #field_desc_cow_expr)?;
                             #prep
                             unsafe {
                                 env.set_static_field(__cls, __fid, #jval)?;
@@ -1010,6 +1059,8 @@ pub(crate) fn expand_java_binding(
             } else {
                 let ret_out = ret_jni_kind.return_ty(&rt);
                 let extract = ret_jni_kind.extract_return(&rt);
+                let ret_ty_tok = ret_jni_kind.jni_return_type_tokens(&rt);
+                let java_ty_tok = ret_jni_kind.jni_java_type_tokens(&rt);
                 let lt = if ret_jni_kind.needs_local_lifetime() {
                     quote!(<'local>)
                 } else {
@@ -1022,6 +1073,10 @@ pub(crate) fn expand_java_binding(
                 };
                 if is_instance {
                     jni_methods.push(quote! {
+                        /// Reads this Java instance field.
+                        ///
+                        /// The caller must pass an `obj` that is an instance of `Self::CLASS_NAME`
+                        /// (verified via `debug_assert!` in debug builds).
                         #[allow(dead_code, non_snake_case)]
                         pub fn #fn_ident #lt(
                             env: &mut #rt::jni::JNIEnv<#env_lt>,
@@ -1030,11 +1085,10 @@ pub(crate) fn expand_java_binding(
                             static FIELD_ID: #rt::__private::CachedFieldId = #rt::__private::CachedFieldId::new();
                             let __cls_ref = Self::jclass(env)?;
                             let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
-                            let __desc: ::std::string::String = #field_desc_expr;
-                            let __fid = FIELD_ID.get_instance(env, __cls, #field_name, &__desc)?;
-                            let __ret_ty = #rt::__private::jni_ret_type(&__desc);
-                            // SAFETY: `__fid` and `__ret_ty` match the declaring class field descriptor.
-                            let __mocha_val = unsafe { env.get_field_unchecked(obj, __fid, __ret_ty)? };
+                            let __fid = FIELD_ID.get_instance_with(env, __cls, #field_name, || #field_desc_cow_expr)?;
+                            #rt::__private::debug_check_receiver(env, __cls, obj, Self::CLASS_NAME, #field_name);
+                            // SAFETY: `__fid` and return type match the declaring class field descriptor.
+                            let __mocha_val = unsafe { env.get_field_unchecked(obj, __fid, #ret_ty_tok)? };
                             #extract
                         }
                     });
@@ -1047,11 +1101,8 @@ pub(crate) fn expand_java_binding(
                             static FIELD_ID: #rt::__private::CachedFieldId = #rt::__private::CachedFieldId::new();
                             let __cls_ref = Self::jclass(env)?;
                             let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
-                            let __desc: ::std::string::String = #field_desc_expr;
-                            let __fid = FIELD_ID.get_static(env, __cls, #field_name, &__desc)?;
-                            let __java_ty = <#rt::jni::signature::JavaType as ::core::str::FromStr>::from_str(&__desc)
-                                .map_err(|e| #rt::NativeError::runtime(::std::format!("invalid field descriptor {__desc}: {e}")))?;
-                            let __mocha_val = env.get_static_field_unchecked(__cls, __fid, __java_ty)?;
+                            let __fid = FIELD_ID.get_static_with(env, __cls, #field_name, || #field_desc_cow_expr)?;
+                            let __mocha_val = env.get_static_field_unchecked(__cls, __fid, #java_ty_tok)?;
                             #extract
                         }
                     });
@@ -1096,6 +1147,38 @@ pub(crate) fn expand_java_binding(
             }),
         };
 
+        // Zero-allocation `Cow<'static, str>` method descriptor for runtime caches:
+        // uses a compile-time `&'static str` literal when all parameter/return types
+        // are statically known, and only allocates on cache miss otherwise.
+        let descriptor_cow_expr: TokenStream2 = match &overrides.descriptor {
+            Some(d) => quote!(::std::borrow::Cow::Borrowed(#d)),
+            None => {
+                let static_params: Option<Vec<&'static str>> = param_syn_types
+                    .iter()
+                    .map(static_type_descriptor_lit)
+                    .collect();
+                let static_ret: Option<&'static str> = if overrides.ctor {
+                    Some("V")
+                } else {
+                    match &ret_syn_ty {
+                        None => Some("V"),
+                        Some(ty) => static_type_descriptor_lit(ty),
+                    }
+                };
+                if let (Some(ps), Some(rs)) = (static_params, static_ret) {
+                    let mut full = String::from("(");
+                    for p in ps {
+                        full.push_str(p);
+                    }
+                    full.push(')');
+                    full.push_str(rs);
+                    quote!(::std::borrow::Cow::Borrowed(#full))
+                } else {
+                    quote!(::std::borrow::Cow::Owned(#descriptor_expr))
+                }
+            }
+        };
+
         // -------------------------------------------------------------------
         // 2. Constructor (`#[java(ctor)]`)
         // -------------------------------------------------------------------
@@ -1104,7 +1187,7 @@ pub(crate) fn expand_java_binding(
                 has_ffm_methods = true;
                 prewarm_calls.push(quote! {
                     {
-                        let __desc: ::std::string::String = #descriptor_expr;
+                        let __desc: ::std::borrow::Cow<'static, str> = #descriptor_cow_expr;
                         let _ = #rt::upcall::register_direct_stub(
                             Self::CLASS_NAME,
                             "<init>",
@@ -1133,17 +1216,16 @@ pub(crate) fn expand_java_binding(
                 let jni_fallback = quote! {
                     static CTOR_ID: #rt::CachedMethodId = #rt::CachedMethodId::new();
                     let __cls_ref = Self::jclass(&mut env)?;
-                    let __desc: ::std::string::String = #descriptor_expr;
                     #(#jni_preps)*
                     let __args = [#(#jni_jvals),*];
-                    #rt::__private::jni_new_object_handle(&mut env, __cls_ref, &CTOR_ID, &__desc, &__args)
+                    #rt::__private::jni_new_object_handle(&mut env, __cls_ref, &CTOR_ID, || #descriptor_cow_expr, &__args)
                 };
                 let body = emit_ffm_method_body(
                     &rt,
                     strict_ffm,
                     "<init>",
                     quote!(Constructor),
-                    &descriptor_expr,
+                    &descriptor_cow_expr,
                     false,
                     &ffm_param_kinds,
                     &ffm_param_idents,
@@ -1183,11 +1265,10 @@ pub(crate) fn expand_java_binding(
                     static CTOR_ID: #rt::__private::CachedMethodId = #rt::__private::CachedMethodId::new();
                     let __cls_ref = Self::jclass(env)?;
                     let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
-                    let __desc: ::std::string::String = #descriptor_expr;
-                    let __mid = CTOR_ID.get_instance(env, __cls, "<init>", &__desc)?;
+                    let __mid = CTOR_ID.get_instance_with(env, __cls, "<init>", || #descriptor_cow_expr)?;
                     #(#jni_preps)*
                     let __args = [#(#jni_jvals),*];
-                    // SAFETY: `__mid` is `<init>` on `Self::CLASS_NAME` matching `__desc`.
+                    // SAFETY: `__mid` is `<init>` on `Self::CLASS_NAME` matching descriptor.
                     Ok(unsafe { env.new_object_unchecked(__cls, __mid, &__args)? })
                 }
             });
@@ -1259,7 +1340,7 @@ pub(crate) fn expand_java_binding(
             };
             prewarm_calls.push(quote! {
                 {
-                    let __desc: ::std::string::String = #descriptor_expr;
+                    let __desc: ::std::borrow::Cow<'static, str> = #descriptor_cow_expr;
                     let _ = #rt::upcall::register_direct_stub(
                         Self::CLASS_NAME,
                         #java_name,
@@ -1287,31 +1368,23 @@ pub(crate) fn expand_java_binding(
             }
             let ret_out = ret_jni_kind.ffm_rust_ty(ret_syn_ty.as_ref(), &rt)?;
             let extract = ret_jni_kind.ffm_extract_jni_return(&rt);
-            let ret_desc_for_jni: TokenStream2 = match &overrides.descriptor {
-                Some(d) => {
-                    let after_paren = d.rsplit(')').next().unwrap_or("V");
-                    quote!(#after_paren)
-                }
-                None => quote!(&{ let __r: ::std::string::String = #ret_desc_token; __r }),
-            };
+            let ret_ty_tok = ret_jni_kind.jni_return_type_tokens(&rt);
             let jni_fallback = if is_instance {
                 quote! {
                     static METHOD_ID: #rt::CachedMethodId = #rt::CachedMethodId::new();
                     let __cls_ref = Self::jclass(&mut env)?;
-                    let __desc: ::std::string::String = #descriptor_expr;
                     #(#jni_preps)*
                     let __args = [#(#jni_jvals),*];
-                    let __mocha_val = #rt::__private::jni_call_instance(&mut env, __cls_ref, &METHOD_ID, obj.raw(), #java_name, &__desc, #ret_desc_for_jni, &__args)?;
+                    let __mocha_val = #rt::__private::jni_call_instance(&mut env, __cls_ref, &METHOD_ID, obj.raw(), #java_name, || #descriptor_cow_expr, #ret_ty_tok, &__args)?;
                     #extract
                 }
             } else {
                 quote! {
                     static METHOD_ID: #rt::CachedMethodId = #rt::CachedMethodId::new();
                     let __cls_ref = Self::jclass(&mut env)?;
-                    let __desc: ::std::string::String = #descriptor_expr;
                     #(#jni_preps)*
                     let __args = [#(#jni_jvals),*];
-                    let __mocha_val = #rt::__private::jni_call_static(&mut env, __cls_ref, &METHOD_ID, #java_name, &__desc, #ret_desc_for_jni, &__args)?;
+                    let __mocha_val = #rt::__private::jni_call_static(&mut env, __cls_ref, &METHOD_ID, #java_name, || #descriptor_cow_expr, #ret_ty_tok, &__args)?;
                     #extract
                 }
             };
@@ -1320,7 +1393,7 @@ pub(crate) fn expand_java_binding(
                 strict_ffm,
                 &java_name,
                 kind_ident,
-                &descriptor_expr,
+                &descriptor_cow_expr,
                 is_instance,
                 &ffm_param_kinds,
                 &ffm_param_idents,
@@ -1377,13 +1450,7 @@ pub(crate) fn expand_java_binding(
         } else {
             quote!('_)
         };
-        let ret_desc_for_jni: TokenStream2 = match &overrides.descriptor {
-            Some(d) => {
-                let after_paren = d.rsplit(')').next().unwrap_or("V");
-                quote!(#after_paren)
-            }
-            None => quote!(&{ let __r: ::std::string::String = #ret_desc_token; __r }),
-        };
+        let ret_ty_tok = ret_jni_kind.jni_return_type_tokens(&rt);
 
         if is_instance {
             jni_methods.push(quote! {
@@ -1396,13 +1463,11 @@ pub(crate) fn expand_java_binding(
                     static METHOD_ID: #rt::__private::CachedMethodId = #rt::__private::CachedMethodId::new();
                     let __cls_ref = Self::jclass(env)?;
                     let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
-                    let __desc: ::std::string::String = #descriptor_expr;
-                    let __mid = METHOD_ID.get_instance(env, __cls, #java_name, &__desc)?;
-                    let __ret_ty = #rt::__private::jni_ret_type(#ret_desc_for_jni);
+                    let __mid = METHOD_ID.get_instance_with(env, __cls, #java_name, || #descriptor_cow_expr)?;
                     #(#jni_preps)*
                     let __args = [#(#jni_jvals),*];
-                    // SAFETY: `__mid` and `__ret_ty` match `Self::CLASS_NAME` method `#java_name` with `#__desc`.
-                    let __mocha_val = unsafe { env.call_method_unchecked(obj, __mid, __ret_ty, &__args)? };
+                    // SAFETY: `__mid` and return type match `Self::CLASS_NAME` method `#java_name`.
+                    let __mocha_val = unsafe { env.call_method_unchecked(obj, __mid, #ret_ty_tok, &__args)? };
                     #extract
                 }
             });
@@ -1416,13 +1481,11 @@ pub(crate) fn expand_java_binding(
                     static METHOD_ID: #rt::__private::CachedMethodId = #rt::__private::CachedMethodId::new();
                     let __cls_ref = Self::jclass(env)?;
                     let __cls: &#rt::jni::objects::JClass<'_> = __cls_ref.as_obj().into();
-                    let __desc: ::std::string::String = #descriptor_expr;
-                    let __mid = METHOD_ID.get_static(env, __cls, #java_name, &__desc)?;
-                    let __ret_ty = #rt::__private::jni_ret_type(#ret_desc_for_jni);
+                    let __mid = METHOD_ID.get_static_with(env, __cls, #java_name, || #descriptor_cow_expr)?;
                     #(#jni_preps)*
                     let __args = [#(#jni_jvals),*];
-                    // SAFETY: `__mid` and `__ret_ty` match `Self::CLASS_NAME` static method `#java_name` with `#__desc`.
-                    let __mocha_val = unsafe { env.call_static_method_unchecked(__cls, __mid, __ret_ty, &__args)? };
+                    // SAFETY: `__mid` and return type match `Self::CLASS_NAME` static method `#java_name`.
+                    let __mocha_val = unsafe { env.call_static_method_unchecked(__cls, __mid, #ret_ty_tok, &__args)? };
                     #extract
                 }
             });

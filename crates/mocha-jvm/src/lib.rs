@@ -35,6 +35,7 @@ mod pack;
 mod registrar;
 mod registry;
 mod shared;
+pub mod txn;
 pub mod upcall;
 mod vm;
 
@@ -42,6 +43,7 @@ pub use cache::{CachedClass, CachedFieldId, CachedMethodId, IdentityCache};
 pub use context::NativeContext;
 pub use error::NativeError;
 pub use handle::{HandleScope, JvmHandle};
+pub use txn::{TXN_REPLAY_DESCRIPTOR, TxnContext, TxnEncoder, TxnStats};
 pub use upcall::{BindingBackend, BindingDescriptor, BindingKind};
 pub use vm::JavaVm;
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
@@ -56,9 +58,58 @@ pub use jvm::{
     with_direct_buffer, with_direct_buffer_mut, with_two_arrays_critical,
 };
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
-pub use ffm::{build_ffm_binder_class, ffm_binder_class_name};
+pub use ffm::{build_ffm_binder_base_stub_class, build_ffm_binder_class, ffm_binder_class_name};
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
-pub use ffm_upcall::{build_ffm_upcall_runtime_class, ffm_upcall_runtime_class_name};
+pub use ffm_upcall::{
+    build_ffm_upcall_runtime_base_stub_class, build_ffm_upcall_runtime_class,
+    ffm_upcall_runtime_class_name,
+};
+
+/// Disassembles compiled `.class` bytes with `javap -c -p` for bytecode
+/// inspection and snapshot tests (M5).
+///
+/// Writes `class_bytes` to a temporary file and invokes `javap -c -p` on `PATH`.
+#[cfg(all(feature = "pack", not(mocha_runtime)))]
+pub fn javap_disassemble(class_bytes: &[u8]) -> std::io::Result<String> {
+    let tmp = std::env::temp_dir().join(format!(
+        "mocha_javap_{}_{}.class",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::write(&tmp, class_bytes)?;
+    let output = std::process::Command::new("javap")
+        .args(["-c", "-p"])
+        .arg(&tmp)
+        .output();
+    let _ = std::fs::remove_file(&tmp);
+    let output = output?;
+    if !output.status.success() {
+        return Err(std::io::Error::other(format!(
+            "javap failed (status {}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Clears any pending JNI exception on `env` and returns `Ok(false)` (M7).
+///
+/// Project convention for optional fast paths: if an optional fast path fails
+/// with a Java exception, clear the pending exception via this helper and fall
+/// back cleanly without leaking an uncaught exception back to Java.
+#[inline]
+pub fn clear_pending_exception_for_fallback(env: &mut jni::JNIEnv<'_>) -> bool {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+        true
+    } else {
+        false
+    }
+}
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub use loader::{build_native_loader_class, emit_native_loader_call, native_loader_class_name};
 pub use onload::{JniRegistrar, run_jni_onload};
@@ -91,7 +142,7 @@ pub use jni;
 pub use mocha_bytecode::{self, CompressionMethod, JarBuilder, JarError};
 pub use mocha_jvm_macros::{
     inject_hooks, mocha_annotation, mocha_bind, mocha_class, mocha_fn, mocha_inject,
-    mocha_jvm_inject, mocha_native, mocha_shared, register_injects, register_natives,
+    mocha_jvm_inject, mocha_native, mocha_shared, mocha_txn, register_injects, register_natives,
 };
 
 /// Expands its tokens only when `mocha-jvm` is compiled with build-time
@@ -179,49 +230,50 @@ pub mod __private {
             })
     }
 
-    pub fn jni_call_instance<'local>(
+    #[inline]
+    pub fn jni_call_instance<'local, S: AsRef<str>>(
         env: &mut JNIEnv<'local>,
         cls_ref: &GlobalRef,
         cache: &CachedMethodId,
         receiver_handle: u64,
         name: &str,
-        desc: &str,
-        ret_desc: &str,
+        desc: impl FnOnce() -> S,
+        ret_ty: ReturnType,
         args: &[jvalue],
     ) -> Result<JValueOwned<'local>, NativeError> {
         let self_ref = jni_resolve_receiver(receiver_handle)?;
         let cls: &JClass<'_> = cls_ref.as_obj().into();
-        let mid = cache.get_instance(env, cls, name, desc)?;
-        let ret_ty = jni_ret_type(ret_desc);
+        let mid = cache.get_instance_with(env, cls, name, desc)?;
         unsafe { env.call_method_unchecked(self_ref.as_obj(), mid, ret_ty, args) }
             .map_err(|e| take_jni_exception(env, e))
     }
 
-    pub fn jni_call_static<'local>(
+    #[inline]
+    pub fn jni_call_static<'local, S: AsRef<str>>(
         env: &mut JNIEnv<'local>,
         cls_ref: &GlobalRef,
         cache: &CachedMethodId,
         name: &str,
-        desc: &str,
-        ret_desc: &str,
+        desc: impl FnOnce() -> S,
+        ret_ty: ReturnType,
         args: &[jvalue],
     ) -> Result<JValueOwned<'local>, NativeError> {
         let cls: &JClass<'_> = cls_ref.as_obj().into();
-        let mid = cache.get_static(env, cls, name, desc)?;
-        let ret_ty = jni_ret_type(ret_desc);
+        let mid = cache.get_static_with(env, cls, name, desc)?;
         unsafe { env.call_static_method_unchecked(cls, mid, ret_ty, args) }
             .map_err(|e| take_jni_exception(env, e))
     }
 
-    pub fn jni_new_object_handle<T>(
+    #[inline]
+    pub fn jni_new_object_handle<T, S: AsRef<str>>(
         env: &mut JNIEnv<'_>,
         cls_ref: &GlobalRef,
         cache: &CachedMethodId,
-        desc: &str,
+        desc: impl FnOnce() -> S,
         args: &[jvalue],
     ) -> Result<JvmHandle<T>, NativeError> {
         let cls: &JClass<'_> = cls_ref.as_obj().into();
-        let mid = cache.get_instance(env, cls, "<init>", desc)?;
+        let mid = cache.get_instance_with(env, cls, "<init>", desc)?;
         let obj = unsafe { env.new_object_unchecked(cls, mid, args) }
             .map_err(|e| take_jni_exception(env, e))?;
         if obj.is_null() {
@@ -231,64 +283,96 @@ pub mod __private {
         }
     }
 
-    pub fn jni_get_instance_field<'local>(
+    /// Debug-only runtime receiver type guard before `get_field_unchecked` /
+    /// `set_field_unchecked`. Zero cost in release builds.
+    #[inline]
+    pub fn debug_check_receiver(
+        env: &mut JNIEnv<'_>,
+        cls: &JClass<'_>,
+        obj: &jni::objects::JObject<'_>,
+        class_name: &str,
+        member_name: &str,
+    ) {
+        #[cfg(debug_assertions)]
+        {
+            if !obj.is_null() {
+                let ok = env.is_instance_of(obj, cls).unwrap_or(false);
+                debug_assert!(
+                    ok,
+                    "mocha_bind receiver type mismatch for `{class_name}.{member_name}`: object is not an instance of `{class_name}`"
+                );
+            }
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            let _ = (env, cls, obj, class_name, member_name);
+        }
+    }
+
+    #[inline]
+    pub fn jni_get_instance_field<'local, S: AsRef<str>>(
         env: &mut JNIEnv<'local>,
         cls_ref: &GlobalRef,
         cache: &CachedFieldId,
         receiver_handle: u64,
+        class_name: &str,
         name: &str,
-        desc: &str,
+        desc: impl FnOnce() -> S,
+        ret_ty: ReturnType,
     ) -> Result<JValueOwned<'local>, NativeError> {
         let self_ref = jni_resolve_receiver(receiver_handle)?;
         let cls: &JClass<'_> = cls_ref.as_obj().into();
-        let fid = cache.get_instance(env, cls, name, desc)?;
-        let ret_ty = jni_ret_type(desc);
+        let fid = cache.get_instance_with(env, cls, name, desc)?;
+        debug_check_receiver(env, cls, self_ref.as_obj(), class_name, name);
         env.get_field_unchecked(self_ref.as_obj(), fid, ret_ty)
             .map_err(|e| take_jni_exception(env, e))
     }
 
-    pub fn jni_set_instance_field(
+    #[inline]
+    pub fn jni_set_instance_field<S: AsRef<str>>(
         env: &mut JNIEnv<'_>,
         cls_ref: &GlobalRef,
         cache: &CachedFieldId,
         receiver_handle: u64,
+        class_name: &str,
         name: &str,
-        desc: &str,
+        desc: impl FnOnce() -> S,
         val: JValue<'_, '_>,
     ) -> Result<(), NativeError> {
         let self_ref = jni_resolve_receiver(receiver_handle)?;
         let cls: &JClass<'_> = cls_ref.as_obj().into();
-        let fid = cache.get_instance(env, cls, name, desc)?;
+        let fid = cache.get_instance_with(env, cls, name, desc)?;
+        debug_check_receiver(env, cls, self_ref.as_obj(), class_name, name);
         env.set_field_unchecked(self_ref.as_obj(), fid, val)
             .map_err(|e| take_jni_exception(env, e))
     }
 
-    pub fn jni_get_static_field<'local>(
+    #[inline]
+    pub fn jni_get_static_field<'local, S: AsRef<str>>(
         env: &mut JNIEnv<'local>,
         cls_ref: &GlobalRef,
         cache: &CachedFieldId,
         name: &str,
-        desc: &str,
+        desc: impl FnOnce() -> S,
+        java_ty: JavaType,
     ) -> Result<JValueOwned<'local>, NativeError> {
         let cls: &JClass<'_> = cls_ref.as_obj().into();
-        let fid = cache.get_static(env, cls, name, desc)?;
-        let java_ty = desc
-            .parse::<JavaType>()
-            .map_err(|e| NativeError::runtime(format!("invalid field descriptor {desc}: {e}")))?;
+        let fid = cache.get_static_with(env, cls, name, desc)?;
         env.get_static_field_unchecked(cls, fid, java_ty)
             .map_err(|e| take_jni_exception(env, e))
     }
 
-    pub fn jni_set_static_field(
+    #[inline]
+    pub fn jni_set_static_field<S: AsRef<str>>(
         env: &mut JNIEnv<'_>,
         cls_ref: &GlobalRef,
         cache: &CachedFieldId,
         name: &str,
-        desc: &str,
+        desc: impl FnOnce() -> S,
         val: JValue<'_, '_>,
     ) -> Result<(), NativeError> {
         let cls: &JClass<'_> = cls_ref.as_obj().into();
-        let fid = cache.get_static(env, cls, name, desc)?;
+        let fid = cache.get_static_with(env, cls, name, desc)?;
         env.set_static_field(cls, fid, val)
             .map_err(|e| take_jni_exception(env, e))
     }

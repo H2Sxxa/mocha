@@ -2283,6 +2283,21 @@ fn build_init(owner: &str) -> CodeBuilder {
     c
 }
 
+/// Builds the Java 8–21 base Multi-Release stub for `FfmUpcallRuntime`
+/// (classfile 52, zero references to `java.lang.foreign`).
+///
+/// `init(String)` is a no-op on Java 8–21 so native code transparently uses the
+/// JNI fallback, while Java 22+ loads the full FFM upcall runtime from
+/// `META-INF/versions/22/...`.
+pub fn build_ffm_upcall_runtime_base_stub_class(library_name: &str) -> ClassBuilder {
+    let internal_name = ffm_upcall_runtime_class_name(library_name);
+    let mut init = CodeBuilder::new();
+    init.return_void();
+    ClassBuilder::new(&internal_name).method(
+        MethodSpec::public_static("init", "(Ljava/lang/String;)V").code(init),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

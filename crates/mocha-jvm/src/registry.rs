@@ -159,10 +159,12 @@ pub fn build_auto_jar(mut jar: JvmJarBuilder, lib_name: &str) -> Result<JvmJarBu
     if need_loader && let Some(lib) = lib_opt {
         jar = jar.add_class(crate::loader::build_native_loader_class(lib))?;
         if has_any_natives() {
-            jar = jar.add_class(crate::ffm::build_ffm_binder_class(lib))?;
+            jar = jar
+                .add_class(crate::ffm::build_ffm_binder_base_stub_class(lib))?
+                .add_versioned_class(22, crate::ffm::build_ffm_binder_class(lib))?;
         }
         if has_any_upcalls() {
-            jar = jar.add_class(crate::ffm_upcall::build_ffm_upcall_runtime_class(lib))?;
+            jar = jar.add_ffm_upcall_runtime(lib)?;
         }
     }
     for bridge in manifest.build_bridge_classes(lib_opt) {

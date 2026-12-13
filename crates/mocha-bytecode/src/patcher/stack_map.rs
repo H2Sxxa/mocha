@@ -2,7 +2,6 @@
 
 use ristretto_classfile::{
     JavaStr, JavaString,
-    attributes::Attribute,
     verifiers::{
         bytecode::compute_stack_map,
         context::{MemberAccess, VerificationContext},
@@ -38,28 +37,7 @@ impl ClassPatcher {
             (HierarchySource::Shared(_), None) => return Err(BuildError::HierarchyLock),
         };
         let context = PatchVerificationContext::new(hierarchy);
-        let frames = compute_stack_map(&mut self.class, method_index, &context)?;
-        let class_name = self.class.class_name()?.to_string();
-        let Some(method) = self.class.methods.get_mut(method_index) else {
-            return Err(BuildError::MethodNotFound {
-                class: class_name,
-                method: method_index.to_string(),
-                descriptor: String::new(),
-            });
-        };
-        let Some(Attribute::Code { attributes, .. }) = method
-            .attributes
-            .iter_mut()
-            .find(|attribute| matches!(attribute, Attribute::Code { .. }))
-        else {
-            return Err(BuildError::MissingCode(method_index.to_string()));
-        };
-
-        attributes.retain(|attribute| !matches!(attribute, Attribute::StackMapTable { .. }));
-        if !frames.is_empty() {
-            let name_index = self.class.constant_pool.add_utf8("StackMapTable")?;
-            attributes.push(Attribute::StackMapTable { name_index, frames });
-        }
+        compute_stack_map(&mut self.class, method_index, &context)?;
         Ok(())
     }
 }

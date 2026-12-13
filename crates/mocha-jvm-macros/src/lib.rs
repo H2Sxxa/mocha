@@ -5,6 +5,7 @@ mod jvm;
 mod native;
 mod parse;
 mod shared;
+mod txn;
 
 use proc_macro::TokenStream;
 use syn::{ItemFn, ItemMod, ItemStruct, ItemTrait, parse_macro_input};
@@ -122,6 +123,19 @@ pub fn mocha_shared(attribute: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attribute as shared::SharedArgs);
     let item = parse_macro_input!(item as ItemStruct);
     match shared::expand_shared(args, item) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Declares a typed call transaction (`#[mocha_txn(class = "...", receiver = ...)]`)
+/// that records adjacent `void` JVM calls on a single receiver and replays them
+/// across one JNI boundary via generated JVM bytecode (`replay(Object, Object[], int[], int)`).
+#[proc_macro_attribute]
+pub fn mocha_txn(attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(attribute as txn::TxnArgs);
+    let item = parse_macro_input!(item as ItemTrait);
+    match txn::expand_txn(args, item) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }

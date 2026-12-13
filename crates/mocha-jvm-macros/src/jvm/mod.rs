@@ -14,7 +14,10 @@ use syn::{
 
 use native_block::LiftedNatives;
 use translator::{Binding, SiblingMethod, Translator};
-pub(crate) use types::{JvmValType, parse_val_type, type_descriptor_tokens};
+pub(crate) use types::{
+    JvmValType, parse_val_type, static_type_descriptor_lit, type_descriptor_cow_tokens,
+    type_descriptor_tokens,
+};
 
 enum ClassRef {
     Literal(LitStr),
@@ -485,6 +488,7 @@ pub(crate) fn expand_jvm_class(args: JvmClassArgs, mut module: ItemMod) -> syn::
                     #[allow(unused_imports)]
                     use super::*;
                     #rt::mocha_bytecode::ClassBuilder::new(self::CLASS_NAME)
+                        .source_file(::core::file!())
                         #super_call
                         #(#interface_calls)*
                         #(#class_annotations)*
@@ -612,12 +616,14 @@ fn expand_jvm_fn_with_siblings(
         } else {
             let slot = next_local;
             let desc_tok = type_descriptor_tokens(&pat_type.ty)?;
+            let array_elem = types::extract_array_elem_kind(&pat_type.ty)?;
             jvm_arg_types.push((slot, ty, desc_tok));
             bindings.insert(
                 param_name,
                 Binding::JvmArg {
                     index: jvm_arg_index,
                     ty,
+                    array_elem,
                 },
             );
             jvm_arg_index += 1;

@@ -32,11 +32,11 @@ impl<'a> Translator<'a> {
                         Ok(JvmValType::Ref)
                     }
                     name => match self.bindings.get(name).cloned() {
-                        Some(Binding::JvmArg { index, ty }) => {
+                        Some(Binding::JvmArg { index, ty, .. }) => {
                             self.ops.push(quote! { __code.load_arg(#index); });
                             Ok(ty)
                         }
-                        Some(Binding::JvmLocal { slot, ty }) => {
+                        Some(Binding::JvmLocal { slot, ty, .. }) => {
                             let kind = ty.local_kind_tokens().expect("stored local is non-void");
                             self.ops.push(quote! { __code.load_local(#kind, #slot); });
                             Ok(ty)

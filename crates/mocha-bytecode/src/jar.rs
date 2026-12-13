@@ -93,6 +93,11 @@ impl JarBuilder {
         self
     }
 
+    /// Marks this JAR as a Multi-Release JAR (`Multi-Release: true` in `META-INF/MANIFEST.MF`).
+    pub fn multi_release(self) -> Self {
+        self.manifest_attr("Multi-Release", "true")
+    }
+
     /// Inserts or replaces an arbitrary archive entry (forward-slash relative path)
     /// using [`CompressionMethod::Stored`].
     pub fn add_entry(self, path: impl Into<String>, bytes: Vec<u8>) -> Self {
@@ -129,6 +134,51 @@ impl JarBuilder {
             },
         );
         Ok(self)
+    }
+
+    /// Compiles a [`ClassBuilder`] and inserts it into a Multi-Release JAR entry at
+    /// `META-INF/versions/<java_version>/<internal_name>.class`, automatically setting
+    /// `Multi-Release: true` in `META-INF/MANIFEST.MF`.
+    pub fn add_versioned_class(
+        mut self,
+        java_version: u16,
+        class: ClassBuilder,
+    ) -> Result<Self, JarError> {
+        let internal_name = class.name().replace('.', "/");
+        let bytes = class.build()?;
+        self = self.multi_release();
+        self.entries.insert(
+            format!("META-INF/versions/{java_version}/{internal_name}.class"),
+            JarEntry {
+                bytes,
+                compression: CompressionMethod::Stored,
+            },
+        );
+        Ok(self)
+    }
+
+    /// Inserts raw `.class` bytes into a Multi-Release JAR entry at
+    /// `META-INF/versions/<java_version>/<internal_name>.class`, automatically setting
+    /// `Multi-Release: true` in `META-INF/MANIFEST.MF`.
+    pub fn add_versioned_class_bytes(
+        mut self,
+        java_version: u16,
+        internal_name: &str,
+        bytes: Vec<u8>,
+    ) -> Self {
+        let path = format!(
+            "META-INF/versions/{java_version}/{}.class",
+            internal_name.replace('.', "/")
+        );
+        self = self.multi_release();
+        self.entries.insert(
+            path,
+            JarEntry {
+                bytes,
+                compression: CompressionMethod::Stored,
+            },
+        );
+        self
     }
 
     /// Inserts raw `.class` bytes at `<internal_name>.class`.

@@ -149,29 +149,25 @@ pub(crate) fn parse_val_type(ty: &Type) -> syn::Result<JvmValType> {
     Ok(JvmValType::Ref)
 }
 
-/// Emits a `String` expression representing the exact JVM field/parameter type
-/// descriptor for `ty` (e.g. `"Z"`, `"I"`, `"Ljava/lang/String;"`, `"[I"`, or
-/// `format!("L{};", Player::CLASS_NAME)`).
-pub(crate) fn type_descriptor_tokens(ty: &Type) -> syn::Result<TokenStream2> {
+/// Returns a compile-time `&'static str` descriptor literal if `ty` is a
+/// primitive, `String`/`&str`, `Object`/`Ref`, `()`, or a 1D array of one.
+pub(crate) fn static_type_descriptor_lit(ty: &Type) -> Option<&'static str> {
     if let Type::Reference(reference) = ty
         && let Type::Path(path) = reference.elem.as_ref()
         && path.path.is_ident("str")
     {
-        return Ok(quote!(::std::string::String::from("Ljava/lang/String;")));
+        return Some("Ljava/lang/String;");
     }
     if let Type::Tuple(tuple) = ty
         && tuple.elems.is_empty()
     {
-        return Ok(quote!(::std::string::String::from("V")));
+        return Some("V");
     }
     let Type::Path(type_path) = ty else {
-        return Err(syn::Error::new_spanned(
-            ty,
-            "expected a JVM primitive, String, Array<T>, or Java class type path",
-        ));
+        return None;
     };
     if let Some(ident) = type_path.path.get_ident() {
-        let lit = match ident.to_string().as_str() {
+        return match ident.to_string().as_str() {
             "bool" => Some("Z"),
             "i8" => Some("B"),
             "i16" => Some("S"),
@@ -184,10 +180,66 @@ pub(crate) fn type_descriptor_tokens(ty: &Type) -> syn::Result<TokenStream2> {
             "Object" | "Ref" => Some("Ljava/lang/Object;"),
             _ => None,
         };
-        if let Some(desc) = lit {
-            return Ok(quote!(::std::string::String::from(#desc)));
-        }
     }
+    if let Some(last) = type_path.path.segments.last()
+        && last.ident == "Array"
+        && let syn::PathArguments::AngleBracketed(args) = &last.arguments
+        && let Some(syn::GenericArgument::Type(elem_ty)) = args.args.first()
+    {
+        return match static_type_descriptor_lit(elem_ty) {
+            Some("Z") => Some("[Z"),
+            Some("B") => Some("[B"),
+            Some("S") => Some("[S"),
+            Some("C") => Some("[C"),
+            Some("I") => Some("[I"),
+            Some("J") => Some("[J"),
+            Some("F") => Some("[F"),
+            Some("D") => Some("[D"),
+            Some("Ljava/lang/String;") => Some("[Ljava/lang/String;"),
+            Some("Ljava/lang/Object;") => Some("[Ljava/lang/Object;"),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// Emits a `Cow<'static, str>` expression representing the exact JVM
+/// field/parameter type descriptor for `ty` without heap allocation for
+/// primitives, `String`, `Object`, primitive arrays, and `#[mocha_bind]` types.
+pub(crate) fn type_descriptor_cow_tokens(ty: &Type) -> syn::Result<TokenStream2> {
+    if let Some(lit) = static_type_descriptor_lit(ty) {
+        return Ok(quote!(::std::borrow::Cow::Borrowed(#lit)));
+    }
+    let Type::Path(type_path) = ty else {
+        return Err(syn::Error::new_spanned(
+            ty,
+            "expected a JVM primitive, String, Array<T>, or Java class type path",
+        ));
+    };
+    if let Some(last) = type_path.path.segments.last()
+        && last.ident == "Array"
+        && let syn::PathArguments::AngleBracketed(args) = &last.arguments
+        && let Some(syn::GenericArgument::Type(elem_ty)) = args.args.first()
+    {
+        let elem_desc = type_descriptor_cow_tokens(elem_ty)?;
+        return Ok(quote!(::std::borrow::Cow::Owned(::std::format!("[{}", #elem_desc))));
+    }
+    Ok(quote!(::std::borrow::Cow::Borrowed(#type_path::DESCRIPTOR)))
+}
+
+/// Emits a `String` expression representing the exact JVM field/parameter type
+/// descriptor for `ty` (e.g. `"Z"`, `"I"`, `"Ljava/lang/String;"`, `"[I"`, or
+/// `format!("L{};", Player::CLASS_NAME)`).
+pub(crate) fn type_descriptor_tokens(ty: &Type) -> syn::Result<TokenStream2> {
+    if let Some(lit) = static_type_descriptor_lit(ty) {
+        return Ok(quote!(::std::string::String::from(#lit)));
+    }
+    let Type::Path(type_path) = ty else {
+        return Err(syn::Error::new_spanned(
+            ty,
+            "expected a JVM primitive, String, Array<T>, or Java class type path",
+        ));
+    };
     if let Some(last) = type_path.path.segments.last()
         && last.ident == "Array"
         && let syn::PathArguments::AngleBracketed(args) = &last.arguments

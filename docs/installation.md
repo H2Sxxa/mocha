@@ -50,7 +50,7 @@ Add `target/release` to your `PATH`, or point `MOCHA_AGENT_LIB` to the agent lib
 ## 3. Depend on Mocha Crates via Git
 
 > [!IMPORTANT]
-> Until `compute_stack_map` is merged into upstream `ristretto_classfile`, Cargo requires the `[patch.crates-io]` block below in your **workspace root `Cargo.toml`** (Cargo does not inherit `[patch]` tables from dependencies).
+> Until `ristretto_classfile` 0.36+ (with `compute_stack_map` / `compute_stack_maps`) is published to crates.io, Cargo requires the `[patch.crates-io]` block below in your **workspace root `Cargo.toml`** (Cargo does not inherit `[patch]` tables from dependencies).
 
 ### A. Standalone Rust ↔ JVM Hybrid `.jar` (`mocha-jvm`)
 
@@ -74,7 +74,7 @@ output = "target/my-jvm-mod.jar"
 resources = "resources" # optional: bundled into the JAR root (e.g. META-INF/neoforge.mods.toml)
 
 [patch.crates-io]
-ristretto_classfile = { git = "https://github.com/H2Sxxa/ristretto", branch = "feat/compute-stack-map" }
+ristretto_classfile = { git = "https://github.com/theseus-rs/ristretto", branch = "main" }
 ```
 
 ### B. Mocha Agent Plugin (`mocha-plugin-sdk`)
@@ -95,7 +95,7 @@ mocha-plugin-sdk = { git = "https://github.com/H2Sxxa/mocha.git", branch = "main
 mocha-bytecode = { git = "https://github.com/H2Sxxa/mocha.git", branch = "main" }
 
 [patch.crates-io]
-ristretto_classfile = { git = "https://github.com/H2Sxxa/ristretto", branch = "feat/compute-stack-map" }
+ristretto_classfile = { git = "https://github.com/theseus-rs/ristretto", branch = "main" }
 ```
 
 ### C. Pure JVM Bytecode Generation / Patching Only (`mocha-bytecode`)
@@ -105,7 +105,7 @@ ristretto_classfile = { git = "https://github.com/H2Sxxa/ristretto", branch = "f
 mocha-bytecode = { git = "https://github.com/H2Sxxa/mocha.git", branch = "main" }
 
 [patch.crates-io]
-ristretto_classfile = { git = "https://github.com/H2Sxxa/ristretto", branch = "feat/compute-stack-map" }
+ristretto_classfile = { git = "https://github.com/theseus-rs/ristretto", branch = "main" }
 ```
 
 ### Pinning & Updating Versions

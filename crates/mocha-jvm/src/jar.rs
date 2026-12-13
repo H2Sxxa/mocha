@@ -50,10 +50,42 @@ impl JvmJarBuilder {
         self
     }
 
+    /// Marks this JAR as a Multi-Release JAR (`Multi-Release: true`).
+    pub fn multi_release(mut self) -> Self {
+        self.inner = self.inner.multi_release();
+        self
+    }
+
     /// Adds a compiled `ClassBuilder` (e.g. from `#[mocha_jvm_class]` or `#[mocha_shared]`).
     pub fn add_class(mut self, class: ClassBuilder) -> Result<Self, JarError> {
         self.inner = self.inner.add_class(class)?;
         Ok(self)
+    }
+
+    /// Adds a compiled `ClassBuilder` as a Multi-Release entry under
+    /// `META-INF/versions/<java_version>/<internal_name>.class` and sets
+    /// `Multi-Release: true` in `META-INF/MANIFEST.MF`.
+    pub fn add_versioned_class(
+        mut self,
+        java_version: u16,
+        class: ClassBuilder,
+    ) -> Result<Self, JarError> {
+        self.inner = self.inner.add_versioned_class(java_version, class)?;
+        Ok(self)
+    }
+
+    /// Adds raw `.class` bytes as a Multi-Release entry under
+    /// `META-INF/versions/<java_version>/<internal_name>.class`.
+    pub fn add_versioned_class_bytes(
+        mut self,
+        java_version: u16,
+        internal_name: &str,
+        bytes: Vec<u8>,
+    ) -> Self {
+        self.inner = self
+            .inner
+            .add_versioned_class_bytes(java_version, internal_name, bytes);
+        self
     }
 
     /// Adds an arbitrary archive entry.
@@ -62,17 +94,25 @@ impl JvmJarBuilder {
         self
     }
 
-    /// Adds the isolated Java 22+ `FfmUpcallRuntime` class for `library_name`
-    /// (needed for native → Java FFM upcalls and handle table).
+    /// Adds the `FfmUpcallRuntime` class for `library_name` using Multi-Release JAR
+    /// layout: a zero-FFM Java 8 base stub at the root and the full Java 22+
+    /// Panama FFM runtime under `META-INF/versions/22/...`.
     pub fn add_ffm_upcall_runtime(mut self, library_name: &str) -> Result<Self, JarError> {
         self.inner = self
             .inner
-            .add_class(crate::ffm_upcall::build_ffm_upcall_runtime_class(library_name))?;
+            .add_class(crate::ffm_upcall::build_ffm_upcall_runtime_base_stub_class(
+                library_name,
+            ))?
+            .add_versioned_class(
+                22,
+                crate::ffm_upcall::build_ffm_upcall_runtime_class(library_name),
+            )?;
         Ok(self)
     }
 
     /// Synthesizes and adds all native bridge classes recorded in `manifest`
-    /// (plus the self-extracting `NativeLoader` class when `library_name` is `Some`).
+    /// (plus the self-extracting `NativeLoader` and Multi-Release `FfmBinder`
+    /// classes when `library_name` is `Some`).
     pub fn add_native_manifest(
         mut self,
         manifest: &NativeManifest,
@@ -85,7 +125,8 @@ impl JvmJarBuilder {
             self.inner = self
                 .inner
                 .add_class(crate::loader::build_native_loader_class(lib))?
-                .add_class(crate::ffm::build_ffm_binder_class(lib))?;
+                .add_class(crate::ffm::build_ffm_binder_base_stub_class(lib))?
+                .add_versioned_class(22, crate::ffm::build_ffm_binder_class(lib))?;
         }
         for bridge in bridges {
             self.inner = self.inner.add_class(bridge)?;

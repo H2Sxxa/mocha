@@ -18,9 +18,19 @@ use crate::NativeError;
 
 /// Process-lifetime cached `GlobalRef` to a JVM `Class`.
 ///
-/// Resolves via `FindClass` first, falling back to `Class.forName(name, false,
-/// Thread.currentThread().getContextClassLoader())` so classes loaded by custom
-/// mod classloaders (Fabric Knot, NeoForge ModuleLayer, etc.) are found cleanly.
+/// # Classloader Contract
+///
+/// - **Resolution order**: tries `JNIEnv::FindClass` first (using the current
+///   native call frame's classloader), then clears any `NoClassDefFoundError`
+///   and falls back to `Class.forName(dotName, false,
+///   Thread.currentThread().getContextClassLoader())` so classes loaded by
+///   custom mod classloaders (Fabric Knot, NeoForge ModuleLayer, etc.) resolve
+///   cleanly.
+/// - **Lifetime**: cached entries are **process-lifetime** (`OnceLock<GlobalRef>`).
+///   Mocha does not currently support unloading or hot-reloading classes across
+///   distinct classloaders for the same `#[mocha_bind]` type within a single
+///   JVM process. In plugin-unload scenarios, avoid caching short-lived
+///   per-plugin classes in `static CachedClass` globals.
 pub struct CachedClass(OnceLock<GlobalRef>);
 
 impl Default for CachedClass {
@@ -34,6 +44,7 @@ impl CachedClass {
         Self(OnceLock::new())
     }
 
+    #[inline]
     pub fn get<'a>(
         &'a self,
         env: &mut JNIEnv<'_>,
@@ -121,6 +132,7 @@ impl CachedFieldId {
         Self(OnceLock::new())
     }
 
+    #[inline]
     pub fn get_instance(
         &self,
         env: &mut JNIEnv<'_>,
@@ -128,16 +140,33 @@ impl CachedFieldId {
         name: &str,
         descriptor: &str,
     ) -> Result<JFieldID, NativeError> {
+        self.get_instance_with(env, cls, name, || descriptor)
+    }
+
+    /// Lazily resolves and caches an instance `jfieldID`.
+    ///
+    /// On cache hits, `descriptor` is never evaluated, guaranteeing zero heap
+    /// allocations on hot paths even for composite descriptors.
+    #[inline]
+    pub fn get_instance_with<S: AsRef<str>>(
+        &self,
+        env: &mut JNIEnv<'_>,
+        cls: &JClass<'_>,
+        name: &str,
+        descriptor: impl FnOnce() -> S,
+    ) -> Result<JFieldID, NativeError> {
         if let Some(&raw) = self.0.get() {
             // SAFETY: Cached raw `jfieldID` from `get_field_id` on the declaring class.
             return Ok(unsafe { JFieldID::from_raw(raw as jni::sys::jfieldID) });
         }
-        let id = env.get_field_id(cls, name, descriptor)?;
+        let desc = descriptor();
+        let id = env.get_field_id(cls, name, desc.as_ref())?;
         let raw = id.into_raw();
         let _ = self.0.set(raw as usize);
         Ok(unsafe { JFieldID::from_raw(raw) })
     }
 
+    #[inline]
     pub fn get_static(
         &self,
         env: &mut JNIEnv<'_>,
@@ -145,10 +174,25 @@ impl CachedFieldId {
         name: &str,
         descriptor: &str,
     ) -> Result<JStaticFieldID, NativeError> {
+        self.get_static_with(env, cls, name, || descriptor)
+    }
+
+    /// Lazily resolves and caches a static `jfieldID`.
+    ///
+    /// On cache hits, `descriptor` is never evaluated.
+    #[inline]
+    pub fn get_static_with<S: AsRef<str>>(
+        &self,
+        env: &mut JNIEnv<'_>,
+        cls: &JClass<'_>,
+        name: &str,
+        descriptor: impl FnOnce() -> S,
+    ) -> Result<JStaticFieldID, NativeError> {
         if let Some(&raw) = self.0.get() {
             return Ok(unsafe { JStaticFieldID::from_raw(raw as jni::sys::jfieldID) });
         }
-        let id = env.get_static_field_id(cls, name, descriptor)?;
+        let desc = descriptor();
+        let id = env.get_static_field_id(cls, name, desc.as_ref())?;
         let raw = id.into_raw();
         let _ = self.0.set(raw as usize);
         Ok(unsafe { JStaticFieldID::from_raw(raw) })
@@ -169,6 +213,7 @@ impl CachedMethodId {
         Self(OnceLock::new())
     }
 
+    #[inline]
     pub fn get_instance(
         &self,
         env: &mut JNIEnv<'_>,
@@ -176,15 +221,31 @@ impl CachedMethodId {
         name: &str,
         descriptor: &str,
     ) -> Result<JMethodID, NativeError> {
+        self.get_instance_with(env, cls, name, || descriptor)
+    }
+
+    /// Lazily resolves and caches an instance `jmethodID`.
+    ///
+    /// On cache hits, `descriptor` is never evaluated.
+    #[inline]
+    pub fn get_instance_with<S: AsRef<str>>(
+        &self,
+        env: &mut JNIEnv<'_>,
+        cls: &JClass<'_>,
+        name: &str,
+        descriptor: impl FnOnce() -> S,
+    ) -> Result<JMethodID, NativeError> {
         if let Some(&raw) = self.0.get() {
             return Ok(unsafe { JMethodID::from_raw(raw as jni::sys::jmethodID) });
         }
-        let id = env.get_method_id(cls, name, descriptor)?;
+        let desc = descriptor();
+        let id = env.get_method_id(cls, name, desc.as_ref())?;
         let raw = id.into_raw();
         let _ = self.0.set(raw as usize);
         Ok(unsafe { JMethodID::from_raw(raw) })
     }
 
+    #[inline]
     pub fn get_static(
         &self,
         env: &mut JNIEnv<'_>,
@@ -192,10 +253,25 @@ impl CachedMethodId {
         name: &str,
         descriptor: &str,
     ) -> Result<JStaticMethodID, NativeError> {
+        self.get_static_with(env, cls, name, || descriptor)
+    }
+
+    /// Lazily resolves and caches a static `jmethodID`.
+    ///
+    /// On cache hits, `descriptor` is never evaluated.
+    #[inline]
+    pub fn get_static_with<S: AsRef<str>>(
+        &self,
+        env: &mut JNIEnv<'_>,
+        cls: &JClass<'_>,
+        name: &str,
+        descriptor: impl FnOnce() -> S,
+    ) -> Result<JStaticMethodID, NativeError> {
         if let Some(&raw) = self.0.get() {
             return Ok(unsafe { JStaticMethodID::from_raw(raw as jni::sys::jmethodID) });
         }
-        let id = env.get_static_method_id(cls, name, descriptor)?;
+        let desc = descriptor();
+        let id = env.get_static_method_id(cls, name, desc.as_ref())?;
         let raw = id.into_raw();
         let _ = self.0.set(raw as usize);
         Ok(unsafe { JStaticMethodID::from_raw(raw) })

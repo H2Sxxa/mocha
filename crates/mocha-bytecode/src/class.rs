@@ -1,9 +1,9 @@
 use ristretto_classfile::{
     ClassAccessFlags, ClassFile, ConstantPool, Field, FieldAccessFlags, FieldType, JAVA_8, Method,
     MethodAccessFlags, Version,
-    attributes::{Attribute, Instruction},
+    attributes::Attribute,
     verifiers::{
-        bytecode::compute_stack_map,
+        bytecode::compute_stack_maps,
         context::{MemberAccess, VerificationContext},
         error::Result as VerifyResult,
     },
@@ -127,6 +127,7 @@ pub struct ClassBuilder {
     fields: Vec<FieldSpec>,
     methods: Vec<MethodSpec>,
     annotations: Vec<AnnotationSpec>,
+    source_file: Option<String>,
 }
 
 impl ClassBuilder {
@@ -140,6 +141,7 @@ impl ClassBuilder {
             fields: Vec::new(),
             methods: Vec::new(),
             annotations: Vec::new(),
+            source_file: None,
         }
     }
 
@@ -179,6 +181,12 @@ impl ClassBuilder {
 
     pub fn annotation(mut self, annotation: impl Into<AnnotationSpec>) -> Self {
         self.annotations.push(annotation.into());
+        self
+    }
+
+    /// Sets the JVM `SourceFile` attribute for stack traces and `javap` diagnostics.
+    pub fn source_file(mut self, file: impl Into<String>) -> Self {
+        self.source_file = Some(file.into());
         self
     }
 
@@ -263,6 +271,12 @@ impl ClassBuilder {
         }
 
         bootstraps.commit(&mut pool)?;
+        if let Some(ref sf) = self.source_file {
+            attributes.push(Attribute::SourceFile {
+                name_index: pool.add_utf8("SourceFile")?,
+                source_file_index: pool.add_utf8(sf)?,
+            });
+        }
         attributes.extend(build_annotation_attributes(&mut pool, &self.annotations)?);
         let mut class = ClassFile {
             version: self.version,
@@ -289,42 +303,9 @@ fn attach_stack_maps(class: &mut ClassFile<'_>) -> Result<(), BuildError> {
     if class.version.major() < 50 {
         return Ok(());
     }
-
     let context = GenerationContext;
-    for index in 0..class.methods.len() {
-        if !has_branch(&class.methods[index]) {
-            continue;
-        }
-
-        let frames = compute_stack_map(class, index, &context)?;
-        if frames.is_empty() {
-            continue;
-        }
-        let name_index = class.constant_pool.add_utf8("StackMapTable")?;
-        if let Some(Attribute::Code { attributes, .. }) =
-            class.methods[index].attributes.first_mut()
-        {
-            attributes.push(Attribute::StackMapTable { name_index, frames });
-        }
-    }
+    compute_stack_maps(class, &context)?;
     Ok(())
-}
-
-fn has_branch(method: &Method) -> bool {
-    method.attributes.iter().any(|attribute| {
-        matches!(
-            attribute,
-            Attribute::Code {
-                code,
-                exception_table,
-                ..
-            } if !exception_table.is_empty() || code.iter().any(has_branch_offsets)
-        )
-    })
-}
-
-fn has_branch_offsets(instruction: &Instruction) -> bool {
-    instruction.branch_offsets().next().is_some()
 }
 
 struct GenerationContext;

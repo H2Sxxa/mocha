@@ -206,11 +206,27 @@ pub fn get_or_register_direct(
     descriptor: &str,
     kind: BindingKind,
 ) -> Result<usize, NativeError> {
+    get_or_register_direct_with(slot, class, name, || descriptor, kind)
+}
+
+/// Lazily resolves and caches a direct upcall stub pointer inside a static `AtomicUsize`.
+///
+/// On cache hits, `descriptor` is never evaluated, guaranteeing zero heap
+/// allocations on the hot path.
+#[inline]
+pub fn get_or_register_direct_with<S: AsRef<str>>(
+    slot: &AtomicUsize,
+    class: &str,
+    name: &str,
+    descriptor: impl FnOnce() -> S,
+    kind: BindingKind,
+) -> Result<usize, NativeError> {
     let cached = slot.load(Ordering::Acquire);
     if cached != 0 {
         return Ok(cached);
     }
-    let addr = register_direct_stub(class, name, descriptor, kind)?;
+    let desc = descriptor();
+    let addr = register_direct_stub(class, name, desc.as_ref(), kind)?;
     slot.store(addr, Ordering::Release);
     Ok(addr)
 }

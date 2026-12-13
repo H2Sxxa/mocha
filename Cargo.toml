@@ -39,7 +39,7 @@ jni = "0.21"
 libloading = "0.8"
 proc-macro2 = "1"
 quote = "1"
-ristretto_classfile = "0.35"
+ristretto_classfile = "0.36"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -48,7 +48,7 @@ tempfile = "3"
 thiserror = "2"
 
 [patch.crates-io]
-ristretto_classfile = { git = "https://github.com/H2Sxxa/ristretto", branch = "feat/compute-stack-map" }
+ristretto_classfile = { git = "https://github.com/theseus-rs/ristretto", branch = "main" }
 
 # https://github.com/microsoft/edit/blob/main/Cargo.toml
 # `opt-level = "s"` significantly reduces binary size.

@@ -618,6 +618,25 @@ fn build_bind(owner: &str) -> CodeBuilder {
     c
 }
 
+/// Builds the Java 8–21 base Multi-Release stub for `FfmBinder` (classfile 52,
+/// zero references to `java.lang.foreign`).
+///
+/// Always returns `null` so Java 8–21 JVMs fall back to JNI without ever touching
+/// Panama FFM classes, while Java 22+ loads the full implementation from
+/// `META-INF/versions/22/...`.
+pub fn build_ffm_binder_base_stub_class(library_name: &str) -> ClassBuilder {
+    let internal_name = ffm_binder_class_name(library_name);
+    let mut bind = CodeBuilder::new();
+    bind.null().return_object();
+    ClassBuilder::new(&internal_name).method(
+        MethodSpec::public_static(
+            "bind",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/invoke/MethodHandle;",
+        )
+        .code(bind),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

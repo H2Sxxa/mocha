@@ -301,7 +301,7 @@ fn mocha_inject_native_supports_this_receiver() {
     class = "demo/Combat",
     method = "applyDamage",
     descriptor = "(I)I",
-    at = "head"
+    at = "overwrite"
 )]
 fn guard_damage_inline_native(damage: i32) -> i32 {
     if damage > 1000 {
@@ -660,4 +660,225 @@ fn mocha_bind_ffm_packs_upcall_runtime_and_compiles_all_member_kinds() {
     let _ = JFfmPlayer::set_hp_field;
     let _ = JFfmPlayer::prewarm_ffm;
     let _ = JFfmPlayer::display_name;
+
+    // F1: Verify Multi-Release JAR layout:
+    // - META-INF/versions/22/... holds the full Panama FFM classes
+    // - Base FfmUpcallRuntime.class and FfmBinder.class have ZERO java/lang/foreign references
+    let mr_upcall = jar
+        .entry("META-INF/versions/22/mocha/generated/ffmtest/FfmUpcallRuntime.class")
+        .expect("versioned FfmUpcallRuntime.class should be packed under META-INF/versions/22");
+    assert!(!mr_upcall.is_empty());
+    let mr_binder = jar
+        .entry("META-INF/versions/22/mocha/generated/ffmtest/FfmBinder.class")
+        .expect("versioned FfmBinder.class should be packed under META-INF/versions/22");
+    assert!(!mr_binder.is_empty());
+
+    let base_upcall = jar
+        .entry("mocha/generated/ffmtest/FfmUpcallRuntime.class")
+        .unwrap();
+    let base_upcall_str = String::from_utf8_lossy(base_upcall);
+    assert!(
+        !base_upcall_str.contains("java/lang/foreign"),
+        "Java 8 base FfmUpcallRuntime stub must not reference java/lang/foreign"
+    );
+    let base_binder = jar.entry("mocha/generated/ffmtest/FfmBinder.class").unwrap();
+    let base_binder_str = String::from_utf8_lossy(base_binder);
+    assert!(
+        !base_binder_str.contains("java/lang/foreign"),
+        "Java 8 base FfmBinder stub must not reference java/lang/foreign"
+    );
+
+    let jar_bytes = jar.build_bytes().expect("MRJAR should serialize");
+    let parsed_jar =
+        mocha_jvm::JvmJarBuilder::from_bytes(&jar_bytes).expect("MRJAR should round-trip");
+    let manifest = std::str::from_utf8(
+        parsed_jar
+            .entry("META-INF/MANIFEST.MF")
+            .expect("MANIFEST.MF should exist"),
+    )
+    .expect("MANIFEST.MF should be UTF-8");
+    assert!(
+        manifest.contains("Multi-Release: true"),
+        "MANIFEST.MF must declare Multi-Release: true, got:\n{manifest}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// B0 (array parameter element inference) + B2 (typed local checkcast) + M5 (SourceFile)
+// ---------------------------------------------------------------------------
+
+#[mocha_jvm::mocha_bind("demo/GuiGraphics")]
+trait JGuiGraphics {
+    fn fill(&self, x1: i32, y1: i32, x2: i32, y2: i32, color: i32);
+    #[rename("drawString")]
+    fn draw_string(&self, font: JFont, text: JComponent, x: i32, y: i32, color: i32);
+}
+
+#[mocha_jvm::mocha_bind("demo/Font")]
+trait JFont {}
+
+#[mocha_jvm::mocha_bind("demo/Component")]
+trait JComponent {}
+
+#[mocha_jvm::mocha_class("demo/ArrayArgAndCastHelper")]
+mod array_arg_and_cast_helper {
+    use super::{JComponent, JFont, JGuiGraphics};
+    use mocha_jvm::{Array, Object};
+
+    pub fn sum_and_cast(
+        receiver: Object,
+        refs: Array<Object>,
+        log: Array<i32>,
+        idx: i32,
+    ) -> i32 {
+        let g: JGuiGraphics = receiver;
+        let f: JFont = refs[0];
+        let c: JComponent = refs[1];
+        let v: i32 = log[idx];
+        log[idx] = v + 1;
+        JGuiGraphics::draw_string(g, f, c, v, 0, -1);
+        v
+    }
+}
+
+#[test]
+fn array_arg_inference_and_typed_checkcast_verify() {
+    let bytes = array_arg_and_cast_helper::build_bytes()
+        .expect("array_arg_and_cast_helper should pass bytecode verification");
+    let cf = ristretto_classfile::ClassFile::from_bytes(&bytes).expect("valid classfile");
+
+    // M5: SourceFile attribute is present.
+    assert!(
+        cf.attributes
+            .iter()
+            .any(|a| matches!(a, ristretto_classfile::attributes::Attribute::SourceFile { .. })),
+        "generated #[mocha_class] should include SourceFile attribute"
+    );
+
+    let method = cf
+        .methods
+        .iter()
+        .find(|m| cf.constant_pool.try_get_utf8(m.name_index).ok().map(|s| s.to_str_lossy()) == Some(std::borrow::Cow::Borrowed("sum_and_cast")))
+        .expect("sum_and_cast method should exist");
+    let code = method
+        .attributes
+        .iter()
+        .find_map(|a| match a {
+            ristretto_classfile::attributes::Attribute::Code { code, .. } => Some(code),
+            _ => None,
+        })
+        .expect("Code attribute should exist");
+
+    // B0: Array<i32> param uses Iaload/Iastore and Array<Object> param uses Aaload.
+    assert!(code.contains(&ristretto_classfile::attributes::Instruction::Iaload));
+    assert!(code.contains(&ristretto_classfile::attributes::Instruction::Iastore));
+    assert!(code.contains(&ristretto_classfile::attributes::Instruction::Aaload));
+    // B2: Typed locals emit Checkcast automatically.
+    let checkcasts = code
+        .iter()
+        .filter(|i| matches!(i, ristretto_classfile::attributes::Instruction::Checkcast(_)))
+        .count();
+    assert!(
+        checkcasts >= 3,
+        "expected >= 3 checkcast instructions for JGuiGraphics/JFont/JComponent, got {checkcasts}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// T1 / T2 / T3 / T4 / T5: #[mocha_txn] + TxnEncoder + TxnContext
+// ---------------------------------------------------------------------------
+
+#[mocha_jvm::mocha_txn(class = "demo/DemoGuiTxn", receiver = JGuiGraphics)]
+pub trait DemoGuiTxn {
+    fn fill(&mut self, x1: i32, y1: i32, x2: i32, y2: i32, color: i32);
+
+    #[rename("drawString")]
+    fn text(&mut self, font: JFont, text: JComponent, x: i32, y: i32, color: i32);
+}
+
+#[test]
+fn mocha_txn_generates_verified_replay_bytecode_and_encodes_records() {
+    // 1. Verify generated replay class passes ristretto_classfile verification
+    let bytes = DemoGuiTxn::build_bytes().expect("DemoGuiTxn replay class should verify");
+    let cf = ristretto_classfile::ClassFile::from_bytes(&bytes).expect("valid classfile");
+
+    assert!(
+        cf.attributes
+            .iter()
+            .any(|a| matches!(a, ristretto_classfile::attributes::Attribute::SourceFile { .. })),
+        "generated #[mocha_txn] class should include SourceFile attribute"
+    );
+
+    let replay = cf
+        .methods
+        .iter()
+        .find(|m| {
+            cf.constant_pool
+                .try_get_utf8(m.name_index)
+                .ok()
+                .map(|s| s.to_str_lossy())
+                == Some(std::borrow::Cow::Borrowed("replay"))
+        })
+        .expect("replay method should exist");
+    let desc = cf
+        .constant_pool
+        .try_get_utf8(replay.descriptor_index)
+        .unwrap()
+        .to_str_lossy();
+    assert_eq!(desc, mocha_jvm::TXN_REPLAY_DESCRIPTOR);
+
+    let code = replay
+        .attributes
+        .iter()
+        .find_map(|a| match a {
+            ristretto_classfile::attributes::Attribute::Code { code, .. } => Some(code),
+            _ => None,
+        })
+        .expect("replay Code attribute should exist");
+
+    // Verify IALOAD + AALOAD + CHECKCAST + INVOKEVIRTUAL and zero boxing (no Integer.valueOf)
+    assert!(code.contains(&ristretto_classfile::attributes::Instruction::Iaload));
+    assert!(code.contains(&ristretto_classfile::attributes::Instruction::Aaload));
+    assert!(
+        code.iter()
+            .any(|i| matches!(i, ristretto_classfile::attributes::Instruction::Checkcast(_)))
+    );
+    assert!(
+        code.iter()
+            .any(|i| matches!(i, ristretto_classfile::attributes::Instruction::Invokevirtual(_)))
+    );
+    let raw_str = String::from_utf8_lossy(&bytes);
+    assert!(
+        !raw_str.contains("java/lang/Integer"),
+        "replay bytecode must not box integers"
+    );
+
+    // 2. Verify native recording & stride layout (both stateless and TxnContext-backed)
+    assert_eq!(DemoGuiTxn::STRIDE, 6);
+    let mut txn = DemoGuiTxn::begin();
+    txn.fill(1, 2, 3, 4, -1);
+    let null_obj = mocha_jvm::jni::objects::JObject::null();
+    txn.text(&null_obj, &null_obj, 10, 20, 0xFF00);
+    assert_eq!(txn.op_count(), 2);
+    assert_eq!(
+        txn.encoder().log_slice(),
+        &[
+            0, 1, 2, 3, 4, -1, // op 0: fill
+            1, 0, 1, 10, 20, 0xFF00, // op 1: text(ref0=0, ref1=1, x=10, y=20, color=0xFF00)
+        ]
+    );
+    assert_eq!(txn.encoder().ref_slice().len(), 2);
+    txn.abort();
+    assert!(txn.is_empty());
+
+    // 3. Verify TxnContext reusable recording
+    let mut ctx = mocha_jvm::TxnContext::<{ DemoGuiTxn::STRIDE }>::with_capacity(8, 4);
+    {
+        let mut rec = DemoGuiTxn::begin_in(&mut ctx);
+        rec.fill(0, 0, 100, 50, 0x112233);
+        assert_eq!(rec.op_count(), 1);
+    }
+    assert_eq!(ctx.encoder().op_count(), 1);
+    ctx.abort();
+    assert!(ctx.encoder().is_empty());
 }

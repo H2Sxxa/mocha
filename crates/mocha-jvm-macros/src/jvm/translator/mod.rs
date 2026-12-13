@@ -18,10 +18,12 @@ pub(super) enum Binding {
     JvmArg {
         index: usize,
         ty: JvmValType,
+        array_elem: Option<ArrayElemKind>,
     },
     JvmLocal {
         slot: u16,
         ty: JvmValType,
+        array_elem: Option<ArrayElemKind>,
     },
     RustConst {
         ident: syn::Ident,
@@ -87,10 +89,13 @@ impl<'a> Translator<'a> {
         }
         if let Expr::Path(path) = expr
             && let Some(ident) = path.path.get_ident()
-            && let Some(Binding::StaticField { array_elem, .. }) =
-                self.bindings.get(&ident.to_string())
         {
-            return *array_elem;
+            match self.bindings.get(&ident.to_string()) {
+                Some(Binding::StaticField { array_elem, .. })
+                | Some(Binding::JvmArg { array_elem, .. })
+                | Some(Binding::JvmLocal { array_elem, .. }) => return *array_elem,
+                _ => {}
+            }
         }
         None
     }

@@ -4,7 +4,7 @@ use syn::{BinOp, Expr, ExprAssign, ExprBinary, ExprBlock, ExprMacro, Pat, Stmt};
 use super::{Binding, Translator};
 use crate::jvm::{
     native_block::{NativeBlockInput, parse_return_types, rust_type_for_val},
-    types::{ArrayElemKind, JvmValType, parse_val_type},
+    types::{ArrayElemKind, JvmValType, extract_array_elem_kind, parse_val_type},
 };
 
 impl<'a> Translator<'a> {
@@ -18,8 +18,8 @@ impl<'a> Translator<'a> {
     fn emit_stmt(&mut self, stmt: &Stmt) -> syn::Result<()> {
         match stmt {
             Stmt::Local(local) => {
-                let (name, annotated_ty) = match &local.pat {
-                    Pat::Ident(ident) => (ident.ident.to_string(), None),
+                let (name, annotated_ty, annotated_syn_ty) = match &local.pat {
+                    Pat::Ident(ident) => (ident.ident.to_string(), None, None),
                     Pat::Type(pat_type) => {
                         let Pat::Ident(ident) = pat_type.pat.as_ref() else {
                             return Err(syn::Error::new_spanned(
@@ -27,7 +27,11 @@ impl<'a> Translator<'a> {
                                 "#[mocha_jvm] `let` binding must be a simple identifier",
                             ));
                         };
-                        (ident.ident.to_string(), Some(parse_val_type(&pat_type.ty)?))
+                        (
+                            ident.ident.to_string(),
+                            Some(parse_val_type(&pat_type.ty)?),
+                            Some(pat_type.ty.as_ref()),
+                        )
                     }
                     other => {
                         return Err(syn::Error::new_spanned(
@@ -42,8 +46,31 @@ impl<'a> Translator<'a> {
                         "#[mocha_jvm] `let` binding requires an initializer",
                     ));
                 };
+                let init_array_elem = self.resolve_array_elem_kind(&init.expr);
                 let inferred = self.emit_expr(&init.expr)?;
                 let ty = annotated_ty.unwrap_or(inferred);
+                let array_elem = match annotated_syn_ty {
+                    Some(syn_ty) => extract_array_elem_kind(syn_ty)?.or(init_array_elem),
+                    None => init_array_elem,
+                };
+                // B2: Automatically emit `checkcast` when a typed reference local is bound
+                // from an untyped `Object` / `Array<Object>` / dynamic expression.
+                if let Some(syn_ty) = annotated_syn_ty {
+                    if ty == JvmValType::StringRef && inferred != JvmValType::StringRef {
+                        self.ops.push(quote! { __code.check_cast("java/lang/String"); });
+                    } else if ty == JvmValType::Ref
+                        && array_elem.is_none()
+                        && let syn::Type::Path(tp) = syn_ty
+                    {
+                        let is_untyped_obj = tp
+                            .path
+                            .get_ident()
+                            .is_some_and(|id| id == "Object" || id == "Ref");
+                        if !is_untyped_obj {
+                            self.ops.push(quote! { __code.check_cast(#tp::CLASS_NAME); });
+                        }
+                    }
+                }
                 let Some(kind_tokens) = ty.local_kind_tokens() else {
                     if ty == JvmValType::Dynamic {
                         return Err(syn::Error::new_spanned(
@@ -60,7 +87,14 @@ impl<'a> Translator<'a> {
                 self.next_local = self.next_local.checked_add(ty.slots()).ok_or_else(|| {
                     syn::Error::new_spanned(local, "local variable slot overflow")
                 })?;
-                self.bindings.insert(name, Binding::JvmLocal { slot, ty });
+                self.bindings.insert(
+                    name,
+                    Binding::JvmLocal {
+                        slot,
+                        ty,
+                        array_elem,
+                    },
+                );
                 self.ops
                     .push(quote! { __code.store_local(#kind_tokens, #slot); });
                 Ok(())
@@ -201,7 +235,7 @@ impl<'a> Translator<'a> {
         };
         let name = ident.to_string();
         match self.bindings.get(&name) {
-            Some(Binding::JvmLocal { slot, ty }) => Ok((*slot, *ty)),
+            Some(Binding::JvmLocal { slot, ty, .. }) => Ok((*slot, *ty)),
             Some(_) => Err(syn::Error::new_spanned(
                 ident,
                 format!("`{name}` is a parameter or constant; bind a `let mut` local to mutate it"),
