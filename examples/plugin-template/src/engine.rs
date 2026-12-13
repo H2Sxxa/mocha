@@ -6,7 +6,7 @@
 
 use mocha_bytecode::ClassPatcher;
 use mocha_plugin_sdk::{
-    Engine, EngineContext, PluginError, StageAssets, StageInfo, TransformRequest, mocha_jvm,
+    Engine, EngineContext, PluginError, StageAssets, StageInfo, TransformRequest, mocha_fn,
 };
 use serde::Deserialize;
 
@@ -111,7 +111,7 @@ impl Engine for TemplateEngine {
     }
 }
 
-#[mocha_jvm]
+#[mocha_fn]
 fn log_message(#[rust] message: &str) {
     println!(message);
 }

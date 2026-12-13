@@ -130,6 +130,7 @@ pub struct Object;
 
 impl Object {
     pub const CLASS_NAME: &'static str = "java/lang/Object";
+    pub const DESCRIPTOR: &'static str = "Ljava/lang/Object;";
 }
 
 /// Zero-sized marker type representing a Java array (`T[]`) in `#[mocha_jvm]`
@@ -219,6 +220,11 @@ pub mod __private {
     pub use crate::cache::{CachedClass, CachedFieldId, CachedMethodId};
     pub use crate::registry::{AutoItem, RegistryNode, submit as submit_registry_node};
     pub use crate::shared::bind_shared_state_thunk;
+    #[cfg(all(feature = "pack", not(mocha_runtime)))]
+    pub use mocha_bytecode::AnnotationValue;
+    #[cfg(not(all(feature = "pack", not(mocha_runtime))))]
+    #[derive(Debug, Clone)]
+    pub struct AnnotationValue;
 
     use crate::{JvmHandle, NativeError};
 

@@ -10,8 +10,8 @@ no `build.rs`, no `bin` target, and no `mocha-agent` required**.
   points `mocha pack` at `resources/` (`META-INF/neoforge.mods.toml`,
   `pack.mcmeta`) and enables `bundle_native = true` to embed the compiled
   `.dll`/`.so`/`.dylib` inside the `.jar`.
-- **Typed loader annotations (`#[mocha_annotation]` + `#[jvm(...)]`)** in
-  [src/neoforge.rs](src/neoforge.rs): `@Mod("mocha_demo")`,
+- **Typed loader annotations (`#[mocha_annotation]` + `#[annotate(...)]`)** in
+  [src/lib.rs](src/lib.rs): `@Mod("mocha_demo")`,
   `@EventBusSubscriber(modid = "mocha_demo")`, and `@SubscribeEvent`.
 - **Zero-JNI hot path** in [src/lib.rs](src/lib.rs): `ModEvents.on_server_tick`
   compiles directly to JVM bytecode and reads/updates `#[mocha_shared]` off-heap

@@ -68,35 +68,38 @@ For each Java class or interface, `mocha bindgen` emits plain Rust with zero `#[
 
 ```rust
 #[derive(Debug, Clone, Copy)]
-pub struct ServerTickEvent;
+pub struct ServerTickEvent(pub ::mocha_jvm::JvmObject);
 
 impl ServerTickEvent {
     pub const CLASS_NAME: &'static str = "net/neoforged/neoforge/event/tick/ServerTickEvent";
+    pub const DESCRIPTOR: &'static str = "Lnet/neoforged/neoforge/event/tick/ServerTickEvent;";
 
     /// JVM method `hasTime()Z`.
     #[inline]
     #[allow(unused_variables)]
     pub fn hasTime(this: Self) -> bool {
-        ::core::unreachable!("call inside #[mocha_jvm] / #[mocha_jvm_class]")
+        ::core::unreachable!("call inside #[mocha_fn] / #[mocha_class]")
     }
 
-    #[doc(hidden)]
-    #[inline]
-    pub fn __mocha_emit_hasTime(
-        code: &mut ::mocha_bytecode::CodeBuilder,
-    ) -> ::mocha_jvm::__private::JavaValueKind {
-        code.invoke_virtual(
-            "net/neoforged/neoforge/event/tick/ServerTickEvent",
-            "hasTime",
-            "()Z",
-        );
-        ::mocha_jvm::__private::JavaValueKind::Int
+    ::mocha_jvm::if_pack! {
+        #[doc(hidden)]
+        #[inline]
+        pub fn __mocha_emit_hasTime(
+            code: &mut ::mocha_jvm::mocha_bytecode::CodeBuilder,
+        ) -> ::mocha_jvm::__private::JavaValueKind {
+            code.invoke_virtual(
+                "net/neoforged/neoforge/event/tick/ServerTickEvent",
+                "hasTime",
+                "()Z",
+            );
+            ::mocha_jvm::__private::JavaValueKind::Int
+        }
     }
 }
 ```
 
 - **IDE-visible `pub fn`**: provides full `rust-analyzer` autocompletion, real parameter names, and typed signatures.
-- **`#[doc(hidden)] #[inline] __mocha_emit_*`**: invoked automatically when `#[mocha_jvm]` / `#[mocha_jvm_class]` translates `ServerTickEvent::hasTime(event)` into JVM bytecode; `#[inline]` ensures LLVM skips codegen for unused methods.
+- **`#[doc(hidden)] #[inline] __mocha_emit_*`**: gated by `::mocha_jvm::if_pack!` and invoked automatically when `#[mocha_fn]` / `#[mocha_class]` translates `ServerTickEvent::hasTime(event)` into JVM bytecode; `#[inline]` ensures LLVM skips codegen for unused methods.
 - **Fields**: public fields generate getters (`Player::health(player)`); non-`final` fields also generate `set_*` setters (`Player::set_health(player, 20.0)`).
 - **Overloads**: overloaded Java methods are disambiguated as `damage`, `damage_1`, `damage_2`, each emitting its exact JVM descriptor.
 - **Rust keywords**: Java names like `type` or `match` are escaped as `r#type`, `r#match`.
@@ -148,10 +151,10 @@ pub mod demo_mod {
     pub fn new(_mod_bus: IEventBus) {}
 }
 
-#[mocha_jvm_class("dev/mocha/demo/DemoEvents")]
-#[jvm(EventBusSubscriber { modid: "mocha_demo" })]
+#[mocha_class("dev/mocha/demo/DemoEvents")]
+#[annotate(EventBusSubscriber { modid: "mocha_demo" })]
 pub mod demo_events {
-    #[jvm(SubscribeEvent)]
+    #[annotate(SubscribeEvent)]
     pub fn on_server_tick(event: ServerTickEvent_Post) -> bool {
         let has_time: bool = ServerTickEvent::hasTime(event);
         has_time
@@ -159,7 +162,7 @@ pub mod demo_events {
 }
 ```
 
-Because `ServerTickEvent_Post` carries `CLASS_NAME`, `#[mocha_jvm_class]` automatically emits the exact JVM method descriptor `(Lnet/neoforged/neoforge/event/tick/ServerTickEvent$Post;)Z` required by NeoForge's event bus scanner.
+Because `ServerTickEvent_Post` carries `CLASS_NAME` and `DESCRIPTOR` (and implements `JvmType`), `#[mocha_class]` automatically emits the exact JVM method descriptor `(Lnet/neoforged/neoforge/event/tick/ServerTickEvent$Post;)Z` required by NeoForge's event bus scanner.
 
 ---
 

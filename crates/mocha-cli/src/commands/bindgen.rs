@@ -80,7 +80,7 @@ pub(crate) fn run(
 
         let generated = if class.access_flags.contains(ClassAccessFlags::ANNOTATION) {
             stats.annotations += 1;
-            emit_annotation_struct(&class, &internal_name, &rust_type_name, &crate_path)
+            emit_annotation_struct(&class, &internal_name, &rust_type_name, &rt_path)
         } else {
             if class.access_flags.contains(ClassAccessFlags::INTERFACE) {
                 stats.interfaces += 1;
@@ -108,9 +108,10 @@ pub(crate) fn run(
         }
         let (pkg_parts, simple_name) = split_package_and_name(&ext_name);
         let rust_type_name = sanitize_type_ident(simple_name);
-        let stub = format!(
-            "#[derive(Debug, Clone, Copy)]\npub struct {rust_type_name};\n\nimpl {rust_type_name} {{\n    pub const CLASS_NAME: &'static str = \"{ext_name}\";\n}}\n"
+        let mut stub = format!(
+            "#[derive(Debug, Clone, Copy)]\npub struct {rust_type_name}(pub {rt_path}::JvmObject);\n\nimpl {rust_type_name} {{\n    pub const CLASS_NAME: &'static str = \"{ext_name}\";\n    pub const DESCRIPTOR: &'static str = \"L{ext_name};\";\n}}\n"
         );
+        emit_jvm_type_impl(&mut stub, &rust_type_name, &rt_path);
         stats.stubs += 1;
         insert_module_item(&mut root, &pkg_parts, stub);
     }
@@ -145,7 +146,7 @@ pub(crate) fn run(
         if !cargo_toml.exists() {
             let dep_crate = crate_path.replace('_', "-");
             let manifest = format!(
-                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n{dep_crate} = \"*\"\nmocha-bytecode = \"*\"\n"
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n{dep_crate} = \"*\"\n"
             );
             fs::write(&cargo_toml, manifest)?;
         }
@@ -424,6 +425,9 @@ fn matches_filters(internal_name: &str, filters: &[String]) -> bool {
 }
 
 fn should_skip_class_name(internal_name: &str) -> bool {
+    if internal_name.starts_with("META-INF/") {
+        return true;
+    }
     let simple = internal_name.rsplit('/').next().unwrap_or(internal_name);
     if simple == "module-info" || simple == "package-info" {
         return true;
@@ -444,7 +448,7 @@ fn emit_annotation_struct(
     class: &ClassFile<'_>,
     internal_name: &str,
     rust_name: &str,
-    crate_path: &str,
+    rt_path: &str,
 ) -> String {
     let mut elements = Vec::new();
     for method in &class.methods {
@@ -471,17 +475,17 @@ fn emit_annotation_struct(
             .attributes
             .iter()
             .any(|attr| matches!(attr, Attribute::AnnotationDefault { .. }));
-        let base_ty = annotation_field_rust_type(ret_desc);
+        let base_ty = annotation_field_rust_type(ret_desc, rt_path);
         let rust_ty = if has_default {
             format!("Option<{base_ty}>")
         } else {
-            base_ty.to_string()
+            base_ty
         };
         elements.push((name, rust_ty));
     }
 
     let mut out = String::new();
-    let _ = writeln!(out, "#[{crate_path}::mocha_annotation(\"{internal_name}\")]");
+    let _ = writeln!(out, "#[{rt_path}::mocha_annotation(\"{internal_name}\")]");
     if elements.is_empty() {
         let _ = writeln!(out, "pub struct {rust_name};");
     } else if elements.len() == 1 && elements[0].0 == "value" {
@@ -523,13 +527,15 @@ fn emit_java_binding(
 ) -> String {
     let is_interface = class.access_flags.contains(ClassAccessFlags::INTERFACE);
     let mut out = String::new();
+    let mut emitters = Vec::new();
     let _ = writeln!(out, "#[derive(Debug, Clone, Copy)]");
-    let _ = writeln!(out, "pub struct {rust_name};");
+    let _ = writeln!(out, "pub struct {rust_name}(pub {rt_path}::JvmObject);");
     let _ = writeln!(out);
     let _ = writeln!(out, "impl {rust_name} {{");
     let _ = writeln!(out, "    pub const CLASS_NAME: &'static str = \"{internal_name}\";");
+    let _ = writeln!(out, "    pub const DESCRIPTOR: &'static str = \"L{internal_name};\";");
 
-    let mut used_names = HashSet::from(["CLASS_NAME".to_string()]);
+    let mut used_names = HashSet::from(["CLASS_NAME".to_string(), "DESCRIPTOR".to_string()]);
 
     for field in &class.fields {
         if field.access_flags.contains(FieldAccessFlags::SYNTHETIC) {
@@ -568,12 +574,9 @@ fn emit_java_binding(
             out,
             "    pub fn {getter_ident}({getter_params}) -> {rust_ty} {{ ::core::unreachable!(\"call inside #[mocha_fn] / #[mocha_class]\") }}"
         );
-        let _ = writeln!(out, "    #[doc(hidden)]");
-        let _ = writeln!(out, "    #[inline]");
-        let _ = writeln!(
-            out,
-            "    pub fn {getter_emit}(code: &mut ::mocha_bytecode::CodeBuilder) -> {rt_path}::__private::JavaValueKind {{ code.{get_op}(\"{internal_name}\", \"{java_name}\", \"{desc}\"); {rt_path}::__private::JavaValueKind::{ret_kind} }}"
-        );
+        emitters.push(format!(
+            "        #[doc(hidden)]\n        #[inline]\n        pub fn {getter_emit}(code: &mut {rt_path}::mocha_bytecode::CodeBuilder) -> {rt_path}::__private::JavaValueKind {{ code.{get_op}(\"{internal_name}\", \"{java_name}\", \"{desc}\"); {rt_path}::__private::JavaValueKind::{ret_kind} }}"
+        ));
 
         if !is_final {
             let setter_ident = unique_ident(&format!("set_{java_name}"), &mut used_names);
@@ -591,12 +594,9 @@ fn emit_java_binding(
                 out,
                 "    pub fn {setter_ident}({setter_params}) {{ ::core::unreachable!(\"call inside #[mocha_fn] / #[mocha_class]\") }}"
             );
-            let _ = writeln!(out, "    #[doc(hidden)]");
-            let _ = writeln!(out, "    #[inline]");
-            let _ = writeln!(
-                out,
-                "    pub fn {setter_emit}(code: &mut ::mocha_bytecode::CodeBuilder) -> {rt_path}::__private::JavaValueKind {{ code.{put_op}(\"{internal_name}\", \"{java_name}\", \"{desc}\"); {rt_path}::__private::JavaValueKind::Void }}"
-            );
+            emitters.push(format!(
+                "        #[doc(hidden)]\n        #[inline]\n        pub fn {setter_emit}(code: &mut {rt_path}::mocha_bytecode::CodeBuilder) -> {rt_path}::__private::JavaValueKind {{ code.{put_op}(\"{internal_name}\", \"{java_name}\", \"{desc}\"); {rt_path}::__private::JavaValueKind::Void }}"
+            ));
         }
     }
 
@@ -668,16 +668,51 @@ fn emit_java_binding(
             "    pub fn {rust_method}({}){ret_clause} {{ ::core::unreachable!(\"call inside #[mocha_fn] / #[mocha_class]\") }}",
             sig_parts.join(", ")
         );
-        let _ = writeln!(out, "    #[doc(hidden)]");
-        let _ = writeln!(out, "    #[inline]");
-        let _ = writeln!(
-            out,
-            "    pub fn {emit_ident}(code: &mut ::mocha_bytecode::CodeBuilder) -> {rt_path}::__private::JavaValueKind {{ code.{invoke_op}(\"{internal_name}\", \"{java_name}\", \"{desc}\"); {rt_path}::__private::JavaValueKind::{ret_kind} }}"
-        );
+        emitters.push(format!(
+            "        #[doc(hidden)]\n        #[inline]\n        pub fn {emit_ident}(code: &mut {rt_path}::mocha_bytecode::CodeBuilder) -> {rt_path}::__private::JavaValueKind {{ code.{invoke_op}(\"{internal_name}\", \"{java_name}\", \"{desc}\"); {rt_path}::__private::JavaValueKind::{ret_kind} }}"
+        ));
+    }
+
+    if !emitters.is_empty() {
+        let _ = writeln!(out, "    {rt_path}::if_pack! {{");
+        for emitter in emitters {
+            let _ = writeln!(out, "{emitter}");
+        }
+        let _ = writeln!(out, "    }}");
     }
 
     let _ = writeln!(out, "}}");
+    emit_jvm_type_impl(&mut out, rust_name, rt_path);
     out
+}
+
+fn emit_jvm_type_impl(out: &mut String, rust_name: &str, rt_path: &str) {
+    let _ = writeln!(out);
+    let _ = writeln!(out, "unsafe impl {rt_path}::JvmType for {rust_name} {{");
+    let _ = writeln!(out, "    type Raw = {rt_path}::__private::jobject;");
+    let _ = writeln!(out, "    const DESCRIPTOR: &'static str = Self::DESCRIPTOR;");
+    let _ = writeln!(
+        out,
+        "    const JAVA_VALUE_KIND: {rt_path}::__private::JavaValueKind = {rt_path}::__private::JavaValueKind::Object;"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "    unsafe fn from_jvm(ctx: &mut {rt_path}::NativeContext, raw: Self::Raw) -> ::core::result::Result<Self, {rt_path}::NativeError> {{"
+    );
+    let _ = writeln!(
+        out,
+        "        ::core::result::Result::Ok(Self(unsafe {{ {rt_path}::JvmObject::from_jvm(ctx, raw)? }}))"
+    );
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "    fn into_jvm(self, ctx: &mut {rt_path}::NativeContext) -> ::core::result::Result<Self::Raw, {rt_path}::NativeError> {{"
+    );
+    let _ = writeln!(out, "        self.0.into_jvm(ctx)");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
 }
 
 fn emit_ident_for(rust_ident: &str) -> String {
@@ -813,22 +848,22 @@ fn render_module_node(node: &ModuleNode, depth: usize, out: &mut String) {
     }
 }
 
-fn annotation_field_rust_type(desc: &str) -> &'static str {
+fn annotation_field_rust_type(desc: &str, rt_path: &str) -> String {
     match desc {
-        "Z" => "bool",
-        "B" => "i8",
-        "C" => "u16",
-        "S" => "i16",
-        "I" => "i32",
-        "J" => "i64",
-        "F" => "f32",
-        "D" => "f64",
-        "Ljava/lang/String;" => "&'static str",
-        "[Ljava/lang/String;" => "&'static [&'static str]",
-        "[I" => "&'static [i32]",
-        "[J" => "&'static [i64]",
-        "[Z" => "&'static [bool]",
-        _ => "mocha_bytecode::AnnotationValue",
+        "Z" => "bool".to_string(),
+        "B" => "i8".to_string(),
+        "C" => "u16".to_string(),
+        "S" => "i16".to_string(),
+        "I" => "i32".to_string(),
+        "J" => "i64".to_string(),
+        "F" => "f32".to_string(),
+        "D" => "f64".to_string(),
+        "Ljava/lang/String;" => "&'static str".to_string(),
+        "[Ljava/lang/String;" => "&'static [&'static str]".to_string(),
+        "[I" => "&'static [i32]".to_string(),
+        "[J" => "&'static [i64]".to_string(),
+        "[Z" => "&'static [bool]".to_string(),
+        _ => format!("{rt_path}::__private::AnnotationValue"),
     }
 }
 

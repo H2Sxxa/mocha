@@ -1,4 +1,4 @@
-use mocha_jvm::{mocha_annotation, mocha_java, mocha_jvm_class, mocha_native, mocha_shared};
+use mocha_jvm::{mocha_annotation, mocha_bind, mocha_class, mocha_native, mocha_shared};
 
 mocha_jvm::export!(); // Auto-exports JNI_OnLoad + mocha pack metadata
 
@@ -13,11 +13,11 @@ pub struct EventBusSubscriber {
 #[mocha_annotation("net/neoforged/bus/api/SubscribeEvent")]
 pub struct SubscribeEvent;
 
-#[mocha_java("net/neoforged/neoforge/event/tick/ServerTickEvent$Post")]
+#[mocha_bind("net/neoforged/neoforge/event/tick/ServerTickEvent$Post")]
 pub trait ServerTickEventPost {}
 
-#[mocha_jvm_class("dev/mocha/demo/MochaDemoMod")]
-#[jvm(Mod("mocha_demo"))]
+#[mocha_class("dev/mocha/demo/MochaDemoMod")]
+#[annotate(Mod("mocha_demo"))]
 pub mod mocha_demo_mod {
     pub fn new() {
         super::on_mod_init();
@@ -40,10 +40,10 @@ pub fn on_milestone_tick(tick: i64) {
     eprintln!("milestone tick: {tick}");
 }
 
-#[mocha_jvm_class("dev/mocha/demo/ModEvents")]
-#[jvm(EventBusSubscriber { modid: "mocha_demo" })]
+#[mocha_class("dev/mocha/demo/ModEvents")]
+#[annotate(EventBusSubscriber { modid: "mocha_demo" })]
 pub mod mod_events {
-    #[jvm(SubscribeEvent)]
+    #[annotate(SubscribeEvent)]
     pub fn on_server_tick(_event: ServerTickEventPost) {
         if super::ModConfig::enabled() {
             let next: i64 = super::ModConfig::tick_count() + 1i64;
