@@ -882,3 +882,108 @@ fn mocha_txn_generates_verified_replay_bytecode_and_encodes_records() {
     ctx.abort();
     assert!(ctx.encoder().is_empty());
 }
+
+#[mocha_jvm::mocha_txn(class = "demo/DemoNonVoidGuiTxn", receiver = JGuiGraphics)]
+pub trait DemoNonVoidGuiTxn {
+    fn fill(&mut self, x1: i32, y1: i32, x2: i32, y2: i32, color: i32);
+
+    /// Fabric/Mojmap left-aligned text returns `int` width; replay must discard it with `pop`.
+    #[rename("drawString")]
+    fn draw_string(
+        &mut self,
+        font: JFont,
+        text: JComponent,
+        x: i32,
+        y: i32,
+        color: i32,
+        shadow: bool,
+    ) -> i32;
+
+    /// Explicit non-void JVM descriptor on a `()` trait method also discards with `pop`.
+    #[java(
+        name = "drawString",
+        descriptor = "(Ldemo/Font;Ljava/lang/String;IIIZ)I"
+    )]
+    fn draw_raw_string(
+        &mut self,
+        font: JFont,
+        text: String,
+        x: i32,
+        y: i32,
+        color: i32,
+        shadow: bool,
+    );
+
+    /// 2-slot return types (`i64` / `f64`) must discard with `pop2`.
+    #[rename("measureLong")]
+    fn measure_long(&mut self, x: i32) -> i64;
+
+    #[rename("measureDouble")]
+    fn measure_double(&mut self, x: i32) -> f64;
+
+    /// Reference return types must discard with `pop`.
+    #[rename("label")]
+    fn label(&mut self, x: i32) -> JComponent;
+}
+
+#[test]
+fn mocha_txn_discards_non_void_return_values_in_replay() {
+    use ristretto_classfile::attributes::Instruction;
+
+    let bytes = DemoNonVoidGuiTxn::build_bytes()
+        .expect("DemoNonVoidGuiTxn replay class with non-void commands should verify");
+    let cf = ristretto_classfile::ClassFile::from_bytes(&bytes).expect("valid classfile");
+
+    let replay = cf
+        .methods
+        .iter()
+        .find(|m| {
+            cf.constant_pool
+                .try_get_utf8(m.name_index)
+                .ok()
+                .map(|s| s.to_str_lossy())
+                == Some(std::borrow::Cow::Borrowed("replay"))
+        })
+        .expect("replay method should exist");
+
+    let code = replay
+        .attributes
+        .iter()
+        .find_map(|a| match a {
+            ristretto_classfile::attributes::Attribute::Code { code, .. } => Some(code),
+            _ => None,
+        })
+        .expect("replay Code attribute should exist");
+
+    let pop_count = code.iter().filter(|i| matches!(i, Instruction::Pop)).count();
+    let pop2_count = code
+        .iter()
+        .filter(|i| matches!(i, Instruction::Pop2))
+        .count();
+    assert_eq!(
+        pop_count, 3,
+        "expected 3 POP instructions (draw_string -> i32, draw_raw_string explicit )I, label -> JComponent)"
+    );
+    assert_eq!(
+        pop2_count, 2,
+        "expected 2 POP2 instructions (measure_long -> i64, measure_double -> f64)"
+    );
+
+    // Verify generated descriptors appear in the constant pool.
+    let raw_str = String::from_utf8_lossy(&bytes);
+    assert!(raw_str.contains("(Ldemo/Font;Ldemo/Component;IIIZ)I"));
+    assert!(raw_str.contains("(Ldemo/Font;Ljava/lang/String;IIIZ)I"));
+    assert!(raw_str.contains("(I)J"));
+    assert!(raw_str.contains("(I)D"));
+    assert!(raw_str.contains("(I)Ldemo/Component;"));
+
+    // Verify recorder methods still return `()` and encode records properly.
+    let mut txn = DemoNonVoidGuiTxn::begin();
+    let null_obj = mocha_jvm::jni::objects::JObject::null();
+    let () = txn.draw_string(&null_obj, &null_obj, 10, 20, -1, true);
+    let () = txn.draw_raw_string(&null_obj, &null_obj, 12, 24, -1, false);
+    let () = txn.measure_long(7);
+    let () = txn.measure_double(8);
+    let () = txn.label(9);
+    assert_eq!(txn.op_count(), 5);
+}

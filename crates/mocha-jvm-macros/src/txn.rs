@@ -5,7 +5,7 @@ use syn::{
     parse::{Parse, ParseStream},
 };
 
-use crate::jvm::{static_type_descriptor_lit, type_descriptor_tokens};
+use crate::jvm::{JvmValType, parse_val_type, static_type_descriptor_lit, type_descriptor_tokens};
 
 enum ReceiverRef {
     Literal(LitStr),
@@ -112,8 +112,54 @@ impl Parse for TxnArgs {
 #[derive(Default)]
 struct TxnMethodOverrides {
     java_name: Option<String>,
-    descriptor: Option<String>,
+    descriptor: Option<LitStr>,
     is_interface: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReturnDiscard {
+    None,
+    Pop,
+    Pop2,
+}
+
+impl ReturnDiscard {
+    fn from_rust_type(ty: &Type) -> syn::Result<Self> {
+        let val_ty = parse_val_type(ty)?;
+        Ok(match val_ty {
+            JvmValType::Void => Self::None,
+            JvmValType::Long | JvmValType::Double => Self::Pop2,
+            JvmValType::Int
+            | JvmValType::Float
+            | JvmValType::Ref
+            | JvmValType::StringRef
+            | JvmValType::Dynamic => Self::Pop,
+        })
+    }
+
+    fn from_descriptor(desc: &LitStr) -> syn::Result<Self> {
+        let value = desc.value();
+        let Some((_, ret)) = value.split_once(')') else {
+            return Err(syn::Error::new_spanned(
+                desc,
+                format!("invalid JVM method descriptor `{value}`: missing `)`"),
+            ));
+        };
+        match ret {
+            "V" => Ok(Self::None),
+            "J" | "D" => Ok(Self::Pop2),
+            "Z" | "B" | "C" | "S" | "I" | "F" => Ok(Self::Pop),
+            s if (s.starts_with('L') && s.ends_with(';') && s.len() > 2)
+                || (s.starts_with('[') && s.len() > 1) =>
+            {
+                Ok(Self::Pop)
+            }
+            _ => Err(syn::Error::new_spanned(
+                desc,
+                format!("invalid JVM return type `{ret}` in descriptor `{value}`"),
+            )),
+        }
+    }
 }
 
 fn parse_method_overrides(attrs: &[Attribute]) -> syn::Result<TxnMethodOverrides> {
@@ -155,7 +201,7 @@ fn parse_method_overrides(attrs: &[Attribute]) -> syn::Result<TxnMethodOverrides
                             "`descriptor` must be a string literal",
                         ));
                     };
-                    out.descriptor = Some(s.value());
+                    out.descriptor = Some(s);
                 }
                 Meta::Path(p) if p.is_ident("interface") => {
                     out.is_interface = true;
@@ -301,6 +347,7 @@ pub(crate) fn expand_txn(args: TxnArgs, item: ItemTrait) -> syn::Result<TokenStr
         is_interface: bool,
         params: Vec<(syn::Ident, TxnParamKind, Type)>,
         descriptor_expr: TokenStream2,
+        return_discard: ReturnDiscard,
         total_slots: usize,
     }
 
@@ -311,25 +358,36 @@ pub(crate) fn expand_txn(args: TxnArgs, item: ItemTrait) -> syn::Result<TokenStr
         let TraitItem::Fn(method) = member else {
             return Err(syn::Error::new_spanned(
                 member,
-                "#[mocha_txn] trait may only contain `void` command methods",
+                "#[mocha_txn] trait may only contain command methods",
             ));
         };
 
-        // Enforce `void` return type (§5.1 / §5.5).
-        match &method.sig.output {
-            ReturnType::Default => {}
-            ReturnType::Type(_, ty) => {
-                let is_unit = matches!(ty.as_ref(), Type::Tuple(t) if t.elems.is_empty());
-                if !is_unit {
+        let overrides = parse_method_overrides(&method.attrs)?;
+
+        let rust_return = match &method.sig.output {
+            ReturnType::Default => None,
+            ReturnType::Type(_, ty) => Some((ReturnDiscard::from_rust_type(ty)?, ty.as_ref())),
+        };
+
+        let return_discard = match (&overrides.descriptor, rust_return) {
+            (Some(desc_lit), Some((rust_discard, _))) => {
+                let desc_discard = ReturnDiscard::from_descriptor(desc_lit)?;
+                if rust_discard != ReturnDiscard::None && rust_discard != desc_discard {
                     return Err(syn::Error::new_spanned(
                         &method.sig.output,
-                        "#[mocha_txn] commands must return `()` (void); transactions do not return values",
+                        format!(
+                            "#[mocha_txn] method return type conflicts with explicit #[java(descriptor = \"{}\")]",
+                            desc_lit.value()
+                        ),
                     ));
                 }
+                desc_discard
             }
-        }
+            (Some(desc_lit), None) => ReturnDiscard::from_descriptor(desc_lit)?,
+            (None, Some((rust_discard, _))) => rust_discard,
+            (None, None) => ReturnDiscard::None,
+        };
 
-        let overrides = parse_method_overrides(&method.attrs)?;
         let fn_ident = method.sig.ident.clone();
         let raw_name = fn_ident.to_string();
         let rust_name = raw_name.strip_prefix("r#").unwrap_or(&raw_name).to_string();
@@ -375,16 +433,27 @@ pub(crate) fn expand_txn(args: TxnArgs, item: ItemTrait) -> syn::Result<TokenStr
             .collect::<syn::Result<Vec<_>>>()?;
 
         let descriptor_expr = match overrides.descriptor {
-            Some(d) => quote!(::std::string::String::from(#d)),
-            None => quote!({
-                let mut __d = ::std::string::String::from("(");
-                #(
-                    let __pd: ::std::string::String = #param_descs;
-                    __d.push_str(&__pd);
-                )*
-                __d.push_str(")V");
-                __d
-            }),
+            Some(d) => {
+                let d_str = d.value();
+                quote!(::std::string::String::from(#d_str))
+            }
+            None => {
+                let ret_desc = match rust_return {
+                    Some((_, ty)) => type_descriptor_tokens(ty)?,
+                    None => quote!(::std::string::String::from("V")),
+                };
+                quote!({
+                    let mut __d = ::std::string::String::from("(");
+                    #(
+                        let __pd: ::std::string::String = #param_descs;
+                        __d.push_str(&__pd);
+                    )*
+                    __d.push(')');
+                    let __rd: ::std::string::String = #ret_desc;
+                    __d.push_str(&__rd);
+                    __d
+                })
+            }
         };
 
         if total_slots > max_arg_slots {
@@ -398,6 +467,7 @@ pub(crate) fn expand_txn(args: TxnArgs, item: ItemTrait) -> syn::Result<TokenStr
             is_interface: args.is_interface || overrides.is_interface,
             params,
             descriptor_expr,
+            return_discard,
             total_slots,
         });
     }
@@ -590,6 +660,12 @@ pub(crate) fn expand_txn(args: TxnArgs, item: ItemTrait) -> syn::Result<TokenStr
             }
         };
 
+        let discard_op = match op.return_discard {
+            ReturnDiscard::None => quote! {},
+            ReturnDiscard::Pop => quote! { __code.pop(); },
+            ReturnDiscard::Pop2 => quote! { __code.raw(#rt::mocha_bytecode::Instruction::Pop2); },
+        };
+
         replay_arms.push(quote! {
             {
                 let __next_arm = __code.new_label();
@@ -599,6 +675,7 @@ pub(crate) fn expand_txn(args: TxnArgs, item: ItemTrait) -> syn::Result<TokenStr
                 __code.aload(4);
                 #(#load_args_ops)*
                 #invoke_op
+                #discard_op
                 __code.goto(__loop_next);
                 __code.place(__next_arm);
             }
@@ -631,8 +708,9 @@ pub(crate) fn expand_txn(args: TxnArgs, item: ItemTrait) -> syn::Result<TokenStr
 
         /// Typed call-transaction recorder generated by `#[mocha_txn]`.
         ///
-        /// Records adjacent `void` calls on a single JVM receiver into a fixed-stride
-        /// command buffer and replays them across **one** JNI boundary on [`commit`].
+        /// Records adjacent JVM calls on a single JVM receiver into a fixed-stride
+        /// command buffer and replays them across **one** JNI boundary on [`commit`]
+        /// (discarding any non-`void` JVM return values during replay).
         #[derive(Debug)]
         #vis struct #ident {
             encoder: #rt::TxnEncoder<{ #stride }>,

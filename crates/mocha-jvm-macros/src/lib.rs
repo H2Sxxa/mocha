@@ -129,8 +129,9 @@ pub fn mocha_shared(attribute: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 /// Declares a typed call transaction (`#[mocha_txn(class = "...", receiver = ...)]`)
-/// that records adjacent `void` JVM calls on a single receiver and replays them
+/// that records adjacent JVM calls on a single receiver and replays them
 /// across one JNI boundary via generated JVM bytecode (`replay(Object, Object[], int[], int)`).
+/// Non-`void` JVM return values are discarded (`pop` / `pop2`) during replay.
 #[proc_macro_attribute]
 pub fn mocha_txn(attribute: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attribute as txn::TxnArgs);

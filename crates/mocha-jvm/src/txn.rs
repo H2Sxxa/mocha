@@ -1,7 +1,7 @@
 //! Controlled call-transaction runtime (`TxnEncoder`, `TxnContext`, and replay dispatch).
 //!
-//! Collapses many adjacent `void` JVM calls on a single receiver into **one**
-//! JNI boundary crossing:
+//! Collapses many adjacent JVM calls on a single receiver into **one**
+//! JNI boundary crossing (discarding any non-`void` JVM return values during replay):
 //!
 //! ```text
 //! begin() -> record* -> commit(env, receiver)
