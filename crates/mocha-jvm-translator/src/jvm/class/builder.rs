@@ -5,12 +5,16 @@ use quote::quote;
 use syn::{Expr, Fields, ItemStruct, Visibility};
 
 use crate::jvm::{
-    ClassRef, JvmClassArgs, annotation, extract_java_method_name, shadow::ident_text,
+    ClassRef, JvmClassArgs, annotation, extract_java_method_name,
+    shadow::ident_text,
     strip_mocha_attrs,
     types::{JvmValType, parse_val_type, type_descriptor_tokens},
 };
 
-pub(super) fn expand_jvm_class(args: JvmClassArgs, mut item: ItemStruct) -> syn::Result<TokenStream2> {
+pub(super) fn expand_jvm_class(
+    args: JvmClassArgs,
+    mut item: ItemStruct,
+) -> syn::Result<TokenStream2> {
     if !item.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
             item.generics,
@@ -57,6 +61,7 @@ pub(super) fn expand_jvm_class(args: JvmClassArgs, mut item: ItemStruct) -> syn:
     let vis = item.vis.clone();
     let mut field_specs = Vec::new();
     let mut field_kind_arms = Vec::new();
+    let mut field_descriptor_arms = Vec::new();
     let mut field_get_arms = Vec::new();
     let mut field_set_arms = Vec::new();
     let mut seen_fields = HashSet::new();
@@ -108,16 +113,17 @@ pub(super) fn expand_jvm_class(args: JvmClassArgs, mut item: ItemStruct) -> syn:
                         #(#field_annotations)*
                     )
                 });
-                field_kind_arms.push(quote! { #jvm_name => #kind, });
+                field_kind_arms.push(quote! { #rust_name => #kind, });
+                field_descriptor_arms.push(quote! { #rust_name => #descriptor, });
                 field_get_arms.push(quote! {
-                    #jvm_name => {
+                    #rust_name => {
                         let __desc: ::std::string::String = #descriptor;
                         code.get_field(Self::CLASS_NAME, #jvm_name, &__desc);
                         #kind
                     }
                 });
                 field_set_arms.push(quote! {
-                    #jvm_name => {
+                    #rust_name => {
                         let __desc: ::std::string::String = #descriptor;
                         code.put_field(Self::CLASS_NAME, #jvm_name, &__desc);
                         #rt::__private::JavaValueKind::Void
@@ -190,6 +196,15 @@ pub(super) fn expand_jvm_class(args: JvmClassArgs, mut item: ItemStruct) -> syn:
                 pub fn __mocha_field_kind(field: &str) -> #rt::__private::JavaValueKind {
                     match field {
                         #(#field_kind_arms)*
+                        other => panic!("unknown JVM field `{other}` on {}", Self::CLASS_NAME),
+                    }
+                }
+
+                #[doc(hidden)]
+                #[allow(dead_code)]
+                pub fn __mocha_field_descriptor(field: &str) -> ::std::string::String {
+                    match field {
+                        #(#field_descriptor_arms)*
                         other => panic!("unknown JVM field `{other}` on {}", Self::CLASS_NAME),
                     }
                 }

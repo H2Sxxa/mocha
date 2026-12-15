@@ -264,6 +264,8 @@ pub fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<TokenStr
     let ffm_thunk_ident = format_ident!("__mocha_ffm_thunk_{ident_text}");
     let register_ident = format_ident!("__mocha_native_register_{ident_text}");
     let emit_ident = format_ident!("__mocha_emit_{ident_text}");
+    let kind_ident = format_ident!("__mocha_kind_{ident_text}");
+    let desc_ident = format_ident!("__mocha_desc_{ident_text}");
     let visibility = &function.vis;
     let class = &args.class;
     let name = args
@@ -509,7 +511,9 @@ pub fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<TokenStr
         let pkg = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|_| "mocha".to_string());
         let class_str = class.to_token_stream().to_string();
         let name_val = name.value();
-        let hash = fnv1a_32(&format!("{pkg}:{class_str}:{name_val}:{ffm_sig_fingerprint}"));
+        let hash = fnv1a_32(&format!(
+            "{pkg}:{class_str}:{name_val}:{ffm_sig_fingerprint}"
+        ));
         let ffm_symbol = format!(
             "__mocha_ffm_{}_{}_{:08x}",
             sanitize_symbol_part(&pkg),
@@ -628,6 +632,18 @@ pub fn expand_native(args: NativeArgs, function: ItemFn) -> syn::Result<TokenStr
         }
 
         #rt::__if_pack! {
+            #[doc(hidden)]
+            #[allow(dead_code, non_snake_case)]
+            #visibility fn #kind_ident() -> #rt::__private::JavaValueKind {
+                <#value_type as #rt::JvmType>::JAVA_VALUE_KIND
+            }
+
+            #[doc(hidden)]
+            #[allow(dead_code, non_snake_case)]
+            #visibility fn #desc_ident() -> ::std::string::String {
+                ::std::string::String::from(<#value_type as #rt::JvmType>::DESCRIPTOR)
+            }
+
             #[doc(hidden)]
             #[allow(dead_code, non_snake_case)]
             #visibility fn #emit_ident(

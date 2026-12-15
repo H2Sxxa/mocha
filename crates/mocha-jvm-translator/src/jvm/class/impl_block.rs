@@ -16,8 +16,9 @@ use crate::jvm::{
         method_signature::{derive_method_descriptor, validate_impl_method},
         static_field::{is_jvm_static_new, jvm_static_inner_type},
     },
-    expand_jvm_fn_with_siblings, extract_java_method_name, resolve_string_consts, strip_mocha_attrs,
+    expand_jvm_fn_with_siblings, extract_java_method_name, resolve_string_consts,
     shadow::{TypecheckShadowVisitor, ident_text, strip_param_mutability},
+    strip_mocha_attrs,
     translator::{Binding, SiblingMethod, SyntaxRegistry},
     types::{self, JvmValType, parse_val_type, type_descriptor_tokens},
 };
@@ -27,6 +28,7 @@ struct MethodMeta {
     builder_ident: Ident,
     jvm_name: String,
     descriptor: TokenStream2,
+    return_descriptor: TokenStream2,
     return_type: JvmValType,
     is_ctor: bool,
     has_receiver: bool,
@@ -93,6 +95,7 @@ pub(super) fn expand_jvm_class_impl_with_registry(
     let mut fn_items = Vec::new();
     let mut static_field_specs = Vec::new();
     let mut static_kind_arms = Vec::new();
+    let mut static_descriptor_arms = Vec::new();
     let mut static_get_arms = Vec::new();
     let mut static_set_arms = Vec::new();
 
@@ -154,16 +157,17 @@ pub(super) fn expand_jvm_class_impl_with_registry(
                             #(#annotations)*
                         )
                     });
-                    static_kind_arms.push(quote! { #jvm_name => #kind, });
+                    static_kind_arms.push(quote! { #rust_name => #kind, });
+                    static_descriptor_arms.push(quote! { #rust_name => #descriptor, });
                     static_get_arms.push(quote! {
-                        #jvm_name => {
+                        #rust_name => {
                             let __desc: ::std::string::String = #descriptor;
                             code.get_static(Self::CLASS_NAME, #jvm_name, &__desc);
                             #kind
                         }
                     });
                     static_set_arms.push(quote! {
-                        #jvm_name => {
+                        #rust_name => {
                             let __desc: ::std::string::String = #descriptor;
                             code.put_static(Self::CLASS_NAME, #jvm_name, &__desc);
                             #rt::__private::JavaValueKind::Void
@@ -173,6 +177,7 @@ pub(super) fn expand_jvm_class_impl_with_registry(
                         rust_name.clone(),
                         Binding::StaticField {
                             owner: quote!(Self::CLASS_NAME),
+                            rust_name: rust_name.clone(),
                             name: jvm_name,
                             descriptor,
                             ty,
@@ -286,6 +291,14 @@ pub(super) fn expand_jvm_class_impl_with_registry(
         let is_private = matches!(impl_fn.vis, Visibility::Inherited);
         let jvm_name = java_override.unwrap_or_else(|| rust_name.clone());
         let (descriptor, return_type) = derive_method_descriptor(&impl_fn, is_ctor)?;
+        let return_descriptor = if is_ctor {
+            quote!(::std::string::String::from("V"))
+        } else {
+            match &impl_fn.sig.output {
+                syn::ReturnType::Default => quote!(::std::string::String::from("V")),
+                syn::ReturnType::Type(_, ty) => type_descriptor_tokens(ty)?,
+            }
+        };
 
         let mut function = ItemFn {
             attrs: attrs.clone(),
@@ -297,9 +310,7 @@ pub(super) fn expand_jvm_class_impl_with_registry(
             if super_args > count_non_receiver_params(&impl_fn.sig) {
                 return Err(syn::Error::new_spanned(
                     &impl_fn.sig,
-                    format!(
-                        "`#[super_args({super_args})]` exceeds constructor parameter count"
-                    ),
+                    format!("`#[super_args({super_args})]` exceeds constructor parameter count"),
                 ));
             }
             let init_fields = extract_constructor_fields(&mut function, &self_ty)?;
@@ -406,6 +417,7 @@ pub(super) fn expand_jvm_class_impl_with_registry(
             builder_ident,
             jvm_name,
             descriptor,
+            return_descriptor,
             return_type,
             is_ctor,
             has_receiver,
@@ -417,6 +429,8 @@ pub(super) fn expand_jvm_class_impl_with_registry(
     let mut method_emitters = Vec::new();
     let mut ctor_descriptors = Vec::new();
     let mut method_registrations = Vec::new();
+    let mut method_kind_helpers = Vec::new();
+    let mut method_descriptor_helpers = Vec::new();
     for meta in &method_metas {
         let jvm_name = &meta.jvm_name;
         let descriptor = &meta.descriptor;
@@ -436,6 +450,7 @@ pub(super) fn expand_jvm_class_impl_with_registry(
                 quote!(code.invoke_static(Self::CLASS_NAME, #jvm_name, &__desc);)
             };
             let emit_ident = format_ident!("__mocha_emit_{}", meta.rust_name);
+            let kind_ident = format_ident!("__mocha_kind_{}", meta.rust_name);
             method_emitters.push(quote! {
                 #[doc(hidden)]
                 #[allow(dead_code)]
@@ -445,6 +460,22 @@ pub(super) fn expand_jvm_class_impl_with_registry(
                     let __desc: ::std::string::String = #descriptor;
                     #invoke
                     #ret_kind
+                }
+            });
+            method_kind_helpers.push(quote! {
+                #[doc(hidden)]
+                #[allow(dead_code)]
+                pub fn #kind_ident() -> #rt::__private::JavaValueKind {
+                    #ret_kind
+                }
+            });
+            let desc_ident = format_ident!("__mocha_desc_{}", meta.rust_name);
+            let return_descriptor = &meta.return_descriptor;
+            method_descriptor_helpers.push(quote! {
+                #[doc(hidden)]
+                #[allow(dead_code)]
+                pub fn #desc_ident() -> ::std::string::String {
+                    #return_descriptor
                 }
             });
         }
@@ -493,6 +524,20 @@ pub(super) fn expand_jvm_class_impl_with_registry(
             match field {
                 #(#static_kind_arms)*
                 other => panic!("unknown JVM static field `{other}` on {}", Self::CLASS_NAME),
+            }
+        }
+
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        pub fn __mocha_static_field_descriptor(
+            field: &str,
+        ) -> ::std::string::String {
+            match field {
+                #(#static_descriptor_arms)*
+                other => panic!(
+                    "unknown JVM static field `{other}` on {}",
+                    Self::CLASS_NAME
+                ),
             }
         }
 
@@ -547,6 +592,8 @@ pub(super) fn expand_jvm_class_impl_with_registry(
             mod #shadow_mod_ident {
                 use super::*;
 
+                fn __mocha_same_type<T>(_: &T, _: &T) {}
+
                 trait #shadow_trait_ident: Sized {
                     #(#shadow_trait_sigs)*
                 }
@@ -576,6 +623,8 @@ pub(super) fn expand_jvm_class_impl_with_registry(
         #rt::__if_pack! {
             impl #self_ty {
                 #(#method_emitters)*
+                #(#method_kind_helpers)*
+                #(#method_descriptor_helpers)*
                 #(#ctor_descriptors)*
                 #static_field_accessors
 
@@ -597,4 +646,3 @@ pub(super) fn expand_jvm_class_impl_with_registry(
         }
     })
 }
-

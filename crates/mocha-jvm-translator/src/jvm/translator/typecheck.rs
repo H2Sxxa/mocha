@@ -7,7 +7,7 @@ use super::{
     Binding, SiblingMethod,
     ir::{
         ArithOp, CmpOp, HirExpr, HirExprKind, HirLValue, HirStmt, LogicOp, TirCastOp, TirCond,
-        TirConst, TirExpr, TirExprKind, TirStmt, UnaryOp,
+        TirConst, TirExpr, TirExprKind, TirNarrow, TirStmt, UnaryOp,
     },
 };
 use crate::jvm::{
@@ -22,6 +22,7 @@ mod operators;
 mod path_resolution;
 mod static_field;
 
+use expression_typing::is_auto_int_hir;
 use integer_literals::check_int_lit;
 use operators::{validate_arith_op, validate_compound_op};
 use static_field::StaticFieldTarget;
@@ -35,6 +36,7 @@ pub(super) struct TypeChecker<'a> {
     lifted: &'a mut LiftedNatives,
     next_local: u16,
     expected_return: JvmValType,
+    expected_return_syn: Option<syn::Type>,
     loop_depth: usize,
 }
 
@@ -48,6 +50,7 @@ impl<'a> TypeChecker<'a> {
         lifted: &'a mut LiftedNatives,
         next_local: u16,
         expected_return: JvmValType,
+        expected_return_syn: Option<syn::Type>,
     ) -> Self {
         Self {
             bindings,
@@ -58,6 +61,7 @@ impl<'a> TypeChecker<'a> {
             lifted,
             next_local,
             expected_return,
+            expected_return_syn,
             loop_depth: 0,
         }
     }
@@ -87,10 +91,7 @@ impl<'a> TypeChecker<'a> {
                 annotated_ty,
                 init,
             } => {
-                let expected_ty = annotated_ty
-                    .as_deref()
-                    .map(parse_val_type)
-                    .transpose()?;
+                let expected_ty = annotated_ty.as_deref().map(parse_val_type).transpose()?;
                 let init_array_elem = self.resolve_array_elem_kind(init);
                 let mut value = self.check_expr(init, expected_ty)?;
                 let ty = expected_ty.unwrap_or(value.ty);
@@ -114,10 +115,8 @@ impl<'a> TypeChecker<'a> {
                         && array_elem.is_none()
                         && let syn::Type::Path(tp) = syn_ty
                     {
-                        let is_untyped_obj = tp
-                            .path
-                            .get_ident()
-                            .is_some_and(|id| id == "JvmObject");
+                        let is_untyped_obj =
+                            tp.path.get_ident().is_some_and(|id| id == "JvmObject");
                         if !is_untyped_obj {
                             value = TirExpr::new(
                                 JvmValType::Ref,
@@ -234,6 +233,7 @@ impl<'a> TypeChecker<'a> {
                     let hint =
                         (self.expected_return != JvmValType::Void).then_some(self.expected_return);
                     let checked = self.check_expr(expr, hint)?;
+                    let checked = self.coerce_return_value(checked);
                     let ty = if self.expected_return != JvmValType::Void {
                         self.expected_return
                     } else {
@@ -262,6 +262,7 @@ impl<'a> TypeChecker<'a> {
                     .then_some(self.expected_return);
                 let checked = self.check_expr(expr, hint)?;
                 if !has_semi && self.expected_return != JvmValType::Void {
+                    let checked = self.coerce_return_value(checked);
                     Ok(TirStmt::Return {
                         value: Some(checked),
                         ty: self.expected_return,
@@ -298,7 +299,7 @@ impl<'a> TypeChecker<'a> {
             HirLValue::ArrayIndex { array, index, .. } => {
                 let elem_kind = self
                     .resolve_array_elem_kind(array)
-                    .unwrap_or(ArrayElemKind::Ref);
+                    .unwrap_or(ArrayElemKind::Dynamic);
                 let array = self.check_expr(array, None)?;
                 let index = self.check_expr(index, Some(JvmValType::Int))?;
                 let value = self.check_expr(value, Some(elem_kind.val_type()))?;
@@ -355,7 +356,9 @@ impl<'a> TypeChecker<'a> {
                 }
                 Some(_) => Err(syn::Error::new(
                     *span,
-                    format!("`{name}` is a parameter or constant; bind a `let mut` local to mutate it"),
+                    format!(
+                        "`{name}` is a parameter or constant; bind a `let mut` local to mutate it"
+                    ),
                 )),
                 None => Err(syn::Error::new(
                     *span,
@@ -397,17 +400,16 @@ impl<'a> TypeChecker<'a> {
                 )),
                 Some(_) => Err(syn::Error::new(
                     *vspan,
-                    format!("`{name}` is a parameter or constant; bind a `let mut` local to mutate it"),
+                    format!(
+                        "`{name}` is a parameter or constant; bind a `let mut` local to mutate it"
+                    ),
                 )),
                 None => Err(syn::Error::new(
                     *vspan,
                     format!("unknown local variable `{name}` in Mocha bytecode"),
                 )),
             },
-            HirLValue::InstanceField {
-                span: fspan,
-                field,
-            } => {
+            HirLValue::InstanceField { span: fspan, field } => {
                 let Some(self_ty) = self.self_type.clone() else {
                     return Err(syn::Error::new(
                         *fspan,
@@ -416,8 +418,8 @@ impl<'a> TypeChecker<'a> {
                 };
                 let hint = self.peek_expr_type(rhs);
                 let right = self.check_expr(rhs, hint)?;
-                let op_ty = if right.ty == JvmValType::Dynamic {
-                    hint.unwrap_or(JvmValType::Int)
+                let op_ty = if right.ty == JvmValType::Dynamic || is_auto_int_tir(&right) {
+                    JvmValType::Dynamic
                 } else {
                     right.ty
                 };
@@ -427,10 +429,7 @@ impl<'a> TypeChecker<'a> {
                     TirExprKind::ClassFieldGet {
                         class_path: quote!(#self_ty),
                         field: field.clone(),
-                        object: Box::new(TirExpr::new(
-                            JvmValType::Ref,
-                            TirExprKind::LoadThis,
-                        )),
+                        object: Box::new(TirExpr::new(JvmValType::Ref, TirExprKind::LoadThis)),
                     },
                 );
                 let value = TirExpr::new(
@@ -449,11 +448,7 @@ impl<'a> TypeChecker<'a> {
                     value,
                 })
             }
-            HirLValue::ObjectField {
-                object,
-                field,
-                ..
-            } => {
+            HirLValue::ObjectField { object, field, .. } => {
                 let handle_path = self.resolve_handle_path(object).ok_or_else(|| {
                     syn::Error::new(
                         span,
@@ -463,8 +458,8 @@ impl<'a> TypeChecker<'a> {
                 let object_value = self.check_expr(object, None)?;
                 let hint = self.peek_expr_type(rhs);
                 let right = self.check_expr(rhs, hint)?;
-                let op_ty = if right.ty == JvmValType::Dynamic {
-                    hint.unwrap_or(JvmValType::Int)
+                let op_ty = if right.ty == JvmValType::Dynamic || is_auto_int_tir(&right) {
+                    JvmValType::Dynamic
                 } else {
                     right.ty
                 };
@@ -475,9 +470,8 @@ impl<'a> TypeChecker<'a> {
                     .next_local
                     .checked_add(JvmValType::Ref.slots())
                     .ok_or_else(|| syn::Error::new(span, "local variable slot overflow"))?;
-                let load_object = || {
-                    TirExpr::new(JvmValType::Ref, TirExprKind::LoadLocal(object_slot))
-                };
+                let load_object =
+                    || TirExpr::new(JvmValType::Ref, TirExprKind::LoadLocal(object_slot));
                 let left = TirExpr::new(
                     op_ty,
                     TirExprKind::ClassFieldGet {
@@ -516,6 +510,34 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    fn coerce_return_value(&self, value: TirExpr) -> TirExpr {
+        if !matches!(
+            self.expected_return,
+            JvmValType::Ref | JvmValType::StringRef
+        ) {
+            return value;
+        }
+        let Some(syn_ty) = &self.expected_return_syn else {
+            return value;
+        };
+        let Some(class) = return_checkcast_class(syn_ty) else {
+            return value;
+        };
+        if !matches!(
+            value.ty,
+            JvmValType::Ref | JvmValType::StringRef | JvmValType::Dynamic
+        ) {
+            return value;
+        }
+        TirExpr::new(
+            self.expected_return,
+            TirExprKind::Cast {
+                expr: Box::new(value),
+                cast_op: TirCastOp::CheckCastExpr(class),
+            },
+        )
+    }
+
     fn check_cond(&mut self, expr: &HirExpr) -> syn::Result<TirCond> {
         match &expr.kind {
             HirExprKind::Unary {
@@ -551,11 +573,7 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    fn check_expr(
-        &mut self,
-        expr: &HirExpr,
-        expected: Option<JvmValType>,
-    ) -> syn::Result<TirExpr> {
+    fn check_expr(&mut self, expr: &HirExpr, expected: Option<JvmValType>) -> syn::Result<TirExpr> {
         let span = expr.span;
         match &expr.kind {
             HirExprKind::IntLit { lit, sign } => check_int_lit(lit, *sign, expected),
@@ -751,10 +769,10 @@ impl<'a> TypeChecker<'a> {
                             };
                             let (class_path, field) = match target {
                                 StaticFieldTarget::Local {
-                                    class_path, name, ..
-                                } => {
-                                    (class_path, name)
-                                }
+                                    class_path,
+                                    rust_name,
+                                    ..
+                                } => (class_path, rust_name),
                                 StaticFieldTarget::External { class_path, field } => {
                                     (quote!(#class_path), field)
                                 }
@@ -788,6 +806,8 @@ impl<'a> TypeChecker<'a> {
                     .map(|arg| self.check_expr(arg, None))
                     .collect::<syn::Result<Vec<_>>>()?;
                 let emit_ident = format_ident!("__mocha_emit_{method}");
+                let kind_ident = format_ident!("__mocha_kind_{method}");
+                let desc_ident = format_ident!("__mocha_desc_{method}");
                 let mut emit_args = Vec::with_capacity(checked_args.len() + 1);
                 emit_args.push(receiver);
                 emit_args.extend(checked_args);
@@ -795,6 +815,8 @@ impl<'a> TypeChecker<'a> {
                     expected.unwrap_or(JvmValType::Dynamic),
                     TirExprKind::DynamicEmitCall {
                         emit_path: quote!(#handle_path::#emit_ident),
+                        kind_path: quote!(#handle_path::#kind_ident()),
+                        descriptor_path: quote!(#handle_path::#desc_ident()),
                         args: emit_args,
                     },
                 ))
@@ -802,7 +824,7 @@ impl<'a> TypeChecker<'a> {
             HirExprKind::ArrayIndex { array, index } => {
                 let elem_kind = self
                     .resolve_array_elem_kind(array)
-                    .unwrap_or(ArrayElemKind::Ref);
+                    .unwrap_or(ArrayElemKind::Dynamic);
                 let array = self.check_expr(array, None)?;
                 let index = self.check_expr(index, Some(JvmValType::Int))?;
                 Ok(TirExpr::new(
@@ -823,6 +845,7 @@ impl<'a> TypeChecker<'a> {
                             | JvmValType::Long
                             | JvmValType::Float
                             | JvmValType::Double
+                            | JvmValType::Dynamic
                     ) {
                         return Err(syn::Error::new(
                             span,
@@ -858,9 +881,11 @@ impl<'a> TypeChecker<'a> {
             HirExprKind::Binary { op, left, right } => {
                 let (left, right, op_ty) = if matches!(op, ArithOp::Shl | ArithOp::Shr) {
                     let l = self.check_expr(left, expected)?;
-                    let r = self.check_expr(right, Some(JvmValType::Int))?;
-                    let effective = if l.ty == JvmValType::Dynamic {
-                        JvmValType::Int
+                    let r_hint = (self.peek_expr_type(right).is_some() || is_auto_int_hir(right))
+                        .then_some(JvmValType::Int);
+                    let r = self.check_expr(right, r_hint)?;
+                    let effective = if l.ty == JvmValType::Dynamic || r.ty == JvmValType::Dynamic {
+                        JvmValType::Dynamic
                     } else {
                         l.ty
                     };
@@ -888,52 +913,67 @@ impl<'a> TypeChecker<'a> {
             }
             HirExprKind::Cast { expr: inner, ty } => {
                 let dst_ty = parse_val_type(ty)?;
-                let src_hint = (dst_ty == JvmValType::Long).then_some(JvmValType::Long);
-                let checked = self.check_expr(inner, src_hint)?;
-                let effective_src = if checked.ty == JvmValType::Dynamic {
-                    if dst_ty == JvmValType::Ref {
-                        JvmValType::Ref
-                    } else {
-                        JvmValType::Int
-                    }
-                } else {
-                    checked.ty
-                };
+                let checked = self.check_expr(inner, None)?;
                 let narrow_hint = if let syn::Type::Path(tp) = ty.as_ref() {
                     tp.path.get_ident().map(|id| id.to_string())
                 } else {
                     None
                 };
-                let cast_op = match (effective_src, dst_ty) {
-                    (JvmValType::Int, JvmValType::Int) => match narrow_hint.as_deref() {
-                        Some("i8") => TirCastOp::I2b,
-                        Some("i16") => TirCastOp::I2s,
-                        Some("u16" | "char") => TirCastOp::I2c,
-                        _ => TirCastOp::Noop,
-                    },
-                    (JvmValType::Long, JvmValType::Long)
-                    | (JvmValType::Float, JvmValType::Float)
-                    | (JvmValType::Double, JvmValType::Double) => TirCastOp::Noop,
-                    (JvmValType::Int, JvmValType::Long) => TirCastOp::I2l,
-                    (JvmValType::Int, JvmValType::Float) => TirCastOp::I2f,
-                    (JvmValType::Int, JvmValType::Double) => TirCastOp::I2d,
-                    (JvmValType::Long, JvmValType::Int) => TirCastOp::L2i,
-                    (JvmValType::Long, JvmValType::Float) => TirCastOp::L2f,
-                    (JvmValType::Long, JvmValType::Double) => TirCastOp::L2d,
-                    (JvmValType::Float, JvmValType::Int) => TirCastOp::F2i,
-                    (JvmValType::Float, JvmValType::Long) => TirCastOp::F2l,
-                    (JvmValType::Float, JvmValType::Double) => TirCastOp::F2d,
-                    (JvmValType::Double, JvmValType::Int) => TirCastOp::D2i,
-                    (JvmValType::Double, JvmValType::Long) => TirCastOp::D2l,
-                    (JvmValType::Double, JvmValType::Float) => TirCastOp::D2f,
-                    (JvmValType::Ref | JvmValType::StringRef, JvmValType::Ref) => {
-                        TirCastOp::CheckCastExpr(quote!(#ty::CLASS_NAME))
+                let narrow = match narrow_hint.as_deref() {
+                    Some("i8") => TirNarrow::I2b,
+                    Some("i16") => TirNarrow::I2s,
+                    Some("u16" | "char") => TirNarrow::I2c,
+                    _ => TirNarrow::None,
+                };
+                let cast_op = if checked.ty == JvmValType::Dynamic {
+                    match dst_ty {
+                        JvmValType::Ref => TirCastOp::CheckCastExpr(quote!(#ty::CLASS_NAME)),
+                        JvmValType::Int
+                        | JvmValType::Long
+                        | JvmValType::Float
+                        | JvmValType::Double => TirCastOp::DynamicPrimitive {
+                            dst: dst_ty,
+                            narrow,
+                        },
+                        _ => {
+                            return Err(syn::Error::new_spanned(
+                                ty,
+                                "unsupported primitive cast in Mocha bytecode",
+                            ));
+                        }
                     }
-                    _ => {
-                        return Err(syn::Error::new_spanned(
-                            ty,
-                            "unsupported primitive cast in Mocha bytecode",
-                        ));
+                } else {
+                    match (checked.ty, dst_ty) {
+                        (JvmValType::Int, JvmValType::Int) => match narrow {
+                            TirNarrow::I2b => TirCastOp::I2b,
+                            TirNarrow::I2s => TirCastOp::I2s,
+                            TirNarrow::I2c => TirCastOp::I2c,
+                            TirNarrow::None => TirCastOp::Noop,
+                        },
+                        (JvmValType::Long, JvmValType::Long)
+                        | (JvmValType::Float, JvmValType::Float)
+                        | (JvmValType::Double, JvmValType::Double) => TirCastOp::Noop,
+                        (JvmValType::Int, JvmValType::Long) => TirCastOp::I2l,
+                        (JvmValType::Int, JvmValType::Float) => TirCastOp::I2f,
+                        (JvmValType::Int, JvmValType::Double) => TirCastOp::I2d,
+                        (JvmValType::Long, JvmValType::Int) => TirCastOp::L2i,
+                        (JvmValType::Long, JvmValType::Float) => TirCastOp::L2f,
+                        (JvmValType::Long, JvmValType::Double) => TirCastOp::L2d,
+                        (JvmValType::Float, JvmValType::Int) => TirCastOp::F2i,
+                        (JvmValType::Float, JvmValType::Long) => TirCastOp::F2l,
+                        (JvmValType::Float, JvmValType::Double) => TirCastOp::F2d,
+                        (JvmValType::Double, JvmValType::Int) => TirCastOp::D2i,
+                        (JvmValType::Double, JvmValType::Long) => TirCastOp::D2l,
+                        (JvmValType::Double, JvmValType::Float) => TirCastOp::D2f,
+                        (JvmValType::Ref | JvmValType::StringRef, JvmValType::Ref) => {
+                            TirCastOp::CheckCastExpr(quote!(#ty::CLASS_NAME))
+                        }
+                        _ => {
+                            return Err(syn::Error::new_spanned(
+                                ty,
+                                "unsupported primitive cast in Mocha bytecode",
+                            ));
+                        }
                     }
                 };
                 Ok(TirExpr::new(
@@ -952,14 +992,19 @@ impl<'a> TypeChecker<'a> {
                 let cond = self.check_cond(cond)?;
                 let then_hint = expected.or_else(|| self.peek_expr_type(else_expr));
                 let then_checked = self.check_expr(then_expr, then_hint)?;
-                let else_hint = if then_checked.ty != JvmValType::Dynamic {
-                    Some(then_checked.ty)
-                } else {
-                    expected
-                };
+                let else_hint =
+                    if then_checked.ty != JvmValType::Dynamic && !is_auto_int_tir(&then_checked) {
+                        Some(then_checked.ty)
+                    } else {
+                        expected
+                    };
                 let else_checked = self.check_expr(else_expr, else_hint)?;
-                let ty = if then_checked.ty == JvmValType::Dynamic {
-                    else_checked.ty
+                let ty = if then_checked.ty == JvmValType::Dynamic
+                    || else_checked.ty == JvmValType::Dynamic
+                {
+                    JvmValType::Dynamic
+                } else if is_auto_int_tir(&then_checked) || is_auto_int_tir(&else_checked) {
+                    JvmValType::Int
                 } else {
                     then_checked.ty
                 };
@@ -990,5 +1035,23 @@ impl<'a> TypeChecker<'a> {
             }
         }
     }
+}
 
+fn is_auto_int_tir(expr: &TirExpr) -> bool {
+    matches!(&expr.kind, TirExprKind::Const(TirConst::AutoInt(_)))
+}
+
+fn return_checkcast_class(ty: &syn::Type) -> Option<proc_macro2::TokenStream> {
+    let syn::Type::Path(type_path) = ty else {
+        return None;
+    };
+    if type_path.qself.is_some() {
+        return None;
+    }
+    let last = type_path.path.segments.last()?;
+    match last.ident.to_string().as_str() {
+        "JvmObject" | "Array" => None,
+        "String" => Some(quote!("java/lang/String")),
+        _ => Some(quote!(#type_path::CLASS_NAME)),
+    }
 }

@@ -44,7 +44,7 @@ pub(super) fn check_int_lit(
                 if let Ok(value) = parse_signed_i32(lit, sign) {
                     Ok(TirExpr::new(
                         JvmValType::Int,
-                        TirExprKind::Const(TirConst::Int(value)),
+                        TirExprKind::Const(TirConst::AutoInt(i64::from(value))),
                     ))
                 } else if let Ok(value) = parse_signed_i64(lit, sign) {
                     Ok(TirExpr::new(

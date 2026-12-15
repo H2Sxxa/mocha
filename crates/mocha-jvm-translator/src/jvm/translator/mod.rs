@@ -35,6 +35,7 @@ pub(super) enum Binding {
     },
     StaticField {
         owner: TokenStream2,
+        rust_name: String,
         name: String,
         descriptor: TokenStream2,
         ty: JvmValType,
@@ -63,6 +64,7 @@ pub(super) fn translate_stmts_with_registry(
     lifted: &mut LiftedNatives,
     next_local: u16,
     expected_return: JvmValType,
+    expected_return_syn: Option<syn::Type>,
     registry: &SyntaxRegistry,
 ) -> syn::Result<Vec<TokenStream2>> {
     let hir = Lowerer::new(registry).lower_stmts(stmts)?;
@@ -75,6 +77,7 @@ pub(super) fn translate_stmts_with_registry(
         lifted,
         next_local,
         expected_return,
+        expected_return_syn,
     )
     .check_stmts(&hir)?;
     let mut codegen = Codegen::new();
@@ -112,6 +115,7 @@ pub(super) fn translate_constructor_with_registry(
         lifted,
         next_local,
         JvmValType::Void,
+        None,
     )
     .check_stmts(&hir)?;
     let mut codegen = Codegen::new();

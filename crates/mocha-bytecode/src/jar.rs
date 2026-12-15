@@ -23,11 +23,19 @@ const VERSIONS_PREFIX: &str = "META-INF/versions/";
 pub enum JarError {
     #[error("failed to build classfile: {0}")]
     Build(#[from] BuildError),
+    #[error("failed to build classfile `{class}`: {source}")]
+    BuildClass {
+        class: String,
+        #[source]
+        source: BuildError,
+    },
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
     #[error("invalid JAR/ZIP archive: {0}")]
     InvalidArchive(String),
-    #[error("unsupported ZIP compression method {0} on entry `{1}` (use uncompressed/stored JAR entries)")]
+    #[error(
+        "unsupported ZIP compression method {0} on entry `{1}` (use uncompressed/stored JAR entries)"
+    )]
     UnsupportedCompression(u16, String),
     #[error("class transform failed for `{class}`: {message}")]
     Transform { class: String, message: String },
@@ -132,11 +140,7 @@ impl JarBuilder {
         self
     }
 
-    fn merge_manifest_entry(
-        mut self,
-        bytes: Vec<u8>,
-        compression: CompressionMethod,
-    ) -> Self {
+    fn merge_manifest_entry(mut self, bytes: Vec<u8>, compression: CompressionMethod) -> Self {
         let merged_bytes = match self.entries.get(MANIFEST_PATH) {
             Some(existing) => match (
                 ParsedManifest::parse(&existing.bytes),
@@ -171,7 +175,10 @@ impl JarBuilder {
     /// Compiles a [`ClassBuilder`] and inserts it at `<internal_name>.class`.
     pub fn add_class(mut self, class: ClassBuilder) -> Result<Self, JarError> {
         let internal_name = class.name().replace('.', "/");
-        let bytes = class.build()?;
+        let bytes = class.build().map_err(|source| JarError::BuildClass {
+            class: internal_name.clone(),
+            source,
+        })?;
         self.entries.insert(
             format!("{internal_name}.class"),
             JarEntry {
@@ -191,7 +198,10 @@ impl JarBuilder {
         class: ClassBuilder,
     ) -> Result<Self, JarError> {
         let internal_name = class.name().replace('.', "/");
-        let bytes = class.build()?;
+        let bytes = class.build().map_err(|source| JarError::BuildClass {
+            class: internal_name.clone(),
+            source,
+        })?;
         self = self.multi_release();
         self.entries.insert(
             format!("META-INF/versions/{java_version}/{internal_name}.class"),
@@ -453,37 +463,50 @@ fn write_zip_entries(entries: &BTreeMap<String, JarEntry>) -> Result<Vec<u8>, Ja
 
 fn read_zip_entries(bytes: &[u8]) -> Result<BTreeMap<String, JarEntry>, JarError> {
     if bytes.len() < 22 {
-        return Err(JarError::InvalidArchive("file is too small to be a ZIP".to_string()));
+        return Err(JarError::InvalidArchive(
+            "file is too small to be a ZIP".to_string(),
+        ));
     }
     let search_start = bytes.len().saturating_sub(22 + 65_535);
     let eocd_pos = (search_start..=bytes.len() - 22)
         .rev()
         .find(|&pos| read_u32(bytes, pos) == Some(END_OF_CENTRAL_DIR_SIG))
-        .ok_or_else(|| JarError::InvalidArchive("missing end-of-central-directory record".to_string()))?;
+        .ok_or_else(|| {
+            JarError::InvalidArchive("missing end-of-central-directory record".to_string())
+        })?;
 
     let entry_count = read_u16(bytes, eocd_pos + 10)
-        .ok_or_else(|| JarError::InvalidArchive("truncated EOCD".to_string()))? as usize;
+        .ok_or_else(|| JarError::InvalidArchive("truncated EOCD".to_string()))?
+        as usize;
     let cd_offset = read_u32(bytes, eocd_pos + 16)
-        .ok_or_else(|| JarError::InvalidArchive("truncated EOCD".to_string()))? as usize;
+        .ok_or_else(|| JarError::InvalidArchive("truncated EOCD".to_string()))?
+        as usize;
 
     let mut entries = BTreeMap::new();
     let mut cursor = cd_offset;
     for _ in 0..entry_count {
         if read_u32(bytes, cursor) != Some(CENTRAL_DIR_HEADER_SIG) {
-            return Err(JarError::InvalidArchive("invalid central directory signature".to_string()));
+            return Err(JarError::InvalidArchive(
+                "invalid central directory signature".to_string(),
+            ));
         }
         let method = read_u16(bytes, cursor + 10)
             .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))?;
         let comp_size = read_u32(bytes, cursor + 20)
-            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))? as usize;
+            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))?
+            as usize;
         let name_len = read_u16(bytes, cursor + 28)
-            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))? as usize;
+            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))?
+            as usize;
         let extra_len = read_u16(bytes, cursor + 30)
-            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))? as usize;
+            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))?
+            as usize;
         let comment_len = read_u16(bytes, cursor + 32)
-            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))? as usize;
+            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))?
+            as usize;
         let local_offset = read_u32(bytes, cursor + 42)
-            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))? as usize;
+            .ok_or_else(|| JarError::InvalidArchive("truncated central directory".to_string()))?
+            as usize;
 
         let name_start = cursor + 46;
         let name_end = name_start + name_len;
@@ -508,14 +531,16 @@ fn read_zip_entries(bytes: &[u8]) -> Result<BTreeMap<String, JarEntry>, JarError
             )));
         }
         let local_name_len = read_u16(bytes, local_offset + 26)
-            .ok_or_else(|| JarError::InvalidArchive("truncated local header".to_string()))? as usize;
+            .ok_or_else(|| JarError::InvalidArchive("truncated local header".to_string()))?
+            as usize;
         let local_extra_len = read_u16(bytes, local_offset + 28)
-            .ok_or_else(|| JarError::InvalidArchive("truncated local header".to_string()))? as usize;
+            .ok_or_else(|| JarError::InvalidArchive("truncated local header".to_string()))?
+            as usize;
         let data_start = local_offset + 30 + local_name_len + local_extra_len;
         let data_end = data_start + comp_size;
-        let raw_data = bytes
-            .get(data_start..data_end)
-            .ok_or_else(|| JarError::InvalidArchive(format!("truncated entry data for `{name}`")))?;
+        let raw_data = bytes.get(data_start..data_end).ok_or_else(|| {
+            JarError::InvalidArchive(format!("truncated entry data for `{name}`"))
+        })?;
         let (data, compression) = if method == METHOD_DEFLATE {
             let mut decoder = DeflateDecoder::new(raw_data);
             let mut inflated = Vec::new();
@@ -526,7 +551,13 @@ fn read_zip_entries(bytes: &[u8]) -> Result<BTreeMap<String, JarEntry>, JarError
         } else {
             (raw_data.to_vec(), CompressionMethod::Stored)
         };
-        entries.insert(name, JarEntry { bytes: data, compression });
+        entries.insert(
+            name,
+            JarEntry {
+                bytes: data,
+                compression,
+            },
+        );
     }
 
     Ok(entries)

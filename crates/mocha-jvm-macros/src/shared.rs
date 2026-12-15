@@ -143,6 +143,16 @@ impl FieldKind {
         }
     }
 
+    fn jvm_value_descriptor(self) -> &'static str {
+        match self {
+            Self::Bool => "Z",
+            Self::I32 => "I",
+            Self::F32 => "F",
+            Self::I64 => "J",
+            Self::F64 => "D",
+        }
+    }
+
     fn emit_jvm_getter(self, rt: &TokenStream2, offset: i32) -> TokenStream2 {
         match self {
             Self::Bool => quote! {
@@ -275,7 +285,12 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
         let setter_desc = kind.jvm_setter_descriptor();
         let emit_get_ident = format_ident!("__mocha_emit_{field_name}");
         let emit_set_ident = format_ident!("__mocha_emit_set_{field_name}");
+        let kind_get_ident = format_ident!("__mocha_kind_{field_name}");
+        let kind_set_ident = format_ident!("__mocha_kind_set_{field_name}");
+        let desc_get_ident = format_ident!("__mocha_desc_{field_name}");
+        let desc_set_ident = format_ident!("__mocha_desc_set_{field_name}");
         let get_kind = kind.java_value_kind(&rt);
+        let value_descriptor = kind.jvm_value_descriptor();
 
         rust_accessors.push(quote! {
             pub fn #field_ident() -> #rust_ty {
@@ -303,6 +318,30 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
                 ) -> #rt::__private::JavaValueKind {
                     code.invoke_static(Self::CLASS_NAME, #setter_name, #setter_desc);
                     #rt::__private::JavaValueKind::Void
+                }
+
+                #[doc(hidden)]
+                #[allow(dead_code, non_snake_case)]
+                pub fn #kind_get_ident() -> #rt::__private::JavaValueKind {
+                    #get_kind
+                }
+
+                #[doc(hidden)]
+                #[allow(dead_code, non_snake_case)]
+                pub fn #kind_set_ident() -> #rt::__private::JavaValueKind {
+                    #rt::__private::JavaValueKind::Void
+                }
+
+                #[doc(hidden)]
+                #[allow(dead_code, non_snake_case)]
+                pub fn #desc_get_ident() -> ::std::string::String {
+                    ::std::string::String::from(#value_descriptor)
+                }
+
+                #[doc(hidden)]
+                #[allow(dead_code, non_snake_case)]
+                pub fn #desc_set_ident() -> ::std::string::String {
+                    ::std::string::String::from("V")
                 }
             }
         });

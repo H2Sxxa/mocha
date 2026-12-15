@@ -3,6 +3,9 @@ use proc_macro2::Span;
 use crate::jvm::{translator::ir::ArithOp, types::JvmValType};
 
 pub(super) fn validate_arith_op(span: Span, ty: JvmValType, op: ArithOp) -> syn::Result<()> {
+    if ty == JvmValType::Dynamic {
+        return Ok(());
+    }
     let valid = matches!(
         (ty, op),
         (JvmValType::Int | JvmValType::Long, _)
@@ -22,6 +25,9 @@ pub(super) fn validate_arith_op(span: Span, ty: JvmValType, op: ArithOp) -> syn:
 }
 
 pub(super) fn validate_compound_op(span: Span, ty: JvmValType, op: ArithOp) -> syn::Result<()> {
+    if ty == JvmValType::Dynamic {
+        return Ok(());
+    }
     let valid = matches!(
         (ty, op),
         (

@@ -317,6 +317,7 @@ impl TirExpr {
 
 pub(super) enum TirConst {
     Int(i32),
+    AutoInt(i64),
     Long(i64),
     Float(f32),
     Double(f64),
@@ -342,6 +343,15 @@ pub(super) enum TirCastOp {
     D2l,
     D2f,
     CheckCastExpr(TokenStream2),
+    DynamicPrimitive { dst: JvmValType, narrow: TirNarrow },
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TirNarrow {
+    None,
+    I2b,
+    I2s,
+    I2c,
 }
 
 pub(super) enum TirExprKind {
@@ -408,6 +418,8 @@ pub(super) enum TirExprKind {
     },
     DynamicEmitCall {
         emit_path: TokenStream2,
+        kind_path: TokenStream2,
+        descriptor_path: TokenStream2,
         args: Vec<TirExpr>,
     },
     Builtin(TirBuiltin),

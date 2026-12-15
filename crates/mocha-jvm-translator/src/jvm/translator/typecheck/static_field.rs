@@ -16,6 +16,7 @@ impl TypeChecker<'_> {
             HirExprKind::Var(name) => match self.bindings.get(name)? {
                 Binding::StaticField {
                     owner,
+                    rust_name,
                     name,
                     descriptor,
                     ty,
@@ -24,6 +25,7 @@ impl TypeChecker<'_> {
                     Some(StaticFieldTarget::Local {
                         class_path: quote!(#self_ty),
                         owner: owner.clone(),
+                        rust_name: rust_name.clone(),
                         name: name.clone(),
                         descriptor: descriptor.clone(),
                         ty: *ty,
@@ -36,6 +38,7 @@ impl TypeChecker<'_> {
                 let name = last.ident.to_string();
                 if let Some(Binding::StaticField {
                     owner,
+                    rust_name,
                     name,
                     descriptor,
                     ty,
@@ -48,6 +51,7 @@ impl TypeChecker<'_> {
                     return Some(StaticFieldTarget::Local {
                         class_path: quote!(#self_ty),
                         owner,
+                        rust_name,
                         name,
                         descriptor,
                         ty,
@@ -75,6 +79,7 @@ pub(super) enum StaticFieldTarget {
     Local {
         class_path: proc_macro2::TokenStream,
         owner: proc_macro2::TokenStream,
+        rust_name: String,
         name: String,
         descriptor: proc_macro2::TokenStream,
         ty: JvmValType,

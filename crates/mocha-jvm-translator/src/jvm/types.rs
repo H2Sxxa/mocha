@@ -4,7 +4,7 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{Expr, ExprLit, Lit, Type};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JvmValType {
     Int,
     Long,
@@ -106,6 +106,7 @@ pub enum ArrayElemKind {
     Float,
     Double,
     Ref,
+    Dynamic,
 }
 
 impl ArrayElemKind {
@@ -116,6 +117,7 @@ impl ArrayElemKind {
             Self::Float => JvmValType::Float,
             Self::Double => JvmValType::Double,
             Self::Ref => JvmValType::Ref,
+            Self::Dynamic => JvmValType::Dynamic,
         }
     }
 }
@@ -224,7 +226,9 @@ pub fn type_descriptor_cow_tokens(ty: &Type) -> syn::Result<TokenStream2> {
         && let Some(syn::GenericArgument::Type(elem_ty)) = args.args.first()
     {
         let elem_desc = type_descriptor_cow_tokens(elem_ty)?;
-        return Ok(quote!(::std::borrow::Cow::Owned(::std::format!("[{}", #elem_desc))));
+        return Ok(quote!(::std::borrow::Cow::Owned(
+            ::std::format!("[{}", #elem_desc)
+        )));
     }
     Ok(quote!(::std::borrow::Cow::Borrowed(#type_path::DESCRIPTOR)))
 }
@@ -293,10 +297,9 @@ fn resolve_string_expr(expr: &Expr, const_strings: &HashMap<String, String>) -> 
         Expr::Macro(mac) if mac.mac.path.is_ident("concat") => {
             let parts = mac
                 .mac
-                .parse_body_with(syn::punctuated::Punctuated::<
-                    Expr,
-                    syn::Token![,],
-                >::parse_terminated)
+                .parse_body_with(
+                    syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated,
+                )
                 .ok()?;
             let mut out = String::new();
             for part in parts {

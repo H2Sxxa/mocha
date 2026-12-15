@@ -1,4 +1,21 @@
-use mocha_jvm::{JvmObject, JvmStatic, mocha_class, mocha_class_impl};
+use mocha_jvm::{
+    Array, JvmObject, JvmStatic, mocha_bind, mocha_class, mocha_class_impl, mocha_native,
+};
+
+#[mocha_bind("java/util/ArrayList")]
+pub trait TestList {
+    fn size(&self) -> i32;
+    fn indices(&self) -> Array<i32>;
+}
+
+mod native_probe {
+    use super::*;
+
+    #[mocha_native]
+    pub fn typed_native_object() -> JvmObject {
+        JvmObject::null()
+    }
+}
 
 #[mocha_class("mocha/generated/TypedNode")]
 pub struct TypedNode {
@@ -73,6 +90,71 @@ impl TypedCaller {
 
     pub fn step(value: i32) -> i32 {
         TypedNode::static_step(value)
+    }
+}
+
+#[mocha_class("mocha/generated/DynamicOpsNode")]
+#[derive(Clone, Copy)]
+pub struct DynamicOpsNode {
+    pub priority: i32,
+    #[rename("sequence")]
+    pub sequence_value: i64,
+    pub indices: Array<i32>,
+    pub ranks: Array<i64>,
+}
+
+#[mocha_class_impl]
+impl DynamicOpsNode {
+    pub fn new(priority: i32, sequence_value: i64, indices: Array<i32>, ranks: Array<i64>) -> Self {
+        Self {
+            priority,
+            sequence_value,
+            indices,
+            ranks,
+        }
+    }
+
+    pub fn less(a: DynamicOpsNode, b: DynamicOpsNode) -> bool {
+        a.sequence_value < b.sequence_value
+    }
+
+    pub fn compare_literal(a: DynamicOpsNode) -> bool {
+        a.sequence_value > 0 && 0 <= a.sequence_value && a.sequence_value == 7
+    }
+
+    pub fn bump(a: DynamicOpsNode) {
+        a.sequence_value = 9;
+        a.sequence_value += 1;
+        let sum: i64 = a.sequence_value + 2;
+        a.sequence_value = sum;
+    }
+
+    pub fn dynamic_cast(list: TestList) -> i64 {
+        (TestList::size(list) as i64) + 1
+    }
+
+    pub fn list_array_elem(list: TestList) -> i32 {
+        TestList::indices(list)[0]
+    }
+
+    pub fn array_elem(&self) -> i32 {
+        self.indices[0] + self.indices[1]
+    }
+
+    pub fn long_array_elem(&self) -> i64 {
+        self.ranks[0]
+    }
+
+    pub fn renamed_field(&self) -> i64 {
+        self.sequence_value
+    }
+
+    pub fn shift_by_field(x: i64, a: DynamicOpsNode) -> i64 {
+        x << a.sequence_value
+    }
+
+    pub fn from_native() -> DynamicOpsNode {
+        native_probe::typed_native_object()
     }
 }
 
@@ -159,4 +241,11 @@ fn mocha_class_member_access_builds_verified_bytecode() {
         .expect("create descriptor")
         .to_str_lossy();
     assert_eq!(create_desc, "(I)Lmocha/generated/TypedNode;");
+}
+
+#[test]
+fn mocha_class_dynamic_field_and_array_ops_build_verified_bytecode() {
+    let bytes = DynamicOpsNode::build_bytes()
+        .expect("dynamic field, literal, cast, rename and array ops should verify");
+    assert!(!bytes.is_empty());
 }

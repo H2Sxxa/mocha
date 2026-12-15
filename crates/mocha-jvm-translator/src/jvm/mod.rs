@@ -24,9 +24,7 @@ pub use types::{
     type_descriptor_tokens,
 };
 
-pub use class::{
-    expand_jvm_class, expand_jvm_class_impl, expand_jvm_class_impl_with_registry,
-};
+pub use class::{expand_jvm_class, expand_jvm_class_impl, expand_jvm_class_impl_with_registry};
 
 enum ClassRef {
     Literal(LitStr),
@@ -239,8 +237,8 @@ pub(in crate::jvm) fn expand_jvm_fn_with_siblings(
     registry: &SyntaxRegistry,
 ) -> syn::Result<(TokenStream2, Vec<Ident>)> {
     let is_constructor = matches!(kind, MethodKind::Constructor { .. });
-    let is_instance = matches!(kind, MethodKind::Instance)
-        || matches!(kind, MethodKind::Constructor { .. });
+    let is_instance =
+        matches!(kind, MethodKind::Instance) || matches!(kind, MethodKind::Constructor { .. });
     let vis = &function.vis;
     let ident = &function.sig.ident;
 
@@ -324,14 +322,19 @@ pub(in crate::jvm) fn expand_jvm_fn_with_siblings(
             ReturnType::Type(_, ty) => parse_val_type(ty)?,
         }
     };
+    let expected_return_syn = if is_constructor {
+        None
+    } else {
+        match &function.sig.output {
+            ReturnType::Default => None,
+            ReturnType::Type(_, ty) => Some((**ty).clone()),
+        }
+    };
 
     let mut lifted = LiftedNatives::new(ident.to_string(), bridge_class);
     let ops = if let MethodKind::Constructor { init_fields, .. } = &kind {
         let class_ty = self_type.clone().ok_or_else(|| {
-            syn::Error::new_spanned(
-                &function.sig,
-                "constructors require a #[mocha_class] type",
-            )
+            syn::Error::new_spanned(&function.sig, "constructors require a #[mocha_class] type")
         })?;
         translate_constructor_with_registry(
             &function.block.stmts,
@@ -356,6 +359,7 @@ pub(in crate::jvm) fn expand_jvm_fn_with_siblings(
             &mut lifted,
             next_local,
             expected_return,
+            expected_return_syn,
             registry,
         )?
     };
@@ -524,9 +528,7 @@ fn resolve_string_const_expr(
                 .ok()?;
             let mut out = String::new();
             for part in parts {
-                out.push_str(&resolve_string_const_expr(
-                    &part, raw, visiting, resolved,
-                )?);
+                out.push_str(&resolve_string_const_expr(&part, raw, visiting, resolved)?);
             }
             Some(out)
         }
@@ -539,7 +541,10 @@ pub(in crate::jvm) fn strip_mocha_attrs(attrs: &[syn::Attribute]) -> Vec<syn::At
         .iter()
         .filter(|attr| {
             !matches!(
-                attr.path().get_ident().map(|ident| ident.to_string()).as_deref(),
+                attr.path()
+                    .get_ident()
+                    .map(|ident| ident.to_string())
+                    .as_deref(),
                 Some("annotate" | "jvm" | "rename" | "java" | "rust" | "super_args")
             )
         })

@@ -17,18 +17,16 @@ impl TypeChecker<'_> {
     ) -> syn::Result<(TirExpr, TirExpr, JvmValType)> {
         let left_hint = self.peek_expr_type(right).or(expected);
         let l = self.check_expr(left, left_hint)?;
-        let right_hint = if l.ty != JvmValType::Dynamic {
+        let right_hint = if l.ty != JvmValType::Dynamic && !is_auto_int_hir(left) {
             Some(l.ty)
         } else {
             expected
         };
         let r = self.check_expr(right, right_hint)?;
-        let effective = if l.ty == JvmValType::Dynamic {
-            if r.ty == JvmValType::Dynamic {
-                JvmValType::Int
-            } else {
-                r.ty
-            }
+        let effective = if l.ty == JvmValType::Dynamic || r.ty == JvmValType::Dynamic {
+            JvmValType::Dynamic
+        } else if is_auto_int_hir(left) && is_auto_int_hir(right) {
+            JvmValType::Int
         } else {
             l.ty
         };
@@ -45,8 +43,7 @@ impl TypeChecker<'_> {
             }),
             HirExprKind::BoolLit(_)
             | HirExprKind::Unary {
-                op: UnaryOp::Not,
-                ..
+                op: UnaryOp::Not, ..
             }
             | HirExprKind::Cmp { .. }
             | HirExprKind::Logic { .. } => Some(JvmValType::Int),
@@ -59,9 +56,9 @@ impl TypeChecker<'_> {
                 | Some(Binding::StaticField { ty, .. }) => Some(*ty),
                 _ => None,
             },
-            HirExprKind::ArrayIndex { array, .. } => {
-                self.resolve_array_elem_kind(array).map(ArrayElemKind::val_type)
-            }
+            HirExprKind::ArrayIndex { array, .. } => self
+                .resolve_array_elem_kind(array)
+                .map(ArrayElemKind::val_type),
             HirExprKind::Unary {
                 op: UnaryOp::Neg,
                 expr: inner,
@@ -138,4 +135,11 @@ impl TypeChecker<'_> {
             _ => None,
         }
     }
+}
+
+pub(super) fn is_auto_int_hir(expr: &HirExpr) -> bool {
+    let HirExprKind::IntLit { lit, sign } = &expr.kind else {
+        return false;
+    };
+    lit.suffix().is_empty() && peek_int_lit_type(lit, *sign).is_none()
 }

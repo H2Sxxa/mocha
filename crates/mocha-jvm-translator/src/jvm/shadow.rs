@@ -56,6 +56,14 @@ impl VisitMut for TypecheckShadowVisitor {
                 return;
             }
         }
+        if let Expr::Binary(binary) = expr
+            && matches!(binary.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_))
+        {
+            let left = (*binary.left).clone();
+            let right = (*binary.right).clone();
+            *expr = self.rewrite_cmp(left, right);
+            return;
+        }
         if matches!(expr, Expr::Index(_)) {
             let replacement = self.touch_expr_block(expr);
             *expr = replacement;
@@ -76,11 +84,7 @@ impl VisitMut for TypecheckShadowVisitor {
         }
         let value_container = matches!(
             expr,
-            Expr::Binary(_)
-                | Expr::Unary(_)
-                | Expr::MethodCall(_)
-                | Expr::Cast(_)
-                | Expr::Field(_)
+            Expr::Binary(_) | Expr::Unary(_) | Expr::MethodCall(_) | Expr::Cast(_) | Expr::Field(_)
         );
         if value_container && self.contains_opaque(expr) {
             let replacement = self.touch_expr_block(expr);
@@ -117,6 +121,23 @@ impl TypecheckShadowVisitor {
             let _ = &(#left);
             let _ = &(#right);
         })
+    }
+
+    fn rewrite_cmp(&mut self, mut left: Expr, mut right: Expr) -> Expr {
+        self.visit_expr_mut(&mut left);
+        self.visit_expr_mut(&mut right);
+        if is_unsuffixed_numeric_literal(&left) || is_unsuffixed_numeric_literal(&right) {
+            syn::parse_quote!({
+                __mocha_same_type(&(#left), &(#right));
+                true
+            })
+        } else {
+            syn::parse_quote!({
+                let _ = &(#left);
+                let _ = &(#right);
+                true
+            })
+        }
     }
 
     fn contains_opaque(&self, expr: &Expr) -> bool {
@@ -435,8 +456,24 @@ pub(in crate::jvm) fn expand_standalone_shadow(function: &ItemFn) -> TokenStream
         )]
         mod #mod_ident {
             use super::*;
+            fn __mocha_same_type<T>(_: &T, _: &T) {}
             #sig #block
         }
+    }
+}
+
+fn is_unsuffixed_numeric_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Lit(expr_lit) => match &expr_lit.lit {
+            syn::Lit::Int(lit) => lit.suffix().is_empty(),
+            syn::Lit::Float(lit) => lit.suffix().is_empty(),
+            _ => false,
+        },
+        Expr::Unary(unary) => {
+            matches!(unary.op, syn::UnOp::Neg(_)) && is_unsuffixed_numeric_literal(&unary.expr)
+        }
+        Expr::Paren(paren) => is_unsuffixed_numeric_literal(&paren.expr),
+        _ => false,
     }
 }
 
@@ -489,24 +526,18 @@ pub(in crate::jvm) fn strip_param_mutability(sig: &mut Signature) {
 
 fn is_mocha_escape_macro(path: &syn::Path) -> bool {
     path.segments.len() >= 2
-        && path
-            .segments
-            .first()
-            .is_some_and(|segment| {
-                matches!(
-                    segment.ident.to_string().as_str(),
-                    "mocha_jvm" | "mocha_plugin_sdk"
-                )
-            })
-        && path
-            .segments
-            .last()
-            .is_some_and(|segment| {
-                matches!(
-                    segment.ident.to_string().as_str(),
-                    "jvm" | "native" | "java_println"
-                )
-            })
+        && path.segments.first().is_some_and(|segment| {
+            matches!(
+                segment.ident.to_string().as_str(),
+                "mocha_jvm" | "mocha_plugin_sdk"
+            )
+        })
+        && path.segments.last().is_some_and(|segment| {
+            matches!(
+                segment.ident.to_string().as_str(),
+                "jvm" | "native" | "java_println"
+            )
+        })
 }
 
 fn is_assign_binop(op: &syn::BinOp) -> bool {

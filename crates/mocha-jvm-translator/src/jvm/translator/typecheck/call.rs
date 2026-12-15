@@ -73,15 +73,35 @@ impl<'a> TypeChecker<'a> {
                     ));
                 }
                 let mut emit_path = path.clone();
+                let method_ident = path
+                    .segments
+                    .last()
+                    .expect("qualified path has at least two segments")
+                    .ident
+                    .clone();
                 let last = emit_path
                     .segments
                     .last_mut()
                     .expect("qualified path has at least two segments");
                 last.ident = format_ident!("__mocha_emit_{}", last.ident);
+                let mut kind_path = path.clone();
+                kind_path
+                    .segments
+                    .last_mut()
+                    .expect("qualified path has at least two segments")
+                    .ident = format_ident!("__mocha_kind_{method_ident}");
+                let mut descriptor_path = path.clone();
+                descriptor_path
+                    .segments
+                    .last_mut()
+                    .expect("qualified path has at least two segments")
+                    .ident = format_ident!("__mocha_desc_{method_ident}");
                 Ok(TirExpr::new(
                     expected.unwrap_or(JvmValType::Dynamic),
                     TirExprKind::DynamicEmitCall {
                         emit_path: quote!(#emit_path),
+                        kind_path: quote!(#kind_path()),
+                        descriptor_path: quote!(#descriptor_path()),
                         args: checked_args,
                     },
                 ))
@@ -103,10 +123,14 @@ impl<'a> TypeChecker<'a> {
                     ));
                 }
                 let emit_ident = format_ident!("__mocha_emit_{name}");
+                let kind_ident = format_ident!("__mocha_kind_{name}");
+                let desc_ident = format_ident!("__mocha_desc_{name}");
                 Ok(TirExpr::new(
                     expected.unwrap_or(JvmValType::Dynamic),
                     TirExprKind::DynamicEmitCall {
                         emit_path: quote!(#emit_ident),
+                        kind_path: quote!(#kind_ident()),
+                        descriptor_path: quote!(#desc_ident()),
                         args: checked_args,
                     },
                 ))

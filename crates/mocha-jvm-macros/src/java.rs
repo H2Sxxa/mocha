@@ -38,13 +38,21 @@ pub(crate) fn expand_java_binding(
     let rt = crate::parse::runtime_crate();
     let _lazy = args.lazy;
     let class_widen_tokens = match args.widen.as_deref() {
-        Some("accessible") => quote! { ::core::option::Option::Some(#rt::mocha_bytecode::ClassWiden::Accessible) },
-        Some("extendable") => quote! { ::core::option::Option::Some(#rt::mocha_bytecode::ClassWiden::Extendable) },
+        Some("accessible") => {
+            quote! { ::core::option::Option::Some(#rt::mocha_bytecode::ClassWiden::Accessible) }
+        }
+        Some("extendable") => {
+            quote! { ::core::option::Option::Some(#rt::mocha_bytecode::ClassWiden::Extendable) }
+        }
         _ => quote! { ::core::option::Option::None },
     };
 
     let mut emitters = Vec::new();
     let mut jni_methods = Vec::new();
+    let mut ctor_descriptors = Vec::new();
+    let mut method_kind_helpers = Vec::new();
+    let mut method_descriptor_helpers = Vec::new();
+    let mut typecheck_items = Vec::new();
     let mut widen_methods = Vec::new();
     let mut widen_fields = Vec::new();
     let mut has_ffm_methods = false;
@@ -57,14 +65,27 @@ pub(crate) fn expand_java_binding(
                 "#[mocha_bind] trait may only contain method declarations",
             ));
         };
+        let mut clean_method = method.clone();
+        clean_method.attrs.clear();
+        for input in &mut clean_method.sig.inputs {
+            if let FnArg::Typed(pat_type) = input {
+                pat_type.attrs.clear();
+            }
+        }
+        typecheck_items.push(quote!(#clean_method));
         let overrides = parse_member_overrides(&method.attrs)?;
         let use_ffm = match overrides.backend {
             Some(MemberBackendOverride::Ffm) => true,
             Some(MemberBackendOverride::Jni | MemberBackendOverride::Bytecode) => false,
-            None => matches!(args.backend, BindBackendAttr::Ffm | BindBackendAttr::FfmDynamic),
+            None => matches!(
+                args.backend,
+                BindBackendAttr::Ffm | BindBackendAttr::FfmDynamic
+            ),
         };
-        let strict_ffm = matches!(args.backend, BindBackendAttr::Ffm | BindBackendAttr::FfmDynamic)
-            && overrides.backend != Some(MemberBackendOverride::Jni);
+        let strict_ffm = matches!(
+            args.backend,
+            BindBackendAttr::Ffm | BindBackendAttr::FfmDynamic
+        ) && overrides.backend != Some(MemberBackendOverride::Jni);
         let fn_ident = &method.sig.ident;
         let raw_rust_name = fn_ident.to_string();
         let rust_name = raw_rust_name
@@ -186,6 +207,29 @@ pub(crate) fn expand_java_binding(
                 };
                 (op, ret_ty.java_value_kind_tokens())
             };
+            let kind_ident = format_ident!("__mocha_kind_{rust_name}");
+            method_kind_helpers.push(quote! {
+                #[doc(hidden)]
+                #[inline]
+                #[allow(dead_code, non_snake_case)]
+                pub fn #kind_ident() -> #rt::__private::JavaValueKind {
+                    #ret_kind
+                }
+            });
+            let desc_ident = format_ident!("__mocha_desc_{rust_name}");
+            let desc_ret = if overrides.setter {
+                quote!(::std::string::String::from("V"))
+            } else {
+                field_desc_expr.clone()
+            };
+            method_descriptor_helpers.push(quote! {
+                #[doc(hidden)]
+                #[inline]
+                #[allow(dead_code, non_snake_case)]
+                pub fn #desc_ident() -> ::std::string::String {
+                    #desc_ret
+                }
+            });
 
             if let Some((mode, span)) = overrides.widen {
                 let access = match mode.as_str() {
@@ -223,7 +267,11 @@ pub(crate) fn expand_java_binding(
             if use_ffm {
                 has_ffm_methods = true;
                 let kind_ident = if overrides.setter {
-                    if is_instance { quote!(InstanceFieldSetter) } else { quote!(StaticFieldSetter) }
+                    if is_instance {
+                        quote!(InstanceFieldSetter)
+                    } else {
+                        quote!(StaticFieldSetter)
+                    }
                 } else if is_instance {
                     quote!(InstanceFieldGetter)
                 } else {
@@ -524,6 +572,13 @@ pub(crate) fn expand_java_binding(
         // 2. Constructor (`#[java(ctor)]`)
         // -------------------------------------------------------------------
         if overrides.ctor {
+            ctor_descriptors.push(quote! {
+                #[doc(hidden)]
+                #[allow(dead_code)]
+                pub fn __mocha_ctor_descriptor() -> ::std::string::String {
+                    #descriptor_expr
+                }
+            });
             if use_ffm {
                 has_ffm_methods = true;
                 prewarm_calls.push(quote! {
@@ -658,6 +713,24 @@ pub(crate) fn expand_java_binding(
             }
         };
         let ret_kind = ret_ty.java_value_kind_tokens();
+        let kind_ident = format_ident!("__mocha_kind_{rust_name}");
+        method_kind_helpers.push(quote! {
+            #[doc(hidden)]
+            #[inline]
+            #[allow(dead_code, non_snake_case)]
+            pub fn #kind_ident() -> #rt::__private::JavaValueKind {
+                #ret_kind
+            }
+        });
+        let desc_ident = format_ident!("__mocha_desc_{rust_name}");
+        method_descriptor_helpers.push(quote! {
+            #[doc(hidden)]
+            #[inline]
+            #[allow(dead_code, non_snake_case)]
+            pub fn #desc_ident() -> ::std::string::String {
+                #ret_desc_token
+            }
+        });
 
         emitters.push(quote! {
             #[doc(hidden)]
@@ -864,9 +937,16 @@ pub(crate) fn expand_java_binding(
     } else {
         quote!()
     };
+    let typecheck_trait_ident = format_ident!("__mocha_bind_typecheck_{}", ident);
 
     Ok(quote! {
         #upcall_pack_submit
+
+        #[doc(hidden)]
+        #[allow(dead_code, non_camel_case_types)]
+        trait #typecheck_trait_ident {
+            #(#typecheck_items)*
+        }
 
         #[allow(non_camel_case_types)]
         #[derive(Clone, Copy, Debug)]
@@ -910,6 +990,8 @@ pub(crate) fn expand_java_binding(
 
             #(#jni_methods)*
 
+            #(#ctor_descriptors)*
+
             #prewarm_method
 
             #rt::__if_pack! {
@@ -926,6 +1008,8 @@ pub(crate) fn expand_java_binding(
                 }
 
                 #(#emitters)*
+                #(#method_kind_helpers)*
+                #(#method_descriptor_helpers)*
             }
         }
 
