@@ -1,4 +1,6 @@
-use mocha_jvm::{mocha_annotation, mocha_bind, mocha_class, mocha_native, mocha_shared};
+use mocha_jvm::{
+    mocha_annotation, mocha_bind, mocha_class, mocha_class_impl, mocha_native, mocha_shared,
+};
 
 mocha_jvm::export!(); // Auto-exports JNI_OnLoad + mocha pack metadata
 
@@ -18,9 +20,13 @@ pub trait ServerTickEventPost {}
 
 #[mocha_class("dev/mocha/demo/MochaDemoMod")]
 #[annotate(Mod("mocha_demo"))]
-pub mod mocha_demo_mod {
-    pub fn new() {
-        super::on_mod_init();
+pub struct MochaDemoMod;
+
+#[mocha_class_impl]
+impl MochaDemoMod {
+    pub fn new() -> Self {
+        on_mod_init();
+        Self
     }
 }
 
@@ -42,14 +48,17 @@ pub fn on_milestone_tick(tick: i64) {
 
 #[mocha_class("dev/mocha/demo/ModEvents")]
 #[annotate(EventBusSubscriber { modid: "mocha_demo" })]
-pub mod mod_events {
+pub struct ModEvents;
+
+#[mocha_class_impl]
+impl ModEvents {
     #[annotate(SubscribeEvent)]
     pub fn on_server_tick(_event: ServerTickEventPost) {
-        if super::ModConfig::enabled() {
-            let next: i64 = super::ModConfig::tick_count() + 1i64;
-            super::ModConfig::set_tick_count(next);
+        if ModConfig::enabled() {
+            let next: i64 = ModConfig::tick_count() + 1i64;
+            ModConfig::set_tick_count(next);
             if next % 1000i64 == 0i64 {
-                super::on_milestone_tick(next);
+                on_milestone_tick(next);
             }
         }
     }

@@ -113,7 +113,7 @@ impl Engine for TemplateEngine {
 
 #[mocha_fn]
 fn log_message(#[rust] message: &str) {
-    println!(message);
+    mocha_plugin_sdk::java_println!(message);
 }
 
 fn matches_target(targets: &[String], class_name: &str) -> bool {

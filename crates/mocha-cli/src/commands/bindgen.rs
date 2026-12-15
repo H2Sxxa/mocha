@@ -713,6 +713,10 @@ fn emit_jvm_type_impl(out: &mut String, rust_name: &str, rt_path: &str) {
     let _ = writeln!(out, "        self.0.into_jvm(ctx)");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "impl {rt_path}::JvmClass for {rust_name} {{");
+    let _ = writeln!(out, "    const CLASS_NAME: &'static str = Self::CLASS_NAME;");
+    let _ = writeln!(out, "}}");
 }
 
 fn emit_ident_for(rust_ident: &str) -> String {
@@ -888,7 +892,7 @@ fn jvm_type_to_rust(
         "F" => Some("f32".to_string()),
         "D" => Some("f64".to_string()),
         "Ljava/lang/String;" => Some("::std::string::String".to_string()),
-        "Ljava/lang/Object;" => Some(format!("{rt_path}::Object")),
+        "Ljava/lang/Object;" => Some(format!("{rt_path}::JvmObject")),
         s if s.starts_with('L') && s.ends_with(';') => {
             let internal = &s[1..s.len() - 1];
             referenced_classes.insert(internal.to_string());

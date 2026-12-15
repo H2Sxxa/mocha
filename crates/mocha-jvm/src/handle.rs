@@ -5,7 +5,7 @@ use std::{
 
 use jni::objects::{GlobalRef, JObject};
 
-use crate::{NativeContext, NativeError, Object};
+use crate::{JvmObject, NativeContext, NativeError};
 
 /// Typed, generation-tagged handle to a JVM object (`(generation << 32) | index`).
 ///
@@ -16,7 +16,7 @@ use crate::{NativeContext, NativeError, Object};
 /// - On Java 8–21 (JNI fallback), handles are backed by a Rust-side `GlobalRef`
 ///   table with identical `(generation, index)` ABA protection.
 #[repr(transparent)]
-pub struct JvmHandle<T = Object> {
+pub struct JvmHandle<T = JvmObject> {
     raw: u64,
     _marker: PhantomData<fn() -> T>,
 }

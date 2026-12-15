@@ -2,26 +2,30 @@ use std::collections::HashMap;
 
 use proc_macro2::Span;
 use quote::{format_ident, quote};
-use syn::LitInt;
 
 use super::{
     Binding, SiblingMethod,
     ir::{
-        ArithOp, BuiltinCall, CmpOp, HirCallee, HirExpr, HirExprKind, HirLValue, HirStmt, IntSign,
-        LogicOp, TirBuiltin, TirCastOp, TirCond, TirConst, TirExpr, TirExprKind, TirStmt, UnaryOp,
+        ArithOp, CmpOp, HirExpr, HirExprKind, HirLValue, HirStmt, LogicOp, TirCastOp, TirCond,
+        TirConst, TirExpr, TirExprKind, TirStmt, UnaryOp,
     },
 };
 use crate::jvm::{
-    native_block::{LiftedNatives, NativeBlockInput, parse_return_types, rust_type_for_val},
-    types::{
-        ArrayElemKind, JvmValType, descriptor_type, extract_array_elem_kind, parse_val_type,
-        return_descriptor_type,
-    },
+    native_block::LiftedNatives,
+    types::{ArrayElemKind, JvmValType, extract_array_elem_kind, parse_val_type},
 };
+
+mod call;
+mod helpers;
+
+use helpers::{StaticFieldTarget, check_int_lit, validate_arith_op, validate_compound_op};
 
 pub(super) struct TypeChecker<'a> {
     bindings: HashMap<String, Binding>,
     siblings: &'a HashMap<String, SiblingMethod>,
+    const_strings: HashMap<String, String>,
+    rust_types: HashMap<String, syn::Type>,
+    self_type: Option<syn::Type>,
     lifted: &'a mut LiftedNatives,
     next_local: u16,
     expected_return: JvmValType,
@@ -32,6 +36,9 @@ impl<'a> TypeChecker<'a> {
     pub(super) fn new(
         bindings: HashMap<String, Binding>,
         siblings: &'a HashMap<String, SiblingMethod>,
+        const_strings: HashMap<String, String>,
+        rust_types: HashMap<String, syn::Type>,
+        self_type: Option<syn::Type>,
         lifted: &'a mut LiftedNatives,
         next_local: u16,
         expected_return: JvmValType,
@@ -39,6 +46,9 @@ impl<'a> TypeChecker<'a> {
         Self {
             bindings,
             siblings,
+            const_strings,
+            rust_types,
+            self_type,
             lifted,
             next_local,
             expected_return,
@@ -56,8 +66,10 @@ impl<'a> TypeChecker<'a> {
 
     fn check_scoped_stmts(&mut self, stmts: &[HirStmt]) -> syn::Result<Vec<TirStmt>> {
         let saved_bindings = self.bindings.clone();
+        let saved_rust_types = self.rust_types.clone();
         let res = self.check_stmts(stmts);
         self.bindings = saved_bindings;
+        self.rust_types = saved_rust_types;
         res
     }
 
@@ -99,7 +111,7 @@ impl<'a> TypeChecker<'a> {
                         let is_untyped_obj = tp
                             .path
                             .get_ident()
-                            .is_some_and(|id| id == "Object" || id == "Ref");
+                            .is_some_and(|id| id == "JvmObject");
                         if !is_untyped_obj {
                             value = TirExpr::new(
                                 JvmValType::Ref,
@@ -116,7 +128,7 @@ impl<'a> TypeChecker<'a> {
                     if ty == JvmValType::Dynamic {
                         return Err(syn::Error::new(
                             *span,
-                            "please add a type annotation (e.g. `let x: i32 = ...;`) when binding an external #[mocha_java] call",
+                            "please add a type annotation (e.g. `let x: i32 = ...;`) when binding an external #[mocha_bind] call",
                         ));
                     }
                     return Err(syn::Error::new(
@@ -138,6 +150,15 @@ impl<'a> TypeChecker<'a> {
                         array_elem,
                     },
                 );
+                if let Some(syn_ty) = annotated_ty
+                    .as_deref()
+                    .cloned()
+                    .or_else(|| self.infer_rust_type(init))
+                {
+                    self.rust_types.insert(name.clone(), syn_ty);
+                } else {
+                    self.rust_types.remove(name);
+                }
                 Ok(TirStmt::StoreLocal { slot, ty, value })
             }
             HirStmt::Assign {
@@ -184,7 +205,7 @@ impl<'a> TypeChecker<'a> {
                 if self.loop_depth == 0 {
                     return Err(syn::Error::new(
                         *span,
-                        "`break` outside of a loop in #[mocha_jvm]",
+                        "`break` outside of a loop in Mocha bytecode",
                     ));
                 }
                 Ok(TirStmt::Break)
@@ -193,7 +214,7 @@ impl<'a> TypeChecker<'a> {
                 if self.loop_depth == 0 {
                     return Err(syn::Error::new(
                         *span,
-                        "`continue` outside of a loop in #[mocha_jvm]",
+                        "`continue` outside of a loop in Mocha bytecode",
                     ));
                 }
                 Ok(TirStmt::Continue)
@@ -243,6 +264,21 @@ impl<'a> TypeChecker<'a> {
                     Ok(TirStmt::EvalAndDiscard { expr: checked })
                 }
             }
+            HirStmt::InitField { span, field, value } => {
+                let Some(self_ty) = self.self_type.clone() else {
+                    return Err(syn::Error::new(
+                        *span,
+                        "field initialization requires a `#[mocha_class_impl]` constructor",
+                    ));
+                };
+                let value = self.check_expr(value, None)?;
+                Ok(TirStmt::ClassFieldSet {
+                    class_path: quote!(#self_ty),
+                    field: field.clone(),
+                    object: TirExpr::new(JvmValType::Ref, TirExprKind::LoadThis),
+                    value,
+                })
+            }
         }
     }
 
@@ -268,43 +304,45 @@ impl<'a> TypeChecker<'a> {
                 })
             }
             HirLValue::InstanceField { span, field } => {
-                let Some(Binding::InstanceField {
-                    owner,
-                    name,
-                    descriptor,
-                    ty,
-                    ..
-                }) = self.bindings.get(&format!("__field_{field}")).cloned()
-                else {
+                let Some(self_ty) = self.self_type.clone() else {
                     return Err(syn::Error::new(
                         *span,
-                        format!("unknown instance field `{field}` in #[mocha_class]"),
+                        "`self` field assignment is only valid inside `#[mocha_class_impl]`",
                     ));
                 };
-                let value = self.check_expr(value, Some(ty))?;
-                Ok(TirStmt::PutField {
-                    owner,
-                    name,
-                    descriptor,
+                let value = self.check_expr(value, None)?;
+                Ok(TirStmt::ClassFieldSet {
+                    class_path: quote!(#self_ty),
+                    field: field.clone(),
+                    object: TirExpr::new(JvmValType::Ref, TirExprKind::LoadThis),
+                    value,
+                })
+            }
+            HirLValue::ObjectField {
+                span,
+                object,
+                field,
+            } => {
+                let handle_path = self.resolve_handle_path(object).ok_or_else(|| {
+                    syn::Error::new(
+                        *span,
+                        "object field assignment requires a typed handle value",
+                    )
+                })?;
+                let object = self.check_expr(object, None)?;
+                let value = self.check_expr(value, None)?;
+                Ok(TirStmt::ClassFieldSet {
+                    class_path: quote!(#handle_path),
+                    field: field.clone(),
+                    object,
                     value,
                 })
             }
             HirLValue::Var { span, name } => match self.bindings.get(name).cloned() {
-                Some(Binding::StaticField {
-                    owner,
-                    name,
-                    descriptor,
-                    ty,
-                    ..
-                }) => {
-                    let value = self.check_expr(value, Some(ty))?;
-                    Ok(TirStmt::PutStatic {
-                        owner,
-                        name,
-                        descriptor,
-                        value,
-                    })
-                }
+                Some(Binding::StaticField { name, .. }) => Err(syn::Error::new(
+                    *span,
+                    format!("`{name}` is a `JvmStatic` field; use `Self::{name}.set(value)`"),
+                )),
                 Some(Binding::JvmLocal { slot, ty, .. }) => {
                     let value = self.check_expr(value, Some(ty))?;
                     Ok(TirStmt::StoreLocal { slot, ty, value })
@@ -315,7 +353,7 @@ impl<'a> TypeChecker<'a> {
                 )),
                 None => Err(syn::Error::new(
                     *span,
-                    format!("unknown local variable `{name}` in #[mocha_jvm]"),
+                    format!("unknown local variable `{name}` in Mocha bytecode"),
                 )),
             },
         }
@@ -345,94 +383,129 @@ impl<'a> TypeChecker<'a> {
                     );
                     Ok(TirStmt::StoreLocal { slot, ty, value })
                 }
-                Some(Binding::StaticField {
-                    owner,
-                    name,
-                    descriptor,
-                    ty,
-                    ..
-                }) => {
-                    validate_compound_op(span, ty, op)?;
-                    let right = self.check_expr(rhs, Some(ty))?;
-                    let left = TirExpr::new(
-                        ty,
-                        TirExprKind::GetStatic {
-                            owner: owner.clone(),
-                            name: name.clone(),
-                            descriptor: descriptor.clone(),
-                        },
-                    );
-                    let value = TirExpr::new(
-                        ty,
-                        TirExprKind::Binary {
-                            op,
-                            op_ty: ty,
-                            left: Box::new(left),
-                            right: Box::new(right),
-                        },
-                    );
-                    Ok(TirStmt::PutStatic {
-                        owner,
-                        name,
-                        descriptor,
-                        value,
-                    })
-                }
+                Some(Binding::StaticField { name, .. }) => Err(syn::Error::new(
+                    *vspan,
+                    format!(
+                        "`{name}` is a `JvmStatic` field; use `Self::{name}.get()` / `.set(value)`"
+                    ),
+                )),
                 Some(_) => Err(syn::Error::new(
                     *vspan,
                     format!("`{name}` is a parameter or constant; bind a `let mut` local to mutate it"),
                 )),
                 None => Err(syn::Error::new(
                     *vspan,
-                    format!("unknown local variable `{name}` in #[mocha_jvm]"),
+                    format!("unknown local variable `{name}` in Mocha bytecode"),
                 )),
             },
             HirLValue::InstanceField {
                 span: fspan,
                 field,
             } => {
-                let Some(Binding::InstanceField {
-                    owner,
-                    name,
-                    descriptor,
-                    ty,
-                    ..
-                }) = self.bindings.get(&format!("__field_{field}")).cloned()
-                else {
+                let Some(self_ty) = self.self_type.clone() else {
                     return Err(syn::Error::new(
                         *fspan,
-                        format!("unknown instance field `{field}` in #[mocha_class]"),
+                        "`self` field assignment is only valid inside `#[mocha_class_impl]`",
                     ));
                 };
-                validate_compound_op(span, ty, op)?;
-                let right = self.check_expr(rhs, Some(ty))?;
+                let hint = self.peek_expr_type(rhs);
+                let right = self.check_expr(rhs, hint)?;
+                let op_ty = if right.ty == JvmValType::Dynamic {
+                    hint.unwrap_or(JvmValType::Int)
+                } else {
+                    right.ty
+                };
+                validate_compound_op(span, op_ty, op)?;
                 let left = TirExpr::new(
-                    ty,
-                    TirExprKind::GetInstanceField {
-                        owner: owner.clone(),
-                        name: name.clone(),
-                        descriptor: descriptor.clone(),
+                    op_ty,
+                    TirExprKind::ClassFieldGet {
+                        class_path: quote!(#self_ty),
+                        field: field.clone(),
+                        object: Box::new(TirExpr::new(
+                            JvmValType::Ref,
+                            TirExprKind::LoadThis,
+                        )),
                     },
                 );
                 let value = TirExpr::new(
-                    ty,
+                    op_ty,
                     TirExprKind::Binary {
                         op,
-                        op_ty: ty,
+                        op_ty,
                         left: Box::new(left),
                         right: Box::new(right),
                     },
                 );
-                Ok(TirStmt::PutField {
-                    owner,
-                    name,
-                    descriptor,
+                Ok(TirStmt::ClassFieldSet {
+                    class_path: quote!(#self_ty),
+                    field: field.clone(),
+                    object: TirExpr::new(JvmValType::Ref, TirExprKind::LoadThis),
                     value,
                 })
             }
+            HirLValue::ObjectField {
+                object,
+                field,
+                ..
+            } => {
+                let handle_path = self.resolve_handle_path(object).ok_or_else(|| {
+                    syn::Error::new(
+                        span,
+                        "compound field assignment requires a typed handle value",
+                    )
+                })?;
+                let object_value = self.check_expr(object, None)?;
+                let hint = self.peek_expr_type(rhs);
+                let right = self.check_expr(rhs, hint)?;
+                let op_ty = if right.ty == JvmValType::Dynamic {
+                    hint.unwrap_or(JvmValType::Int)
+                } else {
+                    right.ty
+                };
+                validate_compound_op(span, op_ty, op)?;
+
+                let object_slot = self.next_local;
+                self.next_local = self
+                    .next_local
+                    .checked_add(JvmValType::Ref.slots())
+                    .ok_or_else(|| syn::Error::new(span, "local variable slot overflow"))?;
+                let load_object = || {
+                    TirExpr::new(JvmValType::Ref, TirExprKind::LoadLocal(object_slot))
+                };
+                let left = TirExpr::new(
+                    op_ty,
+                    TirExprKind::ClassFieldGet {
+                        class_path: quote!(#handle_path),
+                        field: field.clone(),
+                        object: Box::new(load_object()),
+                    },
+                );
+                let value = TirExpr::new(
+                    op_ty,
+                    TirExprKind::Binary {
+                        op,
+                        op_ty,
+                        left: Box::new(left),
+                        right: Box::new(right),
+                    },
+                );
+                Ok(TirStmt::Block(vec![
+                    TirStmt::StoreLocal {
+                        slot: object_slot,
+                        ty: JvmValType::Ref,
+                        value: object_value,
+                    },
+                    TirStmt::ClassFieldSet {
+                        class_path: quote!(#handle_path),
+                        field: field.clone(),
+                        object: load_object(),
+                        value,
+                    },
+                ]))
+            }
             HirLValue::ArrayIndex { span, .. } => Err(syn::Error::new(
                 *span,
-                "compound assignment on array elements is not supported in #[mocha_jvm]",
+                "compound assignment on array elements is not supported in Mocha bytecode",
             )),
         }
     }
@@ -452,29 +525,6 @@ impl<'a> TypeChecker<'a> {
                 })
             }
             HirExprKind::Cmp { op, left, right } => {
-                if matches!(right.kind, HirExprKind::Null) || matches!(left.kind, HirExprKind::Null)
-                {
-                    let non_null = if matches!(right.kind, HirExprKind::Null) {
-                        left
-                    } else {
-                        right
-                    };
-                    let is_eq = match op {
-                        CmpOp::Eq => true,
-                        CmpOp::Ne => false,
-                        _ => {
-                            return Err(syn::Error::new(
-                                expr.span,
-                                "only `== null` and `!= null` are supported for null checks",
-                            ));
-                        }
-                    };
-                    return Ok(TirCond::NullCheck {
-                        expr: Box::new(self.check_expr(non_null, None)?),
-                        is_eq,
-                    });
-                }
-
                 let (left, right, cmp_ty) = self.check_binary_pair(left, right, None)?;
                 if matches!(cmp_ty, JvmValType::Ref | JvmValType::StringRef)
                     && !matches!(op, CmpOp::Eq | CmpOp::Ne)
@@ -527,10 +577,6 @@ impl<'a> TypeChecker<'a> {
                 TirExprKind::Const(TirConst::Str(s.clone())),
             )),
             HirExprKind::This => Ok(TirExpr::new(JvmValType::Ref, TirExprKind::LoadThis)),
-            HirExprKind::Null => Ok(TirExpr::new(
-                JvmValType::Ref,
-                TirExprKind::Const(TirConst::Null),
-            )),
             HirExprKind::Var(name) => match self.bindings.get(name).cloned() {
                 Some(Binding::JvmArg { index, ty, .. }) => {
                     Ok(TirExpr::new(ty, TirExprKind::LoadArg(index)))
@@ -538,7 +584,7 @@ impl<'a> TypeChecker<'a> {
                 Some(Binding::JvmLocal { slot, ty, .. }) => {
                     Ok(TirExpr::new(ty, TirExprKind::LoadLocal(slot)))
                 }
-                Some(Binding::RustConst { ident, ty }) => {
+                Some(Binding::RustConst { value, ty }) => {
                     if !matches!(
                         ty,
                         JvmValType::StringRef
@@ -548,51 +594,202 @@ impl<'a> TypeChecker<'a> {
                             | JvmValType::Double
                     ) {
                         return Err(syn::Error::new_spanned(
-                            ident,
-                            "unsupported #[rust] constant type in #[mocha_jvm]",
+                            value,
+                            "unsupported #[rust] constant type in Mocha bytecode",
                         ));
                     }
-                    Ok(TirExpr::new(ty, TirExprKind::RustConst(ident)))
+                    Ok(TirExpr::new(ty, TirExprKind::RustConst(value)))
                 }
-                Some(Binding::StaticField {
-                    owner,
-                    name,
-                    descriptor,
-                    ty,
-                    ..
-                }) => Ok(TirExpr::new(
-                    ty,
-                    TirExprKind::GetStatic {
-                        owner,
-                        name,
-                        descriptor,
-                    },
-                )),
-                Some(Binding::InstanceField { .. }) | None => Err(syn::Error::new(
+                Some(Binding::StaticField { name, .. }) => Err(syn::Error::new(
                     span,
-                    format!("unknown variable `{name}` in #[mocha_jvm]"),
+                    format!(
+                        "`{name}` is a `JvmStatic` field; use `Self::{name}.get()` or `Self::{name}.set(value)`"
+                    ),
+                )),
+                None => Err(syn::Error::new(
+                    span,
+                    format!("unknown variable `{name}` in Mocha bytecode"),
                 )),
             },
-            HirExprKind::InstanceField(field) => {
-                let Some(Binding::InstanceField {
-                    owner,
-                    name,
-                    descriptor,
+            HirExprKind::Path(path) => {
+                let last = path
+                    .segments
+                    .last()
+                    .expect("qualified path has at least one segment");
+                let name = last.ident.to_string();
+                if self.is_self_type_path_prefix(path)
+                    && let Some(binding) = self.bindings.get(&name).cloned()
+                {
+                    match binding {
+                        Binding::RustConst { value, ty } => {
+                            return Ok(TirExpr::new(ty, TirExprKind::RustConst(value)));
+                        }
+                        Binding::StaticField {
+                            owner,
+                            name,
+                            descriptor,
+                            ty,
+                            ..
+                        } => {
+                            return Ok(TirExpr::new(
+                                ty,
+                                TirExprKind::GetStatic {
+                                    owner,
+                                    name,
+                                    descriptor,
+                                },
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                let Some(ty) = expected else {
+                    return Err(syn::Error::new_spanned(
+                        path,
+                        "cross-class constant needs a typed context (e.g. `let value: i32 = Type::CONST;`)",
+                    ));
+                };
+                if !matches!(
                     ty,
-                    ..
-                }) = self.bindings.get(&format!("__field_{field}")).cloned()
-                else {
+                    JvmValType::StringRef
+                        | JvmValType::Int
+                        | JvmValType::Long
+                        | JvmValType::Float
+                        | JvmValType::Double
+                ) {
+                    return Err(syn::Error::new_spanned(
+                        path,
+                        "cross-class constants are limited to primitives and strings",
+                    ));
+                }
+                Ok(TirExpr::new(
+                    ty,
+                    TirExprKind::ExternalRustConst(quote!(#path)),
+                ))
+            }
+            HirExprKind::InstanceField(field) => {
+                let Some(self_ty) = self.self_type.clone() else {
                     return Err(syn::Error::new(
                         span,
-                        format!("unknown instance field `{field}` in #[mocha_class]"),
+                        "`self` field access is only valid inside `#[mocha_class_impl]`",
                     ));
                 };
                 Ok(TirExpr::new(
-                    ty,
-                    TirExprKind::GetInstanceField {
-                        owner,
-                        name,
-                        descriptor,
+                    expected.unwrap_or(JvmValType::Dynamic),
+                    TirExprKind::ClassFieldGet {
+                        class_path: quote!(#self_ty),
+                        field: field.clone(),
+                        object: Box::new(TirExpr::new(JvmValType::Ref, TirExprKind::LoadThis)),
+                    },
+                ))
+            }
+            HirExprKind::ObjectField { object, field } => {
+                let handle_path = self.resolve_handle_path(object).ok_or_else(|| {
+                    syn::Error::new(
+                        span,
+                        "field access requires a typed handle value; annotate the receiver with its handle type",
+                    )
+                })?;
+                let object = self.check_expr(object, None)?;
+                Ok(TirExpr::new(
+                    expected.unwrap_or(JvmValType::Dynamic),
+                    TirExprKind::ClassFieldGet {
+                        class_path: quote!(#handle_path),
+                        field: field.clone(),
+                        object: Box::new(object),
+                    },
+                ))
+            }
+            HirExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+            } => {
+                if let Some(target) = self.resolve_static_field_target(receiver) {
+                    match (method.as_str(), args.as_slice()) {
+                        ("get", []) => {
+                            return match target {
+                                StaticFieldTarget::Local {
+                                    owner,
+                                    name,
+                                    descriptor,
+                                    ty,
+                                    ..
+                                } => Ok(TirExpr::new(
+                                    ty,
+                                    TirExprKind::GetStatic {
+                                        owner,
+                                        name,
+                                        descriptor,
+                                    },
+                                )),
+                                StaticFieldTarget::External { class_path, field } => {
+                                    Ok(TirExpr::new(
+                                        expected.unwrap_or(JvmValType::Dynamic),
+                                        TirExprKind::StaticFieldGet {
+                                            class_path: quote!(#class_path),
+                                            field,
+                                        },
+                                    ))
+                                }
+                            };
+                        }
+                        ("set", [value]) => {
+                            let value = match &target {
+                                StaticFieldTarget::Local { ty, .. } => {
+                                    self.check_expr(value, Some(*ty))?
+                                }
+                                StaticFieldTarget::External { .. } => {
+                                    self.check_expr(value, None)?
+                                }
+                            };
+                            let (class_path, field) = match target {
+                                StaticFieldTarget::Local {
+                                    class_path, name, ..
+                                } => {
+                                    (class_path, name)
+                                }
+                                StaticFieldTarget::External { class_path, field } => {
+                                    (quote!(#class_path), field)
+                                }
+                            };
+                            return Ok(TirExpr::new(
+                                JvmValType::Void,
+                                TirExprKind::StaticFieldSet {
+                                    class_path,
+                                    field,
+                                    value: Box::new(value),
+                                },
+                            ));
+                        }
+                        _ => {
+                            return Err(syn::Error::new(
+                                span,
+                                "`JvmStatic<T>` only supports `.get()` and `.set(value)` in Mocha bytecode",
+                            ));
+                        }
+                    }
+                }
+                let handle_path = self.resolve_handle_path(receiver).ok_or_else(|| {
+                    syn::Error::new(
+                        span,
+                        "method call requires a typed handle receiver; annotate it with its handle type",
+                    )
+                })?;
+                let receiver = self.check_expr(receiver, None)?;
+                let checked_args = args
+                    .iter()
+                    .map(|arg| self.check_expr(arg, None))
+                    .collect::<syn::Result<Vec<_>>>()?;
+                let emit_ident = format_ident!("__mocha_emit_{method}");
+                let mut emit_args = Vec::with_capacity(checked_args.len() + 1);
+                emit_args.push(receiver);
+                emit_args.extend(checked_args);
+                Ok(TirExpr::new(
+                    expected.unwrap_or(JvmValType::Dynamic),
+                    TirExprKind::DynamicEmitCall {
+                        emit_path: quote!(#handle_path::#emit_ident),
+                        args: emit_args,
                     },
                 ))
             }
@@ -729,7 +926,7 @@ impl<'a> TypeChecker<'a> {
                     _ => {
                         return Err(syn::Error::new_spanned(
                             ty,
-                            "unsupported primitive cast in #[mocha_jvm]",
+                            "unsupported primitive cast in Mocha bytecode",
                         ));
                     }
                 };
@@ -769,7 +966,7 @@ impl<'a> TypeChecker<'a> {
                     },
                 ))
             }
-            HirExprKind::Call { func, args } => self.check_call(func, args),
+            HirExprKind::Call { func, args } => self.check_call(func, args, expected),
             HirExprKind::NativeBlock(mac) => self.check_native_block(mac),
             HirExprKind::JvmRaw {
                 code_ident,
@@ -788,455 +985,4 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    fn check_call(&mut self, func: &HirCallee, args: &[HirExpr]) -> syn::Result<TirExpr> {
-        match func {
-            HirCallee::Qualified(path) => {
-                let checked_args = args
-                    .iter()
-                    .map(|a| self.check_expr(a, None))
-                    .collect::<syn::Result<Vec<_>>>()?;
-                let mut emit_path = path.clone();
-                let last = emit_path
-                    .segments
-                    .last_mut()
-                    .expect("qualified path has at least two segments");
-                last.ident = format_ident!("__mocha_emit_{}", last.ident);
-                Ok(TirExpr::new(
-                    JvmValType::Dynamic,
-                    TirExprKind::DynamicEmitCall {
-                        emit_path: quote!(#emit_path),
-                        args: checked_args,
-                    },
-                ))
-            }
-            HirCallee::Named(name) => {
-                let checked_args = args
-                    .iter()
-                    .map(|a| self.check_expr(a, None))
-                    .collect::<syn::Result<Vec<_>>>()?;
-                if let Some(sibling) = self.siblings.get(name).cloned() {
-                    return Ok(TirExpr::new(
-                        sibling.return_type,
-                        TirExprKind::SiblingCall {
-                            owner: sibling.owner,
-                            name: name.clone(),
-                            descriptor: sibling.descriptor,
-                            args: checked_args,
-                        },
-                    ));
-                }
-                let emit_ident = format_ident!("__mocha_emit_{name}");
-                Ok(TirExpr::new(
-                    JvmValType::Dynamic,
-                    TirExprKind::DynamicEmitCall {
-                        emit_path: quote!(#emit_ident),
-                        args: checked_args,
-                    },
-                ))
-            }
-            HirCallee::Builtin(builtin) => match builtin {
-                BuiltinCall::GetStatic { owner, field, desc } => {
-                    let ty = descriptor_type(desc)?;
-                    Ok(TirExpr::new(
-                        ty,
-                        TirExprKind::Builtin(TirBuiltin::GetStatic {
-                            owner: owner.clone(),
-                            field: field.clone(),
-                            desc: desc.clone(),
-                        }),
-                    ))
-                }
-                BuiltinCall::PutStatic {
-                    owner,
-                    field,
-                    desc,
-                    value,
-                } => {
-                    let expected = descriptor_type(desc).ok();
-                    let value = self.check_expr(value, expected)?;
-                    Ok(TirExpr::new(
-                        JvmValType::Void,
-                        TirExprKind::Builtin(TirBuiltin::PutStatic {
-                            owner: owner.clone(),
-                            field: field.clone(),
-                            desc: desc.clone(),
-                            value: Box::new(value),
-                        }),
-                    ))
-                }
-                BuiltinCall::GetField {
-                    obj,
-                    owner,
-                    field,
-                    desc,
-                } => {
-                    let obj = self.check_expr(obj, None)?;
-                    let ty = descriptor_type(desc)?;
-                    Ok(TirExpr::new(
-                        ty,
-                        TirExprKind::Builtin(TirBuiltin::GetField {
-                            obj: Box::new(obj),
-                            owner: owner.clone(),
-                            field: field.clone(),
-                            desc: desc.clone(),
-                        }),
-                    ))
-                }
-                BuiltinCall::PutField {
-                    obj,
-                    owner,
-                    field,
-                    desc,
-                    value,
-                } => {
-                    let obj = self.check_expr(obj, None)?;
-                    let expected = descriptor_type(desc).ok();
-                    let value = self.check_expr(value, expected)?;
-                    Ok(TirExpr::new(
-                        JvmValType::Void,
-                        TirExprKind::Builtin(TirBuiltin::PutField {
-                            obj: Box::new(obj),
-                            owner: owner.clone(),
-                            field: field.clone(),
-                            desc: desc.clone(),
-                            value: Box::new(value),
-                        }),
-                    ))
-                }
-                BuiltinCall::Invoke {
-                    kind,
-                    receiver,
-                    owner,
-                    method,
-                    desc,
-                    args,
-                } => {
-                    let receiver = receiver
-                        .as_deref()
-                        .map(|r| self.check_expr(r, None).map(Box::new))
-                        .transpose()?;
-                    let checked_args = args
-                        .iter()
-                        .map(|a| self.check_expr(a, None))
-                        .collect::<syn::Result<Vec<_>>>()?;
-                    let ret = return_descriptor_type(desc)?;
-                    Ok(TirExpr::new(
-                        ret,
-                        TirExprKind::Builtin(TirBuiltin::Invoke {
-                            kind: *kind,
-                            receiver,
-                            owner: owner.clone(),
-                            method: method.clone(),
-                            desc: desc.clone(),
-                            args: checked_args,
-                        }),
-                    ))
-                }
-                BuiltinCall::NewObject { class } => Ok(TirExpr::new(
-                    JvmValType::Ref,
-                    TirExprKind::Builtin(TirBuiltin::NewObject {
-                        class: class.clone(),
-                    }),
-                )),
-                BuiltinCall::Construct { class, desc, args } => {
-                    let checked_args = args
-                        .iter()
-                        .map(|a| self.check_expr(a, None))
-                        .collect::<syn::Result<Vec<_>>>()?;
-                    Ok(TirExpr::new(
-                        JvmValType::Ref,
-                        TirExprKind::Builtin(TirBuiltin::Construct {
-                            class: class.clone(),
-                            desc: desc.clone(),
-                            args: checked_args,
-                        }),
-                    ))
-                }
-                BuiltinCall::CheckCast { value, class } => {
-                    let value = self.check_expr(value, None)?;
-                    Ok(TirExpr::new(
-                        JvmValType::Ref,
-                        TirExprKind::Builtin(TirBuiltin::CheckCast {
-                            value: Box::new(value),
-                            class: class.clone(),
-                        }),
-                    ))
-                }
-                BuiltinCall::InstanceOf { value, class } => {
-                    let value = self.check_expr(value, None)?;
-                    Ok(TirExpr::new(
-                        JvmValType::Int,
-                        TirExprKind::Builtin(TirBuiltin::InstanceOf {
-                            value: Box::new(value),
-                            class: class.clone(),
-                        }),
-                    ))
-                }
-            },
-        }
-    }
-
-    fn check_native_block(&mut self, mac: &syn::Macro) -> syn::Result<TirExpr> {
-        let input: NativeBlockInput = syn::parse2(mac.tokens.clone())?;
-        let mut capture_exprs = Vec::with_capacity(input.captures.len());
-        let mut capture_tys = Vec::with_capacity(input.captures.len());
-        for capture in input.captures {
-            let ident = capture.ident;
-            let hir = HirExpr::new(ident.span(), HirExprKind::Var(ident.to_string()));
-            let checked = self.check_expr(&hir, None)?;
-            let rust_ty = match capture.ty {
-                Some(explicit) => explicit,
-                None => rust_type_for_val(checked.ty)?,
-            };
-            capture_exprs.push(checked);
-            capture_tys.push((ident, rust_ty));
-        }
-        let (ret_val_ty, ret_rust_ty) = parse_return_types(&input.return_type)?;
-        let invoke_op = self.lifted.lift(capture_tys, ret_rust_ty, input.body)?;
-        Ok(TirExpr::new(
-            ret_val_ty,
-            TirExprKind::NativeInvoke {
-                captures: capture_exprs,
-                invoke_op,
-            },
-        ))
-    }
-
-    fn check_binary_pair(
-        &mut self,
-        left: &HirExpr,
-        right: &HirExpr,
-        expected: Option<JvmValType>,
-    ) -> syn::Result<(TirExpr, TirExpr, JvmValType)> {
-        let left_hint = self.peek_expr_type(right).or(expected);
-        let l = self.check_expr(left, left_hint)?;
-        let right_hint = if l.ty != JvmValType::Dynamic {
-            Some(l.ty)
-        } else {
-            expected
-        };
-        let r = self.check_expr(right, right_hint)?;
-        let effective = if l.ty == JvmValType::Dynamic {
-            if r.ty == JvmValType::Dynamic {
-                JvmValType::Int
-            } else {
-                r.ty
-            }
-        } else {
-            l.ty
-        };
-        Ok((l, r, effective))
-    }
-
-    fn peek_expr_type(&self, expr: &HirExpr) -> Option<JvmValType> {
-        match &expr.kind {
-            HirExprKind::IntLit { lit, sign } => peek_int_lit_type(lit, *sign),
-            HirExprKind::FloatLit(float) => Some(if float.suffix() == "f32" {
-                JvmValType::Float
-            } else {
-                JvmValType::Double
-            }),
-            HirExprKind::BoolLit(_)
-            | HirExprKind::Unary {
-                op: UnaryOp::Not, ..
-            }
-            | HirExprKind::Cmp { .. }
-            | HirExprKind::Logic { .. } => Some(JvmValType::Int),
-            HirExprKind::StrLit(_) => Some(JvmValType::StringRef),
-            HirExprKind::This | HirExprKind::Null => Some(JvmValType::Ref),
-            HirExprKind::Var(name) => match self.bindings.get(name) {
-                Some(Binding::JvmArg { ty, .. })
-                | Some(Binding::JvmLocal { ty, .. })
-                | Some(Binding::RustConst { ty, .. })
-                | Some(Binding::StaticField { ty, .. }) => Some(*ty),
-                _ => None,
-            },
-            HirExprKind::InstanceField(field) => match self.bindings.get(&format!("__field_{field}")) {
-                Some(Binding::InstanceField { ty, .. }) => Some(*ty),
-                _ => None,
-            },
-            HirExprKind::ArrayIndex { array, .. } => {
-                self.resolve_array_elem_kind(array).map(ArrayElemKind::val_type)
-            }
-            HirExprKind::Unary {
-                op: UnaryOp::Neg,
-                expr: inner,
-            } => self.peek_expr_type(inner),
-            HirExprKind::Binary { op, left, right } => {
-                if matches!(op, ArithOp::Shl | ArithOp::Shr) {
-                    self.peek_expr_type(left)
-                } else {
-                    self.peek_expr_type(left)
-                        .or_else(|| self.peek_expr_type(right))
-                }
-            }
-            HirExprKind::Cast { ty, .. } | HirExprKind::JvmRaw { ret_ty: ty, .. } => {
-                parse_val_type(ty).ok()
-            }
-            HirExprKind::IfExpr {
-                then_expr,
-                else_expr,
-                ..
-            } => self
-                .peek_expr_type(then_expr)
-                .or_else(|| self.peek_expr_type(else_expr)),
-            HirExprKind::Call {
-                func: HirCallee::Named(name),
-                ..
-            } => self.siblings.get(name).map(|s| s.return_type),
-            _ => None,
-        }
-    }
-
-    fn resolve_array_elem_kind(&self, expr: &HirExpr) -> Option<ArrayElemKind> {
-        match &expr.kind {
-            HirExprKind::InstanceField(field) => {
-                match self.bindings.get(&format!("__field_{field}")) {
-                    Some(Binding::InstanceField { array_elem, .. }) => *array_elem,
-                    _ => None,
-                }
-            }
-            HirExprKind::Var(name) => match self.bindings.get(name) {
-                Some(Binding::StaticField { array_elem, .. })
-                | Some(Binding::JvmArg { array_elem, .. })
-                | Some(Binding::JvmLocal { array_elem, .. }) => *array_elem,
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-}
-
-fn validate_arith_op(span: Span, ty: JvmValType, op: ArithOp) -> syn::Result<()> {
-    let valid = matches!(
-        (ty, op),
-        (JvmValType::Int | JvmValType::Long, _)
-            | (
-                JvmValType::Float | JvmValType::Double,
-                ArithOp::Add | ArithOp::Sub | ArithOp::Mul | ArithOp::Div,
-            )
-    );
-    if valid {
-        Ok(())
-    } else {
-        Err(syn::Error::new(
-            span,
-            "unsupported binary operation in #[mocha_jvm]",
-        ))
-    }
-}
-
-fn validate_compound_op(span: Span, ty: JvmValType, op: ArithOp) -> syn::Result<()> {
-    let valid = matches!(
-        (ty, op),
-        (
-            JvmValType::Int,
-            ArithOp::Add | ArithOp::Sub | ArithOp::Mul | ArithOp::Div | ArithOp::Rem,
-        ) | (
-            JvmValType::Long | JvmValType::Float | JvmValType::Double,
-            ArithOp::Add | ArithOp::Sub | ArithOp::Mul | ArithOp::Div,
-        )
-    );
-    if valid {
-        Ok(())
-    } else {
-        Err(syn::Error::new(
-            span,
-            "unsupported compound assignment in #[mocha_jvm]",
-        ))
-    }
-}
-
-fn check_int_lit(
-    lit: &LitInt,
-    sign: IntSign,
-    expected: Option<JvmValType>,
-) -> syn::Result<TirExpr> {
-    match lit.suffix() {
-        "i64" => {
-            let value = parse_signed_i64(lit, sign)?;
-            Ok(TirExpr::new(
-                JvmValType::Long,
-                TirExprKind::Const(TirConst::Long(value)),
-            ))
-        }
-        "i8" | "i16" | "u16" | "i32" => {
-            let value = parse_signed_i32(lit, sign)?;
-            Ok(TirExpr::new(
-                JvmValType::Int,
-                TirExprKind::Const(TirConst::Int(value)),
-            ))
-        }
-        "" => match expected {
-            Some(JvmValType::Long) => {
-                let value = parse_signed_i64(lit, sign)?;
-                Ok(TirExpr::new(
-                    JvmValType::Long,
-                    TirExprKind::Const(TirConst::Long(value)),
-                ))
-            }
-            Some(JvmValType::Int) => {
-                let value = parse_signed_i32(lit, sign)?;
-                Ok(TirExpr::new(
-                    JvmValType::Int,
-                    TirExprKind::Const(TirConst::Int(value)),
-                ))
-            }
-            _ => {
-                if let Ok(value) = parse_signed_i32(lit, sign) {
-                    Ok(TirExpr::new(
-                        JvmValType::Int,
-                        TirExprKind::Const(TirConst::Int(value)),
-                    ))
-                } else if let Ok(value) = parse_signed_i64(lit, sign) {
-                    Ok(TirExpr::new(
-                        JvmValType::Long,
-                        TirExprKind::Const(TirConst::Long(value)),
-                    ))
-                } else {
-                    Err(syn::Error::new_spanned(
-                        lit,
-                        "integer literal out of range for JVM i32/i64",
-                    ))
-                }
-            }
-        },
-        suffix => Err(syn::Error::new_spanned(
-            lit,
-            format!("unsupported integer literal suffix `{suffix}` in #[mocha_jvm]"),
-        )),
-    }
-}
-
-fn peek_int_lit_type(lit: &LitInt, sign: IntSign) -> Option<JvmValType> {
-    match lit.suffix() {
-        "i64" => Some(JvmValType::Long),
-        "i8" | "i16" | "u16" | "i32" => Some(JvmValType::Int),
-        "" => {
-            if parse_signed_i32(lit, sign).is_ok() {
-                None
-            } else {
-                Some(JvmValType::Long)
-            }
-        }
-        _ => None,
-    }
-}
-
-fn parse_signed_i32(lit: &LitInt, sign: IntSign) -> syn::Result<i32> {
-    match sign {
-        IntSign::Positive => lit.base10_parse::<i32>(),
-        IntSign::Negative => format!("-{}", lit.base10_digits())
-            .parse::<i32>()
-            .map_err(|err| syn::Error::new_spanned(lit, err)),
-    }
-}
-
-fn parse_signed_i64(lit: &LitInt, sign: IntSign) -> syn::Result<i64> {
-    match sign {
-        IntSign::Positive => lit.base10_parse::<i64>(),
-        IntSign::Negative => format!("-{}", lit.base10_digits())
-            .parse::<i64>()
-            .map_err(|err| syn::Error::new_spanned(lit, err)),
-    }
 }

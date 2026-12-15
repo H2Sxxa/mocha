@@ -175,6 +175,9 @@ unsafe impl JvmType for Vec<u8> {
 pub struct JvmObject(sys::jobject);
 
 impl JvmObject {
+    pub const CLASS_NAME: &'static str = "java/lang/Object";
+    pub const DESCRIPTOR: &'static str = "Ljava/lang/Object;";
+
     /// Creates a null [`JvmObject`] reference.
     pub fn null() -> Self {
         Self(std::ptr::null_mut())
@@ -213,6 +216,31 @@ impl JvmObject {
         let obj = ManuallyDrop::new(unsafe { JObject::from_raw(self.0) });
         f(&obj)
     }
+
+    /// Casts this JVM reference to a typed JVM class.
+    ///
+    /// This method is intended for use inside `#[mocha_class]` /
+    /// `#[mocha_fn]` bodies, where it is lowered to a verifier-checked
+    /// `checkcast` instruction.
+    pub fn cast<T: crate::JvmClass>(self) -> T {
+        let _ = self;
+        ::core::unreachable!("JvmObject::cast is only valid inside #[mocha_class] / #[mocha_fn]")
+    }
+
+    /// Returns whether this JVM reference is an instance of `T`.
+    ///
+    /// This method is intended for use inside `#[mocha_class]` /
+    /// `#[mocha_fn]` bodies, where it is lowered to `instanceof`.
+    pub fn is_instance<T: crate::JvmClass>(&self) -> bool {
+        let _ = self;
+        ::core::unreachable!(
+            "JvmObject::is_instance is only valid inside #[mocha_class] / #[mocha_fn]"
+        )
+    }
+}
+
+impl crate::JvmClass for JvmObject {
+    const CLASS_NAME: &'static str = "java/lang/Object";
 }
 
 impl<'local> From<JObject<'local>> for JvmObject {

@@ -2,8 +2,8 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 
 use super::ir::{
-    ArithOp, CmpOp, InvokeKind, TirBuiltin, TirCastOp, TirCond, TirConst, TirExpr, TirExprKind,
-    TirStmt, UnaryOp,
+    ArithOp, CmpOp, TirBuiltin, TirCastOp, TirCond, TirConst, TirExpr, TirExprKind, TirStmt,
+    UnaryOp,
 };
 use crate::jvm::types::{ArrayElemKind, JvmValType};
 
@@ -70,29 +70,16 @@ impl Codegen {
                 self.ops
                     .push(quote! { __code.store_local(#kind, #slot); });
             }
-            TirStmt::PutStatic {
-                owner,
-                name,
-                descriptor,
+            TirStmt::ClassFieldSet {
+                class_path,
+                field,
+                object,
                 value,
             } => {
+                self.emit_expr(object);
                 self.emit_expr(value);
                 self.ops.push(quote! {
-                    let __desc = #descriptor;
-                    __code.put_static(#owner, #name, &__desc);
-                });
-            }
-            TirStmt::PutField {
-                owner,
-                name,
-                descriptor,
-                value,
-            } => {
-                self.ops.push(quote! { __code.aload(0); });
-                self.emit_expr(value);
-                self.ops.push(quote! {
-                    let __desc = #descriptor;
-                    __code.put_field(#owner, #name, &__desc);
+                    let _ = #class_path::__mocha_set_field(#field, &mut __code);
                 });
             }
             TirStmt::ArrayStore {
@@ -161,7 +148,9 @@ impl Codegen {
                 }
 
                 self.ops.push(quote! { __code.place(#loop_start); });
-                self.emit_branch(cond, BranchSense::IfFalse, &loop_end);
+                if !is_const_true_cond(cond) {
+                    self.emit_branch(cond, BranchSense::IfFalse, &loop_end);
+                }
 
                 self.loop_stack.push(LoopTargets {
                     continue_label: continue_label.clone(),
@@ -175,10 +164,14 @@ impl Codegen {
                     self.emit_stmts(post);
                 }
 
-                self.ops.push(quote! {
-                    __code.goto(#loop_start);
-                    __code.place(#loop_end);
-                });
+                if post.is_empty() && stmts_terminate(body) {
+                    self.ops.push(quote! { __code.place(#loop_end); });
+                } else {
+                    self.ops.push(quote! {
+                        __code.goto(#loop_start);
+                        __code.place(#loop_end);
+                    });
+                }
             }
             TirStmt::Break => {
                 let target = &self
@@ -274,14 +267,16 @@ impl Codegen {
                 let kind = expr.ty.local_kind_tokens().expect("stored local is non-void");
                 self.ops.push(quote! { __code.load_local(#kind, #slot); });
             }
-            TirExprKind::RustConst(ident) => match expr.ty {
-                JvmValType::StringRef => self.ops.push(quote! { __code.string(#ident); }),
-                JvmValType::Int => self.ops.push(quote! { __code.int(#ident); }),
-                JvmValType::Long => self.ops.push(quote! { __code.long(#ident); }),
-                JvmValType::Float => self.ops.push(quote! { __code.float(#ident); }),
-                JvmValType::Double => self.ops.push(quote! { __code.double(#ident); }),
-                _ => unreachable!("typecheck validates rust const type"),
-            },
+            TirExprKind::RustConst(value) | TirExprKind::ExternalRustConst(value) => {
+                match expr.ty {
+                    JvmValType::StringRef => self.ops.push(quote! { __code.string(#value); }),
+                    JvmValType::Int => self.ops.push(quote! { __code.int((#value) as i32); }),
+                    JvmValType::Long => self.ops.push(quote! { __code.long((#value) as i64); }),
+                    JvmValType::Float => self.ops.push(quote! { __code.float((#value) as f32); }),
+                    JvmValType::Double => self.ops.push(quote! { __code.double((#value) as f64); }),
+                    _ => unreachable!("typecheck validates rust const type"),
+                }
+            }
             TirExprKind::GetStatic {
                 owner,
                 name,
@@ -292,15 +287,30 @@ impl Codegen {
                     __code.get_static(#owner, #name, &__desc);
                 });
             }
-            TirExprKind::GetInstanceField {
-                owner,
-                name,
-                descriptor,
-            } => {
+            TirExprKind::StaticFieldGet { class_path, field } => {
                 self.ops.push(quote! {
-                    __code.aload(0);
-                    let __desc = #descriptor;
-                    __code.get_field(#owner, #name, &__desc);
+                    let __last_java_kind =
+                        #class_path::__mocha_get_static_field(#field, &mut __code);
+                });
+            }
+            TirExprKind::StaticFieldSet {
+                class_path,
+                field,
+                value,
+            } => {
+                self.emit_expr(value);
+                self.ops.push(quote! {
+                    let _ = #class_path::__mocha_set_static_field(#field, &mut __code);
+                });
+            }
+            TirExprKind::ClassFieldGet {
+                class_path,
+                field,
+                object,
+            } => {
+                self.emit_expr(object);
+                self.ops.push(quote! {
+                    let __last_java_kind = #class_path::__mocha_get_field(#field, &mut __code);
                 });
             }
             TirExprKind::ArrayLoad {
@@ -460,6 +470,23 @@ impl Codegen {
                 self.ops
                     .push(quote! { __code.invoke_static(#owner, #name, #descriptor); });
             }
+            TirExprKind::ConstructorCall {
+                class,
+                descriptor,
+                args,
+            } => {
+                self.ops.push(quote! {
+                    let __ctor_desc: ::std::string::String = #descriptor;
+                    __code.new_object(#class::CLASS_NAME);
+                    __code.dup();
+                });
+                for arg in args {
+                    self.emit_expr(arg);
+                }
+                self.ops.push(quote! {
+                    __code.invoke_special(#class::CLASS_NAME, "<init>", &__ctor_desc);
+                });
+            }
             TirExprKind::DynamicEmitCall { emit_path, args } => {
                 for arg in args {
                     self.emit_expr(arg);
@@ -525,36 +552,6 @@ impl Codegen {
                 self.ops
                     .push(quote! { __code.put_field(#owner, #field, #desc); });
             }
-            TirBuiltin::Invoke {
-                kind,
-                receiver,
-                owner,
-                method,
-                desc,
-                args,
-            } => {
-                if let Some(recv) = receiver {
-                    self.emit_expr(recv);
-                }
-                for arg in args {
-                    self.emit_expr(arg);
-                }
-                let call = match kind {
-                    InvokeKind::Static => {
-                        quote! { __code.invoke_static(#owner, #method, #desc); }
-                    }
-                    InvokeKind::Virtual => {
-                        quote! { __code.invoke_virtual(#owner, #method, #desc); }
-                    }
-                    InvokeKind::Interface => {
-                        quote! { __code.invoke_interface(#owner, #method, #desc); }
-                    }
-                    InvokeKind::Special => {
-                        quote! { __code.invoke_special(#owner, #method, #desc); }
-                    }
-                };
-                self.ops.push(call);
-            }
             TirBuiltin::NewObject { class } => {
                 self.ops.push(quote! { __code.new_object(#class); });
             }
@@ -611,19 +608,6 @@ impl Codegen {
                     self.emit_branch(right, BranchSense::IfTrue, target);
                 }
             },
-            TirCond::NullCheck { expr, is_eq } => {
-                self.emit_expr(expr);
-                let branch_op = match (*is_eq, sense) {
-                    (true, BranchSense::IfTrue) | (false, BranchSense::IfFalse) => {
-                        quote!(#rt::mocha_bytecode::BranchOp::Null)
-                    }
-                    (true, BranchSense::IfFalse) | (false, BranchSense::IfTrue) => {
-                        quote!(#rt::mocha_bytecode::BranchOp::NonNull)
-                    }
-                };
-                self.ops
-                    .push(quote! { __code.branch(#branch_op, #target); });
-            }
             TirCond::Cmp {
                 op,
                 cmp_ty,
@@ -666,6 +650,31 @@ impl Codegen {
             JvmValType::Void => quote! { __code.return_void(); },
         };
         self.ops.push(token);
+    }
+}
+
+fn is_const_true_cond(cond: &TirCond) -> bool {
+    matches!(
+        cond,
+        TirCond::Truth(expr)
+            if matches!(expr.kind, TirExprKind::Const(TirConst::Int(value)) if value != 0)
+    )
+}
+
+fn stmts_terminate(stmts: &[TirStmt]) -> bool {
+    matches!(stmts.last(), Some(stmt) if stmt_terminates(stmt))
+}
+
+fn stmt_terminates(stmt: &TirStmt) -> bool {
+    match stmt {
+        TirStmt::Break | TirStmt::Continue | TirStmt::Return { .. } => true,
+        TirStmt::Block(stmts) => stmts_terminate(stmts),
+        TirStmt::If {
+            then_body,
+            else_body: Some(else_body),
+            ..
+        } => stmts_terminate(then_body) && stmts_terminate(else_body),
+        _ => false,
     }
 }
 

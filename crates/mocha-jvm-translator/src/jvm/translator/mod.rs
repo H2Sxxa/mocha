@@ -6,13 +6,14 @@ mod typecheck;
 use std::collections::HashMap;
 
 use proc_macro2::TokenStream as TokenStream2;
-use syn::Stmt;
+use syn::{Stmt, spanned::Spanned};
 
 use super::{
     native_block::LiftedNatives,
     types::{ArrayElemKind, JvmValType},
 };
 use codegen::Codegen;
+use ir::HirStmt;
 pub use lower::{ExprRule, Lowerer, StmtRule, SyntaxRegistry};
 use typecheck::TypeChecker;
 
@@ -29,7 +30,7 @@ pub(super) enum Binding {
         array_elem: Option<ArrayElemKind>,
     },
     RustConst {
-        ident: syn::Ident,
+        value: TokenStream2,
         ty: JvmValType,
     },
     StaticField {
@@ -37,14 +38,6 @@ pub(super) enum Binding {
         name: String,
         descriptor: TokenStream2,
         ty: JvmValType,
-        array_elem: Option<ArrayElemKind>,
-    },
-    InstanceField {
-        owner: TokenStream2,
-        name: String,
-        descriptor: TokenStream2,
-        ty: JvmValType,
-        array_elem: Option<ArrayElemKind>,
     },
 }
 
@@ -64,14 +57,63 @@ pub(super) fn translate_stmts_with_registry(
     stmts: &[Stmt],
     bindings: HashMap<String, Binding>,
     siblings: &HashMap<String, SiblingMethod>,
+    const_strings: &HashMap<String, String>,
+    rust_types: HashMap<String, syn::Type>,
+    self_type: Option<syn::Type>,
     lifted: &mut LiftedNatives,
     next_local: u16,
     expected_return: JvmValType,
     registry: &SyntaxRegistry,
 ) -> syn::Result<Vec<TokenStream2>> {
     let hir = Lowerer::new(registry).lower_stmts(stmts)?;
-    let tir = TypeChecker::new(bindings, siblings, lifted, next_local, expected_return)
-        .check_stmts(&hir)?;
+    let tir = TypeChecker::new(
+        bindings,
+        siblings,
+        const_strings.clone(),
+        rust_types,
+        self_type,
+        lifted,
+        next_local,
+        expected_return,
+    )
+    .check_stmts(&hir)?;
+    let mut codegen = Codegen::new();
+    codegen.emit_stmts(&tir);
+    Ok(codegen.into_ops())
+}
+
+pub(super) fn translate_constructor_with_registry(
+    stmts: &[Stmt],
+    init_fields: &[(String, syn::Expr)],
+    bindings: HashMap<String, Binding>,
+    siblings: &HashMap<String, SiblingMethod>,
+    const_strings: &HashMap<String, String>,
+    rust_types: HashMap<String, syn::Type>,
+    self_type: syn::Type,
+    lifted: &mut LiftedNatives,
+    next_local: u16,
+    registry: &SyntaxRegistry,
+) -> syn::Result<Vec<TokenStream2>> {
+    let lowerer = Lowerer::new(registry);
+    let mut hir = lowerer.lower_stmts(stmts)?;
+    for (field, value) in init_fields {
+        hir.push(HirStmt::InitField {
+            span: value.span(),
+            field: field.clone(),
+            value: lowerer.lower_expr(value)?,
+        });
+    }
+    let tir = TypeChecker::new(
+        bindings,
+        siblings,
+        const_strings.clone(),
+        rust_types,
+        Some(self_type),
+        lifted,
+        next_local,
+        JvmValType::Void,
+    )
+    .check_stmts(&hir)?;
     let mut codegen = Codegen::new();
     codegen.emit_stmts(&tir);
     Ok(codegen.into_ops())

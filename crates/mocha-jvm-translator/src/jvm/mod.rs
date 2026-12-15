@@ -1,22 +1,32 @@
 mod annotation;
+mod class;
 mod native_block;
+mod shadow;
 pub mod translator;
 pub mod types;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{
-    Expr, ExprArray, FnArg, Ident, Item, ItemFn, ItemMod, LitStr, Meta, Pat, ReturnType, Token,
+    Expr, ExprArray, FnArg, Ident, ItemFn, LitStr, Meta, Pat, ReturnType, Token,
     parse::{Parse, ParseStream},
 };
 
 use native_block::LiftedNatives;
-use translator::{Binding, SiblingMethod, SyntaxRegistry, translate_stmts_with_registry};
+use translator::{
+    Binding, SiblingMethod, SyntaxRegistry, translate_constructor_with_registry,
+    translate_stmts_with_registry,
+};
 pub use types::{
     JvmValType, parse_val_type, static_type_descriptor_lit, type_descriptor_cow_tokens,
     type_descriptor_tokens,
+};
+
+pub use class::{
+    expand_jvm_class, expand_jvm_class_impl, expand_jvm_class_impl_with_registry,
+    expand_jvm_class_with_registry,
 };
 
 enum ClassRef {
@@ -34,7 +44,7 @@ impl ClassRef {
             Expr::Path(syn::ExprPath { path, .. }) => Ok(Self::TypePath(path.clone())),
             _ => Err(syn::Error::new_spanned(
                 expr,
-                "expected a class name string literal or a #[mocha_java] type path",
+                "expected a class name string literal or a #[mocha_bind] type path",
             )),
         }
     }
@@ -50,7 +60,7 @@ impl ClassRef {
     }
 }
 
-/// Parsed arguments for `#[mocha_jvm_class("pkg/Name", extends = ..., implements = [...])]`.
+/// Parsed arguments for `#[mocha_class("pkg/Name", extends = ..., implements = [...])]`.
 pub struct JvmClassArgs {
     class_name: Expr,
     extends: Option<ClassRef>,
@@ -80,7 +90,7 @@ impl Parse for JvmClassArgs {
                 let Expr::Array(ExprArray { elems, .. }) = &nv.value else {
                     return Err(syn::Error::new_spanned(
                         &nv.value,
-                        "`implements` expects an array of interface names or #[mocha_java] types",
+                        "`implements` expects an array of interface names or #[mocha_bind] types",
                     ));
                 };
                 for elem in elems {
@@ -89,7 +99,7 @@ impl Parse for JvmClassArgs {
             } else {
                 return Err(syn::Error::new_spanned(
                     nv.path,
-                    "unknown #[mocha_jvm_class] option; expected `extends` or `implements`",
+                    "unknown #[mocha_class] option; expected `extends` or `implements`",
                 ));
             }
         }
@@ -101,65 +111,78 @@ impl Parse for JvmClassArgs {
     }
 }
 
-/// Expands `#[mocha_jvm]` on a Rust function into a zero-JNI builder function
+/// Expands `#[mocha_fn]` on a Rust function into a zero-JNI builder function
 /// returning `mocha_bytecode::CodeBuilder`.
 pub fn expand_jvm_fn(function: ItemFn) -> syn::Result<TokenStream2> {
     let registry = SyntaxRegistry::standard();
     expand_jvm_fn_with_registry(function, &registry)
 }
 
-/// Expands `#[mocha_jvm]` on a Rust function using a custom [`SyntaxRegistry`].
+/// Expands `#[mocha_fn]` using a caller-supplied [`SyntaxRegistry`].
 pub fn expand_jvm_fn_with_registry(
     function: ItemFn,
     registry: &SyntaxRegistry,
 ) -> syn::Result<TokenStream2> {
     let empty_siblings = HashMap::new();
     let empty_statics = HashMap::new();
+    let empty_const_strings = HashMap::new();
+    let empty_rust_types = HashMap::new();
     let (tokens, _) = expand_jvm_fn_with_siblings(
         function,
         &empty_siblings,
         &empty_statics,
+        &empty_const_strings,
+        &empty_rust_types,
         None,
         MethodKind::Standalone,
+        None,
+        None,
         registry,
     )?;
     Ok(tokens)
 }
 
-/// Expands a `#[mocha_jvm]` function and returns both its generated tokens
-/// (including any lifted inline `native!(...)` functions) and the registrar
-/// function identifiers for auto-registration by `#[mocha_inject]`.
+/// Expands a `#[mocha_fn]` function and returns both its generated tokens
+/// (including lifted inline `mocha_jvm::native!(...)` functions) and registrar
+/// identifiers for auto-registration by `#[mocha_inject]`.
 pub fn expand_jvm_fn_with_natives(
     function: ItemFn,
     bridge_class: Option<String>,
 ) -> syn::Result<(TokenStream2, Vec<Ident>)> {
     let empty_siblings = HashMap::new();
     let empty_statics = HashMap::new();
+    let empty_const_strings = HashMap::new();
+    let empty_rust_types = HashMap::new();
     let registry = SyntaxRegistry::standard();
     expand_jvm_fn_with_siblings(
         function,
         &empty_siblings,
         &empty_statics,
+        &empty_const_strings,
+        &empty_rust_types,
         bridge_class,
         MethodKind::Standalone,
+        None,
+        None,
         &registry,
     )
 }
 
-enum MethodKind<'a> {
+pub(in crate::jvm) enum MethodKind {
     Standalone,
     ClassStatic,
     Instance,
-    Constructor(&'a TokenStream2),
+    Constructor {
+        super_args: usize,
+        init_fields: Vec<(String, Expr)>,
+    },
 }
 
-/// Expands `#[mocha_jvm_class("pkg/Helper", extends = ..., implements = [...])] mod helper { ... }`
-/// so every function in the module compiles to pure JVM bytecode, supports `pub fn new(...)`
-/// constructors and `&self` instance methods, and exposes `class_builder()` / `build_bytes()`.
-/// Extracts an optional `#[rename("jvmMethodName")]` (or legacy
-/// `#[java(name = "jvmMethodName")]`) override from a `#[mocha_class]` method's
-/// attributes (removing it before rustc sees it).
-fn extract_java_method_name(attrs: &mut Vec<syn::Attribute>) -> syn::Result<Option<String>> {
+/// Extracts an optional `#[rename("jvmName")]` (or legacy
+/// `#[java(name = "jvmName")]`) override and removes it before rustc sees it.
+pub(in crate::jvm) fn extract_java_method_name(
+    attrs: &mut Vec<syn::Attribute>,
+) -> syn::Result<Option<String>> {
     let mut java_name = None;
     let mut keep = Vec::with_capacity(attrs.len());
     for attr in attrs.drain(..) {
@@ -178,13 +201,13 @@ fn extract_java_method_name(attrs: &mut Vec<syn::Attribute>) -> syn::Result<Opti
             let Meta::NameValue(nv) = meta else {
                 return Err(syn::Error::new_spanned(
                     meta,
-                    "expected `#[rename(\"jvmMethodName\")]` or `#[java(name = \"jvmMethodName\")]`",
+                    "expected `#[rename(\"jvmName\")]` or `#[java(name = \"jvmName\")]`",
                 ));
             };
             if !nv.path.is_ident("name") {
                 return Err(syn::Error::new_spanned(
                     nv.path,
-                    "unsupported #[java(...)] option on #[mocha_class] method; expected `name`",
+                    "unsupported #[java(...)] option; expected `name`",
                 ));
             }
             let syn::Expr::Lit(syn::ExprLit {
@@ -204,403 +227,26 @@ fn extract_java_method_name(attrs: &mut Vec<syn::Attribute>) -> syn::Result<Opti
     Ok(java_name)
 }
 
-pub fn expand_jvm_class(args: JvmClassArgs, module: ItemMod) -> syn::Result<TokenStream2> {
-    let registry = SyntaxRegistry::standard();
-    expand_jvm_class_with_registry(args, module, &registry)
-}
-
-/// Expands `#[mocha_class]` using a caller-supplied [`SyntaxRegistry`], allowing
-/// downstream proc-macro crates to add custom [`StmtRule`] / [`ExprRule`] syntax extensions.
-pub fn expand_jvm_class_with_registry(
-    args: JvmClassArgs,
-    mut module: ItemMod,
-    registry: &SyntaxRegistry,
-) -> syn::Result<TokenStream2> {
-    let internal_name: TokenStream2 = match &args.class_name {
-        Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Str(lit),
-            ..
-        }) => {
-            let normalized = lit.value().trim().replace('.', "/");
-            if normalized.is_empty() {
-                return Err(syn::Error::new_spanned(
-                    lit,
-                    "#[mocha_jvm_class] requires a non-empty class name",
-                ));
-            }
-            quote!(#normalized)
-        }
-        other => quote!(#other),
-    };
-    let has_custom_super = args.extends.is_some();
-    let super_tokens = match &args.extends {
-        Some(class_ref) => class_ref.to_tokens(),
-        None => quote!("java/lang/Object"),
-    };
-    let interface_tokens = args
-        .implements
-        .iter()
-        .map(ClassRef::to_tokens)
-        .collect::<Vec<_>>();
-    let class_annotations = annotation::extract_jvm_annotations(&mut module.attrs)?;
-    let Some((_, items)) = module.content else {
-        return Err(syn::Error::new_spanned(
-            module,
-            "#[mocha_jvm_class] requires an inline module `mod name { ... }`",
-        ));
-    };
-
-    let mut use_items = Vec::new();
-    let mut functions = Vec::new();
-    let mut siblings = HashMap::new();
-    let mut method_entries = Vec::new();
-    let mut field_entries = Vec::new();
-    let mut static_bindings = HashMap::new();
-
-    for item in items {
-        match item {
-            Item::Use(item_use) => {
-                use_items.push(item_use);
-            }
-            Item::Static(mut item_static) => {
-                let field_annotations = annotation::extract_jvm_annotations(&mut item_static.attrs)?;
-                let java_name_override = extract_java_method_name(&mut item_static.attrs)?;
-                let rust_name = item_static.ident.to_string();
-                let jvm_name = java_name_override.unwrap_or_else(|| rust_name.clone());
-                let is_private = matches!(item_static.vis, syn::Visibility::Inherited);
-                let ty = parse_val_type(&item_static.ty)?;
-                let array_elem = types::extract_array_elem_kind(&item_static.ty)?;
-                let descriptor = type_descriptor_tokens(&item_static.ty)?;
-                static_bindings.insert(
-                    rust_name,
-                    Binding::StaticField {
-                        owner: internal_name.clone(),
-                        name: jvm_name.clone(),
-                        descriptor: descriptor.clone(),
-                        ty,
-                        array_elem,
-                    },
-                );
-                field_entries.push((jvm_name, descriptor, field_annotations, is_private, true));
-            }
-            Item::Struct(item_struct) => {
-                let syn::Fields::Named(named) = item_struct.fields else {
-                    return Err(syn::Error::new_spanned(
-                        item_struct,
-                        "#[mocha_class] field struct must use named fields",
-                    ));
-                };
-                for mut field in named.named {
-                    let field_annotations = annotation::extract_jvm_annotations(&mut field.attrs)?;
-                    let java_name_override = extract_java_method_name(&mut field.attrs)?;
-                    let rust_name = field.ident.as_ref().expect("named field").to_string();
-                    let jvm_name = java_name_override.unwrap_or_else(|| rust_name.clone());
-                    let is_private = matches!(field.vis, syn::Visibility::Inherited);
-                    let ty = parse_val_type(&field.ty)?;
-                    let array_elem = types::extract_array_elem_kind(&field.ty)?;
-                    let descriptor = type_descriptor_tokens(&field.ty)?;
-                    static_bindings.insert(
-                        format!("__field_{rust_name}"),
-                        Binding::InstanceField {
-                            owner: internal_name.clone(),
-                            name: jvm_name.clone(),
-                            descriptor: descriptor.clone(),
-                            ty,
-                            array_elem,
-                        },
-                    );
-                    field_entries.push((jvm_name, descriptor, field_annotations, is_private, false));
-                }
-            }
-            Item::Fn(mut function) => {
-                let method_annotations = annotation::extract_jvm_annotations(&mut function.attrs)?;
-                let java_name_override = extract_java_method_name(&mut function.attrs)?;
-                let fn_ident = function.sig.ident.clone();
-                let rust_name = fn_ident.to_string();
-                let fn_name = java_name_override.unwrap_or_else(|| rust_name.clone());
-                let has_receiver = matches!(function.sig.inputs.first(), Some(FnArg::Receiver(_)));
-                let is_private = matches!(function.vis, syn::Visibility::Inherited);
-                let (descriptor, return_type) = derive_class_method_descriptor(&function)?;
-                let is_ctor = rust_name == "new";
-                if is_ctor && has_receiver {
-                    return Err(syn::Error::new_spanned(
-                        &function.sig.inputs,
-                        "#[mocha_jvm_class] constructor `fn new(...)` cannot take `&self`",
-                    ));
-                }
-                if is_ctor && return_type != JvmValType::Void {
-                    return Err(syn::Error::new_spanned(
-                        &function.sig.output,
-                        "#[mocha_jvm_class] constructor `fn new(...)` must return `()`",
-                    ));
-                }
-                if !is_ctor && !has_receiver {
-                    siblings.insert(
-                        rust_name.clone(),
-                        SiblingMethod {
-                            owner: internal_name.clone(),
-                            descriptor: descriptor.clone(),
-                            return_type,
-                        },
-                    );
-                }
-                method_entries.push((
-                    fn_ident,
-                    rust_name,
-                    fn_name,
-                    descriptor,
-                    return_type,
-                    method_annotations,
-                    is_ctor,
-                    has_receiver,
-                    is_private,
-                ));
-                functions.push((function, is_ctor, has_receiver));
-            }
-            other => {
-                return Err(syn::Error::new_spanned(
-                    other,
-                    "#[mocha_jvm_class] modules may only contain `use`, `static`, and `fn` items",
-                ));
-            }
-        }
-    }
-
-    let mut expanded_fns = Vec::with_capacity(functions.len());
-    for (function, is_ctor, has_receiver) in functions {
-        let kind = if is_ctor {
-            MethodKind::Constructor(&super_tokens)
-        } else if has_receiver {
-            MethodKind::Instance
-        } else {
-            MethodKind::ClassStatic
-        };
-        let (tokens, _) = expand_jvm_fn_with_siblings(
-            function,
-            &siblings,
-            &static_bindings,
-            None,
-            kind,
-            registry,
-        )?;
-        expanded_fns.push(tokens);
-    }
-
-    let rt = crate::parse::runtime_crate();
-    let field_registrations = field_entries.iter().map(
-        |(name, descriptor, field_annotations, is_private, is_static)| {
-            let vis_flag = if *is_private {
-                quote!(#rt::mocha_bytecode::FieldAccessFlags::PRIVATE)
-            } else {
-                quote!(#rt::mocha_bytecode::FieldAccessFlags::PUBLIC)
-            };
-            let access_flags = if *is_static {
-                quote!(#vis_flag | #rt::mocha_bytecode::FieldAccessFlags::STATIC)
-            } else {
-                vis_flag
-            };
-            quote! {
-                .field(
-                    #rt::mocha_bytecode::FieldSpec::new(#name, #descriptor, #access_flags)
-                        #(#field_annotations)*
-                )
-            }
-        },
-    );
-    let method_registrations = method_entries.iter().map(
-        |(
-            ident,
-            _rust_name,
-            name,
-            descriptor,
-            ret_ty,
-            method_annotations,
-            is_ctor,
-            has_receiver,
-            is_private,
-        )| {
-            let vis_flag = if *is_private {
-                quote!(#rt::mocha_bytecode::MethodAccessFlags::PRIVATE)
-            } else {
-                quote!(#rt::mocha_bytecode::MethodAccessFlags::PUBLIC)
-            };
-            if *is_ctor {
-                quote! {
-                    .method(
-                        #rt::mocha_bytecode::MethodSpec::new("<init>", #descriptor, #vis_flag)
-                            #(#method_annotations)*
-                            .code(self::#ident()),
-                    )
-                }
-            } else {
-                let code_expr = if *ret_ty == JvmValType::Void {
-                    quote! {{
-                        let mut __method_code = self::#ident();
-                        __method_code.return_void();
-                        __method_code
-                    }}
-                } else {
-                    quote!(self::#ident())
-                };
-                let access_flags = if *has_receiver {
-                    vis_flag
-                } else {
-                    quote!(#vis_flag | #rt::mocha_bytecode::MethodAccessFlags::STATIC)
-                };
-                quote! {
-                    .method(
-                        #rt::mocha_bytecode::MethodSpec::new(#name, #descriptor, #access_flags)
-                            #(#method_annotations)*
-                            .code(#code_expr),
-                    )
-                }
-            }
-        },
-    );
-
-    let method_emitters = method_entries
-        .iter()
-        .filter(|(_, _, _, _, _, _, is_ctor, has_receiver, _)| !*is_ctor && !*has_receiver)
-        .map(|(_, rust_name, name, descriptor, ret_ty, _, _, _, _)| {
-            let emit_ident = quote::format_ident!("__mocha_emit_{rust_name}");
-            let ret_kind = ret_ty.java_value_kind_tokens();
-            quote! {
-                #[doc(hidden)]
-                #[allow(dead_code, non_snake_case)]
-                pub fn #emit_ident(
-                    code: &mut #rt::mocha_bytecode::CodeBuilder,
-                ) -> #rt::__private::JavaValueKind {
-                    #[allow(unused_imports)]
-                    use super::*;
-                    code.invoke_static(CLASS_NAME, #name, #descriptor);
-                    #ret_kind
-                }
-            }
-        });
-
-    let super_call = if has_custom_super {
-        quote!(.super_class(#super_tokens))
-    } else {
-        quote!()
-    };
-    let interface_calls = interface_tokens.iter().map(|iface| quote!(.interface(#iface)));
-
-    let vis = &module.vis;
-    let mod_ident = &module.ident;
-    let mod_attrs = &module.attrs;
-    let auto_class = crate::parse::emit_auto_submit(
-        &rt,
-        &format!("jvm_class_{mod_ident}"),
-        quote!(#rt::__private::AutoItem::JvmClass(#mod_ident::class_builder)),
-    );
-
-    Ok(quote! {
-        #rt::__if_pack! {
-            #auto_class
-        }
-
-        #(#mod_attrs)*
-        #vis mod #mod_ident {
-            pub const CLASS_NAME: &str = {
-                #[allow(unused_imports)]
-                use super::*;
-                #internal_name
-            };
-
-            #rt::__if_pack! {
-                #(#[allow(unused_imports)] #use_items)*
-            }
-
-            #(#expanded_fns)*
-
-            #rt::__if_pack! {
-                #(#method_emitters)*
-
-                pub fn class_builder() -> #rt::mocha_bytecode::ClassBuilder {
-                    #[allow(unused_imports)]
-                    use super::*;
-                    #rt::mocha_bytecode::ClassBuilder::new(self::CLASS_NAME)
-                        .source_file(::core::file!())
-                        #super_call
-                        #(#interface_calls)*
-                        #(#class_annotations)*
-                        #(#field_registrations)*
-                        #(#method_registrations)*
-                }
-
-                pub fn build_bytes() -> ::core::result::Result<::std::vec::Vec<u8>, #rt::mocha_bytecode::BuildError> {
-                    class_builder().build()
-                }
-            }
-        }
-    })
-}
-
-fn derive_class_method_descriptor(function: &ItemFn) -> syn::Result<(TokenStream2, JvmValType)> {
-    let mut param_descs = Vec::new();
-    for (idx, input) in function.sig.inputs.iter().enumerate() {
-        if idx == 0 && matches!(input, FnArg::Receiver(_)) {
-            continue;
-        }
-        let FnArg::Typed(pat_type) = input else {
-            return Err(syn::Error::new_spanned(
-                input,
-                "`&self` may only appear as the first parameter",
-            ));
-        };
-        if pat_type
-            .attrs
-            .iter()
-            .any(|attr| attr.path().is_ident("rust"))
-        {
-            return Err(syn::Error::new_spanned(
-                pat_type,
-                "#[mocha_jvm_class] methods cannot take `#[rust]` parameters",
-            ));
-        }
-        let _ = parse_val_type(&pat_type.ty)?;
-        param_descs.push(type_descriptor_tokens(&pat_type.ty)?);
-    }
-    let (ret, ret_desc) = match &function.sig.output {
-        ReturnType::Default => (JvmValType::Void, quote!(::std::string::String::from("V"))),
-        ReturnType::Type(_, ty) => (parse_val_type(ty)?, type_descriptor_tokens(ty)?),
-    };
-    let descriptor = quote! {{
-        let mut __desc = ::std::string::String::from("(");
-        #( __desc.push_str(&(#param_descs)); )*
-        __desc.push(')');
-        __desc.push_str(&(#ret_desc));
-        __desc
-    }};
-    Ok((descriptor, ret))
-}
-
-fn expand_jvm_fn_with_siblings(
-    mut function: ItemFn,
+pub(in crate::jvm) fn expand_jvm_fn_with_siblings(
+    function: ItemFn,
     siblings: &HashMap<String, SiblingMethod>,
     static_bindings: &HashMap<String, Binding>,
+    const_strings: &HashMap<String, String>,
+    binding_rust_types: &HashMap<String, syn::Type>,
     bridge_class: Option<String>,
-    kind: MethodKind<'_>,
+    kind: MethodKind,
+    self_type: Option<syn::Type>,
+    builder_ident: Option<Ident>,
     registry: &SyntaxRegistry,
 ) -> syn::Result<(TokenStream2, Vec<Ident>)> {
-    let is_instance = matches!(kind, MethodKind::Instance | MethodKind::Constructor(_));
-    let mut super_arg_count = 0usize;
-    if matches!(kind, MethodKind::Constructor(_)) {
-        let mut kept = Vec::with_capacity(function.attrs.len());
-        for attr in function.attrs.drain(..) {
-            if attr.path().is_ident("super_args") {
-                let lit: syn::LitInt = attr.parse_args()?;
-                super_arg_count = lit.base10_parse::<usize>()?;
-            } else {
-                kept.push(attr);
-            }
-        }
-        function.attrs = kept;
-    }
+    let is_constructor = matches!(kind, MethodKind::Constructor { .. });
+    let is_instance = matches!(kind, MethodKind::Instance)
+        || matches!(kind, MethodKind::Constructor { .. });
     let vis = &function.vis;
     let ident = &function.sig.ident;
 
     let mut bindings = static_bindings.clone();
+    let mut rust_types = binding_rust_types.clone();
     let mut rust_params = Vec::new();
     let mut jvm_arg_types: Vec<(u16, JvmValType, TokenStream2)> = Vec::new();
     let mut jvm_arg_index = 0usize;
@@ -611,7 +257,7 @@ fn expand_jvm_fn_with_siblings(
             if !is_instance {
                 return Err(syn::Error::new_spanned(
                     input,
-                    "#[mocha_jvm] standalone functions cannot take `&self`; use `this` in the body instead",
+                    "standalone Mocha functions cannot take `&self`",
                 ));
             }
             continue;
@@ -619,22 +265,29 @@ fn expand_jvm_fn_with_siblings(
         let FnArg::Typed(pat_type) = input else {
             return Err(syn::Error::new_spanned(
                 input,
-                "`&self` may only appear as the first parameter",
+                "`self` may only appear as the first parameter",
             ));
         };
         let Pat::Ident(pat_ident) = pat_type.pat.as_ref() else {
             return Err(syn::Error::new_spanned(
                 &pat_type.pat,
-                "#[mocha_jvm] parameter must be a simple identifier",
+                "Mocha bytecode parameters must be simple identifiers",
             ));
         };
         let is_rust_const = pat_type
             .attrs
             .iter()
             .any(|attr| attr.path().is_ident("rust"));
+        if is_rust_const && self_type.is_some() {
+            return Err(syn::Error::new_spanned(
+                pat_type,
+                "#[mocha_class_impl] methods cannot take `#[rust]` parameters",
+            ));
+        }
         let param_ident = pat_ident.ident.clone();
         let param_name = param_ident.to_string();
         let ty = parse_val_type(&pat_type.ty)?;
+        rust_types.insert(param_name.clone(), (*pat_type.ty).clone());
 
         if is_rust_const {
             let param_ty = &pat_type.ty;
@@ -642,7 +295,7 @@ fn expand_jvm_fn_with_siblings(
             bindings.insert(
                 param_name,
                 Binding::RustConst {
-                    ident: param_ident,
+                    value: quote!(#param_ident),
                     ty,
                 },
             );
@@ -664,38 +317,66 @@ fn expand_jvm_fn_with_siblings(
         }
     }
 
-    let expected_return = match &function.sig.output {
-        ReturnType::Default => JvmValType::Void,
-        ReturnType::Type(_, ty) => parse_val_type(ty)?,
+    let expected_return = if is_constructor {
+        JvmValType::Void
+    } else {
+        match &function.sig.output {
+            ReturnType::Default => JvmValType::Void,
+            ReturnType::Type(_, ty) => parse_val_type(ty)?,
+        }
     };
 
     let mut lifted = LiftedNatives::new(ident.to_string(), bridge_class);
-    let ops = translate_stmts_with_registry(
-        &function.block.stmts,
-        bindings,
-        siblings,
-        &mut lifted,
-        next_local,
-        expected_return,
-        registry,
-    )?;
+    let ops = if let MethodKind::Constructor { init_fields, .. } = &kind {
+        let class_ty = self_type.clone().ok_or_else(|| {
+            syn::Error::new_spanned(
+                &function.sig,
+                "constructors require a #[mocha_class] type",
+            )
+        })?;
+        translate_constructor_with_registry(
+            &function.block.stmts,
+            init_fields,
+            bindings,
+            siblings,
+            const_strings,
+            rust_types,
+            class_ty,
+            &mut lifted,
+            next_local,
+            registry,
+        )?
+    } else {
+        translate_stmts_with_registry(
+            &function.block.stmts,
+            bindings,
+            siblings,
+            const_strings,
+            rust_types,
+            self_type.clone(),
+            &mut lifted,
+            next_local,
+            expected_return,
+            registry,
+        )?
+    };
     let lifted_items = lifted.items;
     let registrars = lifted.registrars;
 
-    let (ctor_prelude, ctor_epilogue) = match kind {
-        MethodKind::Constructor(super_tokens) => {
-            if super_arg_count > jvm_arg_types.len() {
+    let (ctor_prelude, ctor_epilogue) = match &kind {
+        MethodKind::Constructor { super_args, .. } => {
+            if *super_args > jvm_arg_types.len() {
                 return Err(syn::Error::new_spanned(
                     &function.sig,
                     format!(
-                        "#[super_args({super_arg_count})] exceeds constructor JVM parameter count ({})",
+                        "`#[super_args({super_args})]` exceeds constructor parameter count ({})",
                         jvm_arg_types.len()
                     ),
                 ));
             }
-            let mut desc_pushes = Vec::with_capacity(super_arg_count);
-            let mut load_ops = Vec::with_capacity(super_arg_count);
-            for (slot, ty, desc_tok) in &jvm_arg_types[..super_arg_count] {
+            let mut desc_pushes = Vec::with_capacity(*super_args);
+            let mut load_ops = Vec::with_capacity(*super_args);
+            for (slot, ty, desc_tok) in &jvm_arg_types[..*super_args] {
                 desc_pushes.push(quote! { __super_desc.push_str(&(#desc_tok)); });
                 let load_op = match ty {
                     JvmValType::Int => quote! { __code.iload(#slot); },
@@ -711,44 +392,158 @@ fn expand_jvm_fn_with_siblings(
             }
             (
                 quote! {
-                    #[allow(unused_imports)]
-                    use super::*;
                     let mut __super_desc = ::std::string::String::from("(");
                     #(#desc_pushes)*
                     __super_desc.push_str(")V");
                     __code.load_this();
                     #(#load_ops)*
-                    __code.invoke_special(#super_tokens, "<init>", &__super_desc);
+                    __code.invoke_special(Self::__MOCHA_SUPER_CLASS, "<init>", &__super_desc);
                 },
                 quote! { __code.return_void(); },
             )
         }
-        MethodKind::ClassStatic | MethodKind::Instance => (
-            quote! {
-                #[allow(unused_imports)]
-                use super::*;
-            },
-            quote!(),
-        ),
+        MethodKind::ClassStatic | MethodKind::Instance => (quote!(), quote!()),
         MethodKind::Standalone => (quote!(), quote!()),
     };
 
     let rt = crate::parse::runtime_crate();
+    let builder_ident = builder_ident.unwrap_or_else(|| ident.clone());
+    let emit_standalone_shadow = self_type.is_none();
+    let body = quote! {
+        let mut __code = #rt::mocha_bytecode::CodeBuilder::new();
+        #ctor_prelude
+        #(#ops)*
+        #ctor_epilogue
+        __code
+    };
+    let builder_fn = if let Some(self_ty) = self_type {
+        quote! {
+            #rt::__if_pack! {
+                impl #self_ty {
+                    #[allow(unused_variables)]
+                    fn #builder_ident(#(#rust_params),*) -> #rt::mocha_bytecode::CodeBuilder {
+                        #body
+                    }
+                }
+            }
+        }
+    } else {
+        quote! {
+            #rt::__if_pack! {
+                #[allow(unused_variables)]
+                #vis fn #builder_ident(#(#rust_params),*) -> #rt::mocha_bytecode::CodeBuilder {
+                    #body
+                }
+            }
+        }
+    };
+
+    let shadow_module = if emit_standalone_shadow {
+        shadow::expand_standalone_shadow(&function)
+    } else {
+        quote!()
+    };
+
     Ok((
         quote! {
             #(#lifted_items)*
-
-            #rt::__if_pack! {
-                #[allow(unused_variables)]
-                #vis fn #ident(#(#rust_params),*) -> #rt::mocha_bytecode::CodeBuilder {
-                    let mut __code = #rt::mocha_bytecode::CodeBuilder::new();
-                    #ctor_prelude
-                    #(#ops)*
-                    #ctor_epilogue
-                    __code
-                }
-            }
+            #shadow_module
+            #builder_fn
         },
         registrars,
     ))
+}
+
+pub(in crate::jvm) fn resolve_string_consts(
+    raw: &HashMap<String, syn::Expr>,
+) -> HashMap<String, String> {
+    let mut resolved = HashMap::new();
+    let mut visiting = HashSet::new();
+    for name in raw.keys() {
+        resolve_string_const(name, raw, &mut visiting, &mut resolved);
+    }
+    resolved
+}
+
+fn resolve_string_const(
+    name: &str,
+    raw: &HashMap<String, syn::Expr>,
+    visiting: &mut HashSet<String>,
+    resolved: &mut HashMap<String, String>,
+) -> Option<String> {
+    if let Some(value) = resolved.get(name) {
+        return Some(value.clone());
+    }
+    if !visiting.insert(name.to_string()) {
+        return None;
+    }
+    let Some(expr) = raw.get(name) else {
+        visiting.remove(name);
+        return None;
+    };
+    let value = resolve_string_const_expr(expr, raw, visiting, resolved);
+    visiting.remove(name);
+    if let Some(value) = &value {
+        resolved.insert(name.to_string(), value.clone());
+    }
+    value
+}
+
+fn resolve_string_const_expr(
+    expr: &Expr,
+    raw: &HashMap<String, syn::Expr>,
+    visiting: &mut HashSet<String>,
+    resolved: &mut HashMap<String, String>,
+) -> Option<String> {
+    match expr {
+        Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(value),
+            ..
+        }) => Some(value.value()),
+        Expr::Paren(value) => resolve_string_const_expr(&value.expr, raw, visiting, resolved),
+        Expr::Reference(value) => resolve_string_const_expr(&value.expr, raw, visiting, resolved),
+        Expr::Path(path) => {
+            if let Some(ident) = path.path.get_ident() {
+                return resolve_string_const(&ident.to_string(), raw, visiting, resolved);
+            }
+            if path.path.segments.len() == 2
+                && path
+                    .path
+                    .segments
+                    .first()
+                    .is_some_and(|segment| segment.ident == "Self")
+            {
+                let name = path.path.segments.last()?.ident.to_string();
+                return resolve_string_const(&name, raw, visiting, resolved);
+            }
+            None
+        }
+        Expr::Macro(mac) if mac.mac.path.is_ident("concat") => {
+            let parts = mac
+                .mac
+                .parse_body_with(syn::punctuated::Punctuated::<Expr, Token![,]>::parse_terminated)
+                .ok()?;
+            let mut out = String::new();
+            for part in parts {
+                out.push_str(&resolve_string_const_expr(
+                    &part, raw, visiting, resolved,
+                )?);
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+pub(in crate::jvm) fn strip_mocha_attrs(attrs: &[syn::Attribute]) -> Vec<syn::Attribute> {
+    attrs
+        .iter()
+        .filter(|attr| {
+            !matches!(
+                attr.path().get_ident().map(|ident| ident.to_string()).as_deref(),
+                Some("annotate" | "jvm" | "rename" | "java" | "rust" | "super_args")
+            )
+        })
+        .cloned()
+        .collect()
 }

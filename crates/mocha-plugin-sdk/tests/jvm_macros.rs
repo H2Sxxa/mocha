@@ -1,5 +1,7 @@
 use mocha_bytecode::{ClassBuilder, MethodSig, MethodSpec, Type};
-use mocha_plugin_sdk::{InjectAction, mocha_inject, mocha_fn, mocha_class, mocha_jvm_inject};
+use mocha_plugin_sdk::{
+    InjectAction, mocha_class, mocha_class_impl, mocha_fn, mocha_inject, mocha_jvm_inject,
+};
 
 mod java_bindings {
     use mocha_plugin_sdk::mocha_bind;
@@ -24,12 +26,15 @@ use java_bindings::{JMath, JString};
 fn score_with_bindings(a: i32, b: i32, text: String) -> i32 {
     let m: i32 = JMath::max(a, b);
     let len: i32 = JString::length(text);
-    println!(JMath::max(m, len));
+    mocha_plugin_sdk::java_println!(JMath::max(m, len));
     m + len
 }
 
 #[mocha_class("mocha/generated/MathHelper")]
-mod math {
+pub struct MathHelper;
+
+#[mocha_class_impl]
+impl MathHelper {
     pub fn double(x: i32) -> i32 {
         x * 2
     }
@@ -38,7 +43,7 @@ mod math {
         let mut acc = 0;
         let mut i = 0;
         while i < n {
-            acc += double(i);
+            acc += Self::double(i);
             i += 1;
         }
         acc
@@ -47,7 +52,7 @@ mod math {
 
 #[mocha_fn]
 fn greet_and_return(#[rust] message: &str, x: i32) -> i32 {
-    println!(message);
+    mocha_plugin_sdk::java_println!(message);
     if x < 0 {
         return 0;
     }
@@ -66,15 +71,18 @@ fn overwrite_answer() -> i32 {
 
 #[test]
 fn mocha_class_supports_sibling_calls() {
-    let bytes = math::build_bytes().expect("sibling-calling JVM class should build");
+    let bytes = MathHelper::build_bytes().expect("sibling-calling JVM class should build");
     assert!(!bytes.is_empty());
-    assert_eq!(math::CLASS_NAME, "mocha/generated/MathHelper");
+    assert_eq!(MathHelper::CLASS_NAME, "mocha/generated/MathHelper");
 }
 
 const BARE_CLASS_NAME: &str = "mocha/generated/BareClassName";
 
 #[mocha_class(BARE_CLASS_NAME)]
-mod bare_class_name {
+pub struct BareClassName;
+
+#[mocha_class_impl]
+impl BareClassName {
     pub fn answer() -> i32 {
         42
     }
@@ -82,8 +90,8 @@ mod bare_class_name {
 
 #[test]
 fn mocha_class_accepts_bare_const_class_name() {
-    assert_eq!(bare_class_name::CLASS_NAME, "mocha/generated/BareClassName");
-    let bytes = bare_class_name::build_bytes().expect("bare const class name should build");
+    assert_eq!(BareClassName::CLASS_NAME, "mocha/generated/BareClassName");
+    let bytes = BareClassName::build_bytes().expect("bare const class name should build");
     assert!(!bytes.is_empty());
 }
 
@@ -170,7 +178,7 @@ trait JSecretTarget {
 }
 
 #[mocha_fn]
-fn boost_fps(target: Object, delta: i32) -> i32 {
+fn boost_fps(target: mocha_plugin_sdk::JvmObject, delta: i32) -> i32 {
     let cur: i32 = JSecretTarget::fps(target);
     let next: i32 = JSecretTarget::secret_step(target, delta);
     JSecretTarget::set_fps(target, cur + next);
@@ -243,7 +251,7 @@ fn report_anomaly(value: i32) -> bool {
 
 #[mocha_fn]
 fn direct_hybrid_call(x: i32) -> i32 {
-    let doubled: i32 = math::double(x);
+    let doubled: i32 = MathHelper::double(x);
     let enabled: bool = SharedTickState::enabled();
     if enabled {
         let flagged: bool = report_anomaly(doubled);
@@ -305,10 +313,10 @@ fn mocha_inject_native_supports_this_receiver() {
 )]
 fn guard_damage_inline_native(damage: i32) -> i32 {
     if damage > 1000 {
-        native!({
+        mocha_plugin_sdk::native!({
             let _ = "logged anomaly";
         });
-        let blocked: bool = native!(|damage| -> bool { damage > 5000 });
+        let blocked: bool = mocha_plugin_sdk::native!(|damage| -> bool { damage > 5000 });
         if blocked {
             return 0;
         }

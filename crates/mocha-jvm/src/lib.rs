@@ -30,6 +30,7 @@ mod jvm;
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 mod loader;
 mod onload;
+pub mod ops;
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 mod pack;
 mod registrar;
@@ -43,6 +44,7 @@ pub use cache::{CachedClass, CachedFieldId, CachedMethodId, IdentityCache};
 pub use context::NativeContext;
 pub use error::NativeError;
 pub use handle::{HandleScope, JvmHandle};
+pub use ops::{JvmRef, get_field, get_static, put_field, put_static};
 pub use txn::{TXN_REPLAY_DESCRIPTOR, TxnContext, TxnEncoder, TxnStats};
 pub use upcall::{BindingBackend, BindingDescriptor, BindingKind};
 pub use vm::JavaVm;
@@ -123,18 +125,50 @@ pub use registry::{AutoItem, register_all_natives};
 pub use registry::{build_auto_jar, collect_all_inject_hooks};
 pub use shared::SharedState;
 
-/// Zero-sized marker type representing `java.lang.Object` in `#[mocha_jvm]`
-/// and generated binding signatures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Object;
-
-impl Object {
-    pub const CLASS_NAME: &'static str = "java/lang/Object";
-    pub const DESCRIPTOR: &'static str = "Ljava/lang/Object;";
+/// Trait implemented by Rust types that represent a concrete JVM class.
+///
+/// This is used by bytecode-only typed helpers such as `JvmObject::cast::<T>()`
+/// and by `#[mocha_class]` structs and generated bindings.
+pub trait JvmClass {
+    const CLASS_NAME: &'static str;
 }
 
-/// Zero-sized marker type representing a Java array (`T[]`) in `#[mocha_jvm]`
-/// and generated binding signatures.
+/// Declares a JVM `static` field as an associated constant inside a
+/// `#[mocha_class_impl]` block.
+///
+/// ```ignore
+/// #[mocha_class_impl]
+/// impl SchedulerHost {
+///     pub const LOCK: JvmStatic<JavaReentrantLock> = JvmStatic::new();
+/// }
+/// ```
+///
+/// Inside Mocha bytecode bodies, `Self::LOCK.get()` lowers to `getstatic` and
+/// `Self::LOCK.set(value)` lowers to `putstatic`.
+pub struct JvmStatic<T> {
+    marker: ::core::marker::PhantomData<fn() -> T>,
+}
+
+impl<T> JvmStatic<T> {
+    pub const fn new() -> Self {
+        Self {
+            marker: ::core::marker::PhantomData,
+        }
+    }
+
+    #[allow(unused_variables)]
+    pub fn get(&self) -> T {
+        ::core::unreachable!("JvmStatic::get is only valid inside #[mocha_class_impl] / #[mocha_fn]")
+    }
+
+    #[allow(unused_variables)]
+    pub fn set(&self, value: T) {
+        ::core::unreachable!("JvmStatic::set is only valid inside #[mocha_class_impl] / #[mocha_fn]")
+    }
+}
+
+/// Zero-sized marker type representing a Java array (`T[]`) in `#[mocha_class]`
+/// / `#[mocha_fn]` bodies and generated binding signatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Array<T>(::core::marker::PhantomData<T>);
 
@@ -142,8 +176,9 @@ pub use jni;
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub use mocha_bytecode::{self, CompressionMethod, JarBuilder, JarError};
 pub use mocha_jvm_macros::{
-    inject_hooks, mocha_annotation, mocha_bind, mocha_class, mocha_fn, mocha_inject,
-    mocha_jvm_inject, mocha_native, mocha_shared, mocha_txn, register_injects, register_natives,
+    inject_hooks, java_println, jvm, mocha_annotation, mocha_bind, mocha_class, mocha_class_impl,
+    mocha_fn, mocha_inject, mocha_jvm_inject, mocha_native, mocha_shared, mocha_txn, native,
+    register_injects, register_natives,
 };
 
 /// Expands its tokens only when `mocha-jvm` is compiled with build-time
@@ -229,7 +264,7 @@ pub mod __private {
     use crate::{JvmHandle, NativeError};
 
     pub fn jni_resolve_receiver(handle: u64) -> Result<GlobalRef, NativeError> {
-        JvmHandle::<crate::Object>::from_raw(handle)
+        JvmHandle::<crate::JvmObject>::from_raw(handle)
             .resolve_jni_ref()?
             .ok_or_else(|| {
                 NativeError::java("java/lang/NullPointerException", "null receiver handle")
@@ -400,7 +435,7 @@ pub mod __private {
         }
     }
 
-    /// Runtime return-kind tag used by `#[mocha_java]` cross-module bindings.
+    /// Runtime return-kind tag used by `#[mocha_bind]` cross-module bindings.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum JavaValueKind {
         Void,

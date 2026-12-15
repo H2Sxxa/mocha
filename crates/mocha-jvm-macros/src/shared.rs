@@ -456,5 +456,9 @@ pub(crate) fn expand_shared(args: SharedArgs, item: ItemStruct) -> syn::Result<T
 
             #(#rust_accessors)*
         }
+
+        impl #rt::JvmClass for #struct_ident {
+            const CLASS_NAME: &'static str = #class_name;
+        }
     })
 }

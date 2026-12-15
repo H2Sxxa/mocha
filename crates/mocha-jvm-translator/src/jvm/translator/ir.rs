@@ -49,14 +49,6 @@ pub enum LogicOp {
     Or,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum InvokeKind {
-    Static,
-    Virtual,
-    Interface,
-    Special,
-}
-
 pub enum HirStmt {
     Let {
         span: Span,
@@ -108,6 +100,11 @@ pub enum HirStmt {
         expr: HirExpr,
         has_semi: bool,
     },
+    InitField {
+        span: Span,
+        field: String,
+        value: HirExpr,
+    },
 }
 
 pub enum HirLValue {
@@ -117,6 +114,11 @@ pub enum HirLValue {
     },
     InstanceField {
         span: Span,
+        field: String,
+    },
+    ObjectField {
+        span: Span,
+        object: Box<HirExpr>,
         field: String,
     },
     ArrayIndex {
@@ -146,9 +148,18 @@ pub enum HirExprKind {
     BoolLit(bool),
     StrLit(String),
     This,
-    Null,
     Var(String),
+    Path(syn::Path),
     InstanceField(String),
+    ObjectField {
+        object: Box<HirExpr>,
+        field: String,
+    },
+    MethodCall {
+        receiver: Box<HirExpr>,
+        method: String,
+        args: Vec<HirExpr>,
+    },
     ArrayIndex {
         array: Box<HirExpr>,
         index: Box<HirExpr>,
@@ -224,14 +235,6 @@ pub enum BuiltinCall {
         desc: Box<syn::Expr>,
         value: Box<HirExpr>,
     },
-    Invoke {
-        kind: InvokeKind,
-        receiver: Option<Box<HirExpr>>,
-        owner: Box<syn::Expr>,
-        method: Box<syn::Expr>,
-        desc: Box<syn::Expr>,
-        args: Vec<HirExpr>,
-    },
     NewObject {
         class: Box<syn::Expr>,
     },
@@ -260,16 +263,10 @@ pub(super) enum TirStmt {
         ty: JvmValType,
         value: TirExpr,
     },
-    PutStatic {
-        owner: TokenStream2,
-        name: String,
-        descriptor: TokenStream2,
-        value: TirExpr,
-    },
-    PutField {
-        owner: TokenStream2,
-        name: String,
-        descriptor: TokenStream2,
+    ClassFieldSet {
+        class_path: TokenStream2,
+        field: String,
+        object: TirExpr,
         value: TirExpr,
     },
     ArrayStore {
@@ -352,16 +349,26 @@ pub(super) enum TirExprKind {
     LoadThis,
     LoadArg(usize),
     LoadLocal(u16),
-    RustConst(syn::Ident),
+    RustConst(TokenStream2),
+    ExternalRustConst(TokenStream2),
     GetStatic {
         owner: TokenStream2,
         name: String,
         descriptor: TokenStream2,
     },
-    GetInstanceField {
-        owner: TokenStream2,
-        name: String,
-        descriptor: TokenStream2,
+    StaticFieldGet {
+        class_path: TokenStream2,
+        field: String,
+    },
+    StaticFieldSet {
+        class_path: TokenStream2,
+        field: String,
+        value: Box<TirExpr>,
+    },
+    ClassFieldGet {
+        class_path: TokenStream2,
+        field: String,
+        object: Box<TirExpr>,
     },
     ArrayLoad {
         elem_kind: ArrayElemKind,
@@ -391,6 +398,11 @@ pub(super) enum TirExprKind {
     SiblingCall {
         owner: TokenStream2,
         name: String,
+        descriptor: TokenStream2,
+        args: Vec<TirExpr>,
+    },
+    ConstructorCall {
+        class: TokenStream2,
         descriptor: TokenStream2,
         args: Vec<TirExpr>,
     },
@@ -434,14 +446,6 @@ pub(super) enum TirBuiltin {
         desc: Box<syn::Expr>,
         value: Box<TirExpr>,
     },
-    Invoke {
-        kind: InvokeKind,
-        receiver: Option<Box<TirExpr>>,
-        owner: Box<syn::Expr>,
-        method: Box<syn::Expr>,
-        desc: Box<syn::Expr>,
-        args: Vec<TirExpr>,
-    },
     NewObject {
         class: Box<syn::Expr>,
     },
@@ -464,10 +468,6 @@ pub(super) enum TirCond {
     Not(Box<TirCond>),
     And(Box<TirCond>, Box<TirCond>),
     Or(Box<TirCond>, Box<TirCond>),
-    NullCheck {
-        expr: Box<TirExpr>,
-        is_eq: bool,
-    },
     Cmp {
         op: CmpOp,
         cmp_ty: JvmValType,

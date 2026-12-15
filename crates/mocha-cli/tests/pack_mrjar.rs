@@ -198,7 +198,10 @@ ristretto_classfile = {{ git = "https://github.com/theseus-rs/ristretto", branch
     let lib_rs = r#"mocha_jvm::export!();
 
 #[mocha_jvm::mocha_class("demo/PlainFixture")]
-pub mod plain_fixture {
+pub struct PlainFixture;
+
+#[mocha_jvm::mocha_class_impl]
+impl PlainFixture {
     pub fn double(x: i32) -> i32 {
         x * 2
     }

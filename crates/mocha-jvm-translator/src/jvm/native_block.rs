@@ -157,13 +157,7 @@ pub(super) fn parse_return_types(output: &ReturnType) -> syn::Result<(JvmValType
         ReturnType::Default => Ok((JvmValType::Void, syn::parse_quote!(()))),
         ReturnType::Type(_, ty) => {
             let val_ty = parse_val_type(ty)?;
-            let rust_ty = if matches!(ty.as_ref(), Type::Path(p) if p.path.is_ident("Object") || p.path.is_ident("Ref"))
-            {
-                let rt = crate::parse::runtime_crate();
-                syn::parse_quote!(#rt::JvmObject)
-            } else {
-                (**ty).clone()
-            };
+            let rust_ty = (**ty).clone();
             Ok((val_ty, rust_ty))
         }
     }

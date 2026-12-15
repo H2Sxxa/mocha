@@ -56,7 +56,7 @@ impl JvmJarBuilder {
         self
     }
 
-    /// Adds a compiled `ClassBuilder` (e.g. from `#[mocha_jvm_class]` or `#[mocha_shared]`).
+    /// Adds a compiled `ClassBuilder` (e.g. from `#[mocha_class]` or `#[mocha_shared]`).
     pub fn add_class(mut self, class: ClassBuilder) -> Result<Self, JarError> {
         self.inner = self.inner.add_class(class)?;
         Ok(self)

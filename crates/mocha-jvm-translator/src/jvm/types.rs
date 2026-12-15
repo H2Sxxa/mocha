@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{Expr, ExprLit, Lit, Type};
@@ -150,7 +152,7 @@ pub fn parse_val_type(ty: &Type) -> syn::Result<JvmValType> {
 }
 
 /// Returns a compile-time `&'static str` descriptor literal if `ty` is a
-/// primitive, `String`/`&str`, `Object`/`Ref`, `()`, or a 1D array of one.
+/// primitive, `String`/`&str`, `JvmObject`/`Ref`, `()`, or a 1D array of one.
 pub fn static_type_descriptor_lit(ty: &Type) -> Option<&'static str> {
     if let Type::Reference(reference) = ty
         && let Type::Path(path) = reference.elem.as_ref()
@@ -177,7 +179,7 @@ pub fn static_type_descriptor_lit(ty: &Type) -> Option<&'static str> {
             "f32" => Some("F"),
             "f64" => Some("D"),
             "String" => Some("Ljava/lang/String;"),
-            "Object" | "Ref" => Some("Ljava/lang/Object;"),
+            "JvmObject" => Some("Ljava/lang/Object;"),
             _ => None,
         };
     }
@@ -205,7 +207,7 @@ pub fn static_type_descriptor_lit(ty: &Type) -> Option<&'static str> {
 
 /// Emits a `Cow<'static, str>` expression representing the exact JVM
 /// field/parameter type descriptor for `ty` without heap allocation for
-/// primitives, `String`, `Object`, primitive arrays, and `#[mocha_bind]` types.
+/// primitives, `String`, `JvmObject`, primitive arrays, and `#[mocha_bind]` types.
 pub fn type_descriptor_cow_tokens(ty: &Type) -> syn::Result<TokenStream2> {
     if let Some(lit) = static_type_descriptor_lit(ty) {
         return Ok(quote!(::std::borrow::Cow::Borrowed(#lit)));
@@ -248,34 +250,62 @@ pub fn type_descriptor_tokens(ty: &Type) -> syn::Result<TokenStream2> {
         let elem_desc = type_descriptor_tokens(elem_ty)?;
         return Ok(quote!(::std::format!("[{}", #elem_desc)));
     }
-    Ok(quote!(::std::format!("L{};", #type_path::CLASS_NAME)))
+    let rt = crate::parse::runtime_crate();
+    Ok(quote!(::std::format!(
+        "L{};",
+        <#type_path as #rt::JvmClass>::CLASS_NAME
+    )))
 }
 
-pub(super) fn descriptor_type(expr: &Expr) -> syn::Result<JvmValType> {
-    let Expr::Lit(ExprLit {
-        lit: Lit::Str(lit), ..
-    }) = expr
-    else {
+pub(super) fn descriptor_type(
+    expr: &Expr,
+    const_strings: &HashMap<String, String>,
+) -> syn::Result<JvmValType> {
+    let Some(value) = resolve_string_expr(expr, const_strings) else {
         return Ok(JvmValType::Ref);
     };
-    Ok(parse_jvm_type_prefix(&lit.value()))
+    Ok(parse_jvm_type_prefix(&value))
 }
 
-pub(super) fn return_descriptor_type(expr: &Expr) -> syn::Result<JvmValType> {
-    let Expr::Lit(ExprLit {
-        lit: Lit::Str(lit), ..
-    }) = expr
-    else {
-        return Ok(JvmValType::Void);
-    };
-    let value = lit.value();
-    let Some((_, ret)) = value.split_once(')') else {
-        return Err(syn::Error::new_spanned(
-            expr,
-            format!("invalid JVM method descriptor `{value}`"),
-        ));
-    };
-    Ok(parse_jvm_type_prefix(ret))
+fn resolve_string_expr(expr: &Expr, const_strings: &HashMap<String, String>) -> Option<String> {
+    match expr {
+        Expr::Lit(ExprLit {
+            lit: Lit::Str(lit), ..
+        }) => Some(lit.value()),
+        Expr::Paren(paren) => resolve_string_expr(&paren.expr, const_strings),
+        Expr::Reference(reference) => resolve_string_expr(&reference.expr, const_strings),
+        Expr::Path(path) => {
+            if let Some(ident) = path.path.get_ident() {
+                return const_strings.get(&ident.to_string()).cloned();
+            }
+            if path.path.segments.len() == 2
+                && path
+                    .path
+                    .segments
+                    .first()
+                    .is_some_and(|segment| segment.ident == "Self")
+            {
+                let ident = path.path.segments.last()?.ident.to_string();
+                return const_strings.get(&ident).cloned();
+            }
+            None
+        }
+        Expr::Macro(mac) if mac.mac.path.is_ident("concat") => {
+            let parts = mac
+                .mac
+                .parse_body_with(syn::punctuated::Punctuated::<
+                    Expr,
+                    syn::Token![,],
+                >::parse_terminated)
+                .ok()?;
+            let mut out = String::new();
+            for part in parts {
+                out.push_str(&resolve_string_expr(&part, const_strings)?);
+            }
+            Some(out)
+        }
+        _ => None,
+    }
 }
 
 fn parse_jvm_type_prefix(desc: &str) -> JvmValType {

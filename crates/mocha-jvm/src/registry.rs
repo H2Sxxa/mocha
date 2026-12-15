@@ -24,7 +24,7 @@ pub enum AutoItem {
     /// A `#[mocha_native]`, `#[mocha_inject]`, inline `native!(...)`, or
     /// `#[mocha_shared]` native method registrar.
     Native(NativeRegistrarFn),
-    /// A `#[mocha_jvm_class]` builder.
+    /// A `#[mocha_class]` builder.
     #[cfg(all(feature = "pack", not(mocha_runtime)))]
     JvmClass(fn() -> ClassBuilder),
     /// A `#[mocha_shared]` class builder parameterized by the native library name.
@@ -134,7 +134,7 @@ pub fn collect_all_inject_hooks() -> Vec<InjectHook> {
 }
 
 /// Populates a [`JvmJarBuilder`] with every auto-discovered native bridge class,
-/// `#[mocha_shared]` class, and `#[mocha_jvm_class]` in this crate.
+/// `#[mocha_shared]` class, and `#[mocha_class]` in this crate.
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub fn build_auto_jar(mut jar: JvmJarBuilder, lib_name: &str) -> Result<JvmJarBuilder, JarError> {
     let manifest = NativeManifest::new();

@@ -1,16 +1,17 @@
-use proc_macro2::TokenStream as TokenStream2;
 use syn::{
-    BinOp, Expr, ExprAssign, ExprBinary, ExprBlock, ExprCall, ExprCast, ExprField, ExprForLoop,
-    ExprIf, ExprIndex, ExprLit, ExprLoop, ExprMacro, ExprParen, ExprPath, ExprRange, ExprReturn,
-    ExprUnary, ExprWhile, Lit, Member, Pat, RangeLimits, Stmt, Token, Type, UnOp,
-    parse::{Parse, ParseStream},
-    spanned::Spanned,
+    BinOp, Expr, ExprAssign, ExprBinary, ExprBlock, ExprCall, ExprCast, ExprField, ExprIf,
+    ExprIndex, ExprLit, ExprMacro, ExprMethodCall, ExprParen, ExprPath, ExprReturn, ExprUnary,
+    ExprWhile, Lit, Member, Pat, Stmt, UnOp, spanned::Spanned,
 };
 
 use super::ir::{
     ArithOp, BuiltinCall, CmpOp, HirCallee, HirExpr, HirExprKind, HirLValue, HirStmt, IntSign,
-    InvokeKind, LogicOp, UnaryOp,
+    LogicOp, UnaryOp,
 };
+
+mod rules;
+
+use rules::{ForRangeRule, IfExprRule, JvmRawMacroRule, LoopRule};
 
 /// Extensible syntax rule that lowers a `syn::Stmt` into Core HIR.
 pub trait StmtRule {
@@ -119,7 +120,7 @@ impl<'a> Lowerer<'a> {
                         let Pat::Ident(ident) = pat_type.pat.as_ref() else {
                             return Err(syn::Error::new_spanned(
                                 &pat_type.pat,
-                                "#[mocha_jvm] `let` binding must be a simple identifier",
+                                "Mocha bytecode `let` binding must be a simple identifier",
                             ));
                         };
                         (ident.ident.to_string(), Some(pat_type.ty.clone()))
@@ -127,14 +128,14 @@ impl<'a> Lowerer<'a> {
                     other => {
                         return Err(syn::Error::new_spanned(
                             other,
-                            "#[mocha_jvm] `let` binding must be a simple identifier",
+                            "Mocha bytecode `let` binding must be a simple identifier",
                         ));
                     }
                 };
                 let Some(init) = &local.init else {
                     return Err(syn::Error::new_spanned(
                         local,
-                        "#[mocha_jvm] `let` binding requires an initializer",
+                        "Mocha bytecode `let` binding requires an initializer",
                     ));
                 };
                 Ok(HirStmt::Let {
@@ -148,7 +149,7 @@ impl<'a> Lowerer<'a> {
             Stmt::Macro(stmt_macro) => self.lower_macro_stmt(&stmt_macro.mac),
             other => Err(syn::Error::new_spanned(
                 other,
-                "unsupported statement in #[mocha_jvm]",
+                "unsupported statement in Mocha bytecode",
             )),
         }
     }
@@ -180,7 +181,7 @@ impl<'a> Lowerer<'a> {
                 if expr_break.label.is_some() || expr_break.expr.is_some() {
                     return Err(syn::Error::new_spanned(
                         expr_break,
-                        "labeled or value `break` is not supported in #[mocha_jvm]",
+                        "labeled or value `break` is not supported in Mocha bytecode",
                     ));
                 }
                 Ok(HirStmt::Break {
@@ -191,7 +192,7 @@ impl<'a> Lowerer<'a> {
                 if expr_cont.label.is_some() {
                     return Err(syn::Error::new_spanned(
                         expr_cont,
-                        "labeled `continue` is not supported in #[mocha_jvm]",
+                        "labeled `continue` is not supported in Mocha bytecode",
                     ));
                 }
                 Ok(HirStmt::Continue {
@@ -274,7 +275,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower_macro_stmt(&self, mac: &syn::Macro) -> syn::Result<HirStmt> {
-        if mac.path.is_ident("println") {
+        if is_mocha_dsl_macro(&mac.path, "java_println") {
             let arg = if mac.tokens.is_empty() {
                 None
             } else {
@@ -283,7 +284,7 @@ impl<'a> Lowerer<'a> {
             };
             return Ok(HirStmt::Println { arg });
         }
-        if mac.path.is_ident("native") {
+        if is_mocha_dsl_macro(&mac.path, "native") {
             return Ok(HirStmt::Expr {
                 expr: HirExpr::new(mac.span(), HirExprKind::NativeBlock(mac.clone())),
                 has_semi: true,
@@ -291,7 +292,7 @@ impl<'a> Lowerer<'a> {
         }
         Err(syn::Error::new_spanned(
             mac,
-            "unsupported macro invocation in #[mocha_jvm] (supported: `println!`, `native!`, `jvm!`)",
+            "unsupported macro invocation in Mocha bytecode (use `mocha_jvm::java_println!`, `mocha_jvm::native!`, or `mocha_jvm::jvm!`)",
         ))
     }
 
@@ -305,30 +306,32 @@ impl<'a> Lowerer<'a> {
             Expr::Field(ExprField { base, member, .. }) => {
                 let is_self = matches!(
                     base.as_ref(),
-                    Expr::Path(p) if p.path.get_ident().is_some_and(|id| id == "self" || id == "this")
+                    Expr::Path(p) if p.path.get_ident().is_some_and(|id| id == "self")
                 );
                 let Member::Named(field_ident) = member else {
                     return Err(syn::Error::new_spanned(
                         expr,
-                        "unsupported field assignment target in #[mocha_jvm]",
+                        "unsupported field assignment target in Mocha bytecode",
                     ));
                 };
-                if !is_self {
-                    return Err(syn::Error::new_spanned(
-                        expr,
-                        "unsupported field access in #[mocha_class] (expected `self.<field>` or `this.<field>`)",
-                    ));
+                if is_self {
+                    Ok(HirLValue::InstanceField {
+                        span: expr.span(),
+                        field: field_ident.to_string(),
+                    })
+                } else {
+                    Ok(HirLValue::ObjectField {
+                        span: expr.span(),
+                        object: Box::new(self.lower_expr(base)?),
+                        field: field_ident.to_string(),
+                    })
                 }
-                Ok(HirLValue::InstanceField {
-                    span: expr.span(),
-                    field: field_ident.to_string(),
-                })
             }
             Expr::Path(ExprPath { path, .. }) => {
                 let Some(ident) = path.get_ident() else {
                     return Err(syn::Error::new_spanned(
                         path,
-                        "#[mocha_jvm] assignment target must be a local variable or field",
+                        "Mocha bytecode assignment target must be a local variable or field",
                     ));
                 };
                 Ok(HirLValue::Var {
@@ -338,7 +341,7 @@ impl<'a> Lowerer<'a> {
             }
             other => Err(syn::Error::new_spanned(
                 other,
-                "#[mocha_jvm] assignment target must be a local variable, field, or array element",
+                "Mocha bytecode assignment target must be a local variable, field, or array element",
             )),
         }
     }
@@ -365,24 +368,18 @@ impl<'a> Lowerer<'a> {
                 Lit::Str(string) => Ok(HirExpr::new(span, HirExprKind::StrLit(string.value()))),
                 other => Err(syn::Error::new_spanned(
                     other,
-                    "unsupported literal in #[mocha_jvm]",
+                    "unsupported literal in Mocha bytecode",
                 )),
             },
             Expr::Path(ExprPath { path, .. }) => {
-                let Some(ident) = path.get_ident() else {
-                    return Err(syn::Error::new_spanned(
-                        path,
-                        "unsupported path expression in #[mocha_jvm]",
-                    ));
-                };
-                let kind = match ident.to_string().as_str() {
-                    "this" | "self" => HirExprKind::This,
-                    "null" => HirExprKind::Null,
-                    name => HirExprKind::Var(name.to_string()),
+                let kind = match path.get_ident() {
+                    Some(ident) if ident == "self" => HirExprKind::This,
+                    Some(ident) => HirExprKind::Var(ident.to_string()),
+                    None => HirExprKind::Path(path.clone()),
                 };
                 Ok(HirExpr::new(span, kind))
             }
-            Expr::Macro(ExprMacro { mac, .. }) if mac.path.is_ident("native") => {
+            Expr::Macro(ExprMacro { mac, .. }) if is_mocha_dsl_macro(&mac.path, "native") => {
                 Ok(HirExpr::new(span, HirExprKind::NativeBlock(mac.clone())))
             }
             Expr::Unary(ExprUnary { op, expr: inner, .. }) => match op {
@@ -416,7 +413,7 @@ impl<'a> Lowerer<'a> {
                 )),
                 _ => Err(syn::Error::new_spanned(
                     expr,
-                    "unsupported unary operator in #[mocha_jvm]",
+                    "unsupported unary operator in Mocha bytecode",
                 )),
             },
             Expr::Cast(ExprCast { expr: inner, ty, .. }) => Ok(HirExpr::new(
@@ -450,7 +447,7 @@ impl<'a> Lowerer<'a> {
                 } else {
                     return Err(syn::Error::new_spanned(
                         expr,
-                        "unsupported binary operation in #[mocha_jvm]",
+                        "unsupported binary operation in Mocha bytecode",
                     ));
                 };
                 Ok(HirExpr::new(span, kind))
@@ -458,23 +455,95 @@ impl<'a> Lowerer<'a> {
             Expr::Field(ExprField { base, member, .. }) => {
                 let is_self = matches!(
                     base.as_ref(),
-                    Expr::Path(p) if p.path.get_ident().is_some_and(|id| id == "self" || id == "this")
+                    Expr::Path(p) if p.path.get_ident().is_some_and(|id| id == "self")
                 );
                 let Member::Named(field_ident) = member else {
                     return Err(syn::Error::new_spanned(
                         expr,
-                        "unsupported field access in #[mocha_class] (expected `self.<field>` or `this.<field>`)",
+                        "unsupported field access in Mocha bytecode",
                     ));
                 };
-                if !is_self {
+                if is_self {
+                    Ok(HirExpr::new(
+                        span,
+                        HirExprKind::InstanceField(field_ident.to_string()),
+                    ))
+                } else {
+                    Ok(HirExpr::new(
+                        span,
+                        HirExprKind::ObjectField {
+                            object: Box::new(self.lower_expr(base)?),
+                            field: field_ident.to_string(),
+                        },
+                    ))
+                }
+            }
+            Expr::MethodCall(ExprMethodCall {
+                receiver,
+                method,
+                turbofish,
+                args,
+                ..
+            }) => {
+                if let Some(generics) = turbofish {
+                    let method_name = method.to_string();
+                    if matches!(method_name.as_str(), "cast" | "is_instance") && args.is_empty() {
+                        let mut type_args = generics.args.iter().filter_map(|arg| {
+                            if let syn::GenericArgument::Type(ty) = arg {
+                                Some(ty.clone())
+                            } else {
+                                None
+                            }
+                        });
+                        let ty = type_args.next().ok_or_else(|| {
+                            syn::Error::new_spanned(
+                                generics,
+                                format!("`{method_name}` requires a type argument"),
+                            )
+                        })?;
+                        if type_args.next().is_some() {
+                            return Err(syn::Error::new_spanned(
+                                generics,
+                                format!("`{method_name}` accepts exactly one type argument"),
+                            ));
+                        }
+                        if method_name == "cast" {
+                            return Ok(HirExpr::new(
+                                span,
+                                HirExprKind::Cast {
+                                    expr: Box::new(self.lower_expr(receiver)?),
+                                    ty: Box::new(ty),
+                                },
+                            ));
+                        }
+                        let class_expr: Expr = syn::parse_quote!(<#ty>::CLASS_NAME);
+                        return Ok(HirExpr::new(
+                            span,
+                            HirExprKind::Call {
+                                func: HirCallee::Builtin(BuiltinCall::InstanceOf {
+                                    value: Box::new(self.lower_expr(receiver)?),
+                                    class: Box::new(class_expr),
+                                }),
+                                args: Vec::new(),
+                            },
+                        ));
+                    }
                     return Err(syn::Error::new_spanned(
-                        expr,
-                        "unsupported field access in #[mocha_class] (expected `self.<field>` or `this.<field>`)",
+                        turbofish,
+                        "generic method calls are not supported in Mocha bytecode",
                     ));
                 }
+                let args = args
+                    .iter()
+                    .map(|arg| self.lower_expr(arg))
+                    .collect::<syn::Result<Vec<_>>>()?;
                 Ok(HirExpr::new(
                     span,
-                    HirExprKind::InstanceField(field_ident.to_string()),
+                    HirExprKind::MethodCall {
+                        receiver: Box::new(self.lower_expr(receiver)?),
+                        method: method.to_string(),
+                        args,
+                    },
                 ))
             }
             Expr::Index(ExprIndex { expr: arr, index, .. }) => Ok(HirExpr::new(
@@ -487,7 +556,7 @@ impl<'a> Lowerer<'a> {
             Expr::Call(call) => self.lower_call(call),
             other => Err(syn::Error::new_spanned(
                 other,
-                "unsupported expression in #[mocha_jvm]",
+                "unsupported expression in Mocha bytecode",
             )),
         }
     }
@@ -496,189 +565,106 @@ impl<'a> Lowerer<'a> {
         let span = call.span();
         let raw_args: Vec<&Expr> = call.args.iter().collect();
 
-        if let Expr::Path(expr_path) = call.func.as_ref()
-            && expr_path.path.segments.len() >= 2
-        {
-            let args = raw_args
-                .iter()
-                .map(|arg| self.lower_expr(arg))
-                .collect::<syn::Result<Vec<_>>>()?;
-            return Ok(HirExpr::new(
-                span,
-                HirExprKind::Call {
-                    func: HirCallee::Qualified(expr_path.path.clone()),
-                    args,
-                },
-            ));
-        }
-
-        let Some(name) = call_name(call) else {
+        let Expr::Path(expr_path) = call.func.as_ref() else {
             return Err(syn::Error::new_spanned(
                 call,
-                "unsupported call in #[mocha_jvm]",
+                "unsupported call in Mocha bytecode",
             ));
         };
 
-        let builtin = match name.as_str() {
-            "get_static" => {
+        if expr_path.path.segments.len() >= 2
+            && is_mocha_qualified_path(&expr_path.path)
+            && let Some(last) = expr_path.path.segments.last()
+            && is_qualified_builtin(&last.ident.to_string())
+        {
+            let name = last.ident.to_string();
+            let builtin = match name.as_str() {
+                "get_static" => {
                 let [owner, field, desc] = raw_args.as_slice() else {
                     return Err(syn::Error::new_spanned(
                         call,
-                        "get_static(owner, name, descriptor) expects 3 arguments",
+                        "mocha_jvm::get_static(owner, name, descriptor) expects 3 arguments",
                     ));
                 };
-                Some(BuiltinCall::GetStatic {
+                BuiltinCall::GetStatic {
                     owner: Box::new((*owner).clone()),
                     field: Box::new((*field).clone()),
                     desc: Box::new((*desc).clone()),
-                })
-            }
-            "put_static" => {
+                }
+                }
+                "put_static" => {
                 let [owner, field, desc, value] = raw_args.as_slice() else {
                     return Err(syn::Error::new_spanned(
                         call,
-                        "put_static(owner, name, descriptor, value) expects 4 arguments",
+                        "mocha_jvm::put_static(owner, name, descriptor, value) expects 4 arguments",
                     ));
                 };
-                Some(BuiltinCall::PutStatic {
+                BuiltinCall::PutStatic {
                     owner: Box::new((*owner).clone()),
                     field: Box::new((*field).clone()),
                     desc: Box::new((*desc).clone()),
                     value: Box::new(self.lower_expr(value)?),
-                })
-            }
-            "get_field" => {
+                }
+                }
+                "get_field" => {
                 let [obj, owner, field, desc] = raw_args.as_slice() else {
                     return Err(syn::Error::new_spanned(
                         call,
-                        "get_field(obj, owner, name, descriptor) expects 4 arguments",
+                        "mocha_jvm::get_field(obj, owner, name, descriptor) expects 4 arguments",
                     ));
                 };
-                Some(BuiltinCall::GetField {
+                BuiltinCall::GetField {
                     obj: Box::new(self.lower_expr(obj)?),
                     owner: Box::new((*owner).clone()),
                     field: Box::new((*field).clone()),
                     desc: Box::new((*desc).clone()),
-                })
-            }
-            "put_field" => {
+                }
+                }
+                "put_field" => {
                 let [obj, owner, field, desc, value] = raw_args.as_slice() else {
                     return Err(syn::Error::new_spanned(
                         call,
-                        "put_field(obj, owner, name, descriptor, value) expects 5 arguments",
+                        "mocha_jvm::put_field(obj, owner, name, descriptor, value) expects 5 arguments",
                     ));
                 };
-                Some(BuiltinCall::PutField {
+                BuiltinCall::PutField {
                     obj: Box::new(self.lower_expr(obj)?),
                     owner: Box::new((*owner).clone()),
                     field: Box::new((*field).clone()),
                     desc: Box::new((*desc).clone()),
                     value: Box::new(self.lower_expr(value)?),
-                })
-            }
-            "invoke_static" => {
-                if raw_args.len() < 3 {
-                    return Err(syn::Error::new_spanned(
-                        call,
-                        "invoke_static(owner, name, descriptor, ...args) expects at least 3 arguments",
-                    ));
                 }
-                let args = raw_args[3..]
-                    .iter()
-                    .map(|arg| self.lower_expr(arg))
-                    .collect::<syn::Result<Vec<_>>>()?;
-                Some(BuiltinCall::Invoke {
-                    kind: InvokeKind::Static,
-                    receiver: None,
-                    owner: Box::new(raw_args[0].clone()),
-                    method: Box::new(raw_args[1].clone()),
-                    desc: Box::new(raw_args[2].clone()),
-                    args,
-                })
-            }
-            "invoke_virtual" | "invoke_interface" | "invoke_special" => {
-                if raw_args.len() < 4 {
-                    return Err(syn::Error::new_spanned(
-                        call,
-                        format!(
-                            "{name}(receiver, owner, name, descriptor, ...args) expects at least 4 arguments"
-                        ),
-                    ));
                 }
-                let kind = match name.as_str() {
-                    "invoke_virtual" => InvokeKind::Virtual,
-                    "invoke_interface" => InvokeKind::Interface,
-                    _ => InvokeKind::Special,
-                };
-                let args = raw_args[4..]
-                    .iter()
-                    .map(|arg| self.lower_expr(arg))
-                    .collect::<syn::Result<Vec<_>>>()?;
-                Some(BuiltinCall::Invoke {
-                    kind,
-                    receiver: Some(Box::new(self.lower_expr(raw_args[0])?)),
-                    owner: Box::new(raw_args[1].clone()),
-                    method: Box::new(raw_args[2].clone()),
-                    desc: Box::new(raw_args[3].clone()),
-                    args,
-                })
-            }
-            "new_object" => {
+                "new_object" => {
                 let [class] = raw_args.as_slice() else {
                     return Err(syn::Error::new_spanned(
                         call,
-                        "new_object(class) expects 1 argument",
+                        "mocha_jvm::new_object(class) expects 1 argument",
                     ));
                 };
-                Some(BuiltinCall::NewObject {
+                BuiltinCall::NewObject {
                     class: Box::new((*class).clone()),
-                })
-            }
-            "construct" => {
+                }
+                }
+                "construct" => {
                 if raw_args.len() < 2 {
                     return Err(syn::Error::new_spanned(
                         call,
-                        "construct(class, desc, args...) expects at least 2 arguments",
+                        "mocha_jvm::construct(class, desc, args...) expects at least 2 arguments",
                     ));
                 }
                 let args = raw_args[2..]
                     .iter()
                     .map(|arg| self.lower_expr(arg))
                     .collect::<syn::Result<Vec<_>>>()?;
-                Some(BuiltinCall::Construct {
+                BuiltinCall::Construct {
                     class: Box::new(raw_args[0].clone()),
                     desc: Box::new(raw_args[1].clone()),
                     args,
-                })
-            }
-            "check_cast" => {
-                let [value, class] = raw_args.as_slice() else {
-                    return Err(syn::Error::new_spanned(
-                        call,
-                        "check_cast(expr, class) expects 2 arguments",
-                    ));
-                };
-                Some(BuiltinCall::CheckCast {
-                    value: Box::new(self.lower_expr(value)?),
-                    class: Box::new((*class).clone()),
-                })
-            }
-            "instance_of" => {
-                let [value, class] = raw_args.as_slice() else {
-                    return Err(syn::Error::new_spanned(
-                        call,
-                        "instance_of(expr, class) expects 2 arguments",
-                    ));
-                };
-                Some(BuiltinCall::InstanceOf {
-                    value: Box::new(self.lower_expr(value)?),
-                    class: Box::new((*class).clone()),
-                })
-            }
-            _ => None,
-        };
-
-        if let Some(builtin) = builtin {
+                }
+                }
+                _ => unreachable!("checked by is_qualified_builtin"),
+            };
             return Ok(HirExpr::new(
                 span,
                 HirExprKind::Call {
@@ -692,217 +678,18 @@ impl<'a> Lowerer<'a> {
             .iter()
             .map(|arg| self.lower_expr(arg))
             .collect::<syn::Result<Vec<_>>>()?;
-        Ok(HirExpr::new(
-            span,
-            HirExprKind::Call {
-                func: HirCallee::Named(name),
-                args,
-            },
-        ))
-    }
-}
-
-// ============================================================================
-// Built-in Pluggable Syntax Rules
-// ============================================================================
-
-/// Desugars `for i in start..end { body }` and `for i in start..=end { body }`
-/// into a scoped `let` + `while` with a `post` increment step.
-struct ForRangeRule;
-
-impl StmtRule for ForRangeRule {
-    fn try_lower(&self, lowerer: &Lowerer<'_>, stmt: &Stmt) -> Option<syn::Result<HirStmt>> {
-        let Stmt::Expr(Expr::ForLoop(for_loop), _) = stmt else {
-            return None;
-        };
-        Some(lower_for_range(lowerer, for_loop))
-    }
-}
-
-fn lower_for_range(lowerer: &Lowerer<'_>, for_loop: &ExprForLoop) -> syn::Result<HirStmt> {
-    let span = for_loop.span();
-    let Pat::Ident(pat_ident) = for_loop.pat.as_ref() else {
-        return Err(syn::Error::new_spanned(
-            &for_loop.pat,
-            "`for` loop binding in #[mocha_jvm] must be a simple identifier",
-        ));
-    };
-    let Expr::Range(ExprRange {
-        start: Some(start),
-        limits,
-        end: Some(end),
-        ..
-    }) = for_loop.expr.as_ref()
-    else {
-        return Err(syn::Error::new_spanned(
-            &for_loop.expr,
-            "`for` loop in #[mocha_jvm] currently supports bounded integer ranges (`start..end` or `start..=end`)",
-        ));
-    };
-
-    let var_name = pat_ident.ident.to_string();
-    let var_span = pat_ident.ident.span();
-    let init_expr = lowerer.lower_expr(start)?;
-    let end_expr = lowerer.lower_expr(end)?;
-    let body_stmts = lowerer.lower_stmts(&for_loop.body.stmts)?;
-
-    let cmp_op = match limits {
-        RangeLimits::HalfOpen(_) => CmpOp::Lt,
-        RangeLimits::Closed(_) => CmpOp::Le,
-    };
-
-    let end_name = format!("__mocha_for_end_{var_name}");
-    let cond = HirExpr::new(
-        span,
-        HirExprKind::Cmp {
-            op: cmp_op,
-            left: Box::new(HirExpr::new(var_span, HirExprKind::Var(var_name.clone()))),
-            right: Box::new(HirExpr::new(end.span(), HirExprKind::Var(end_name.clone()))),
-        },
-    );
-    let step_one = HirExpr::new(
-        var_span,
-        HirExprKind::IntLit {
-            lit: syn::LitInt::new("1", var_span),
-            sign: IntSign::Positive,
-        },
-    );
-    let post = vec![HirStmt::CompoundAssign {
-        span: var_span,
-        target: HirLValue::Var {
-            span: var_span,
-            name: var_name.clone(),
-        },
-        op: ArithOp::Add,
-        value: step_one,
-    }];
-
-    Ok(HirStmt::Block(vec![
-        HirStmt::Let {
-            span: var_span,
-            name: var_name,
-            annotated_ty: None,
-            init: init_expr,
-        },
-        HirStmt::Let {
-            span: end.span(),
-            name: end_name,
-            annotated_ty: None,
-            init: end_expr,
-        },
-        HirStmt::While {
-            cond,
-            body: body_stmts,
-            post,
-        },
-    ]))
-}
-
-/// Desugars `loop { body }` into `while true { body }`.
-struct LoopRule;
-
-impl StmtRule for LoopRule {
-    fn try_lower(&self, lowerer: &Lowerer<'_>, stmt: &Stmt) -> Option<syn::Result<HirStmt>> {
-        let Stmt::Expr(Expr::Loop(ExprLoop { label, body, .. }), _) = stmt else {
-            return None;
-        };
-        if label.is_some() {
-            return Some(Err(syn::Error::new_spanned(
-                label,
-                "labeled `loop` is not supported in #[mocha_jvm]",
-            )));
-        }
-        Some(lowerer.lower_stmts(&body.stmts).map(|stmts| HirStmt::While {
-            cond: HirExpr::new(body.span(), HirExprKind::BoolLit(true)),
-            body: stmts,
-            post: Vec::new(),
-        }))
-    }
-}
-
-/// Lowers `if cond { a } else { b }` in expression position.
-struct IfExprRule;
-
-impl ExprRule for IfExprRule {
-    fn try_lower(&self, lowerer: &Lowerer<'_>, expr: &Expr) -> Option<syn::Result<HirExpr>> {
-        let Expr::If(expr_if) = expr else {
-            return None;
-        };
-        Some(lowerer.lower_if_value_expr(expr_if))
-    }
-}
-
-/// Inline `CodeBuilder` escape hatch:
-/// - Statement form: `jvm!(|code| { code.raw(Instruction::Nop); });`
-/// - Expression form: `jvm!(|code| -> i32 { code.int(42); })`
-struct JvmRawMacroRule;
-
-struct JvmRawInput {
-    code_ident: syn::Ident,
-    ret_ty: Option<Box<Type>>,
-    body: TokenStream2,
-}
-
-impl Parse for JvmRawInput {
-    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        input.parse::<Token![|]>()?;
-        let code_ident: syn::Ident = input.parse()?;
-        input.parse::<Token![|]>()?;
-        let ret_ty = if input.peek(Token![->]) {
-            input.parse::<Token![->]>()?;
-            Some(Box::new(input.parse::<Type>()?))
+        let func = if expr_path.path.segments.len() == 1 {
+            HirCallee::Named(
+                expr_path
+                    .path
+                    .get_ident()
+                    .expect("single-segment path has an ident")
+                    .to_string(),
+            )
         } else {
-            None
+            HirCallee::Qualified(expr_path.path.clone())
         };
-        let body: TokenStream2 = input.parse()?;
-        Ok(Self {
-            code_ident,
-            ret_ty,
-            body,
-        })
-    }
-}
-
-impl StmtRule for JvmRawMacroRule {
-    fn try_lower(&self, _lowerer: &Lowerer<'_>, stmt: &Stmt) -> Option<syn::Result<HirStmt>> {
-        let mac = match stmt {
-            Stmt::Macro(m) if m.mac.path.is_ident("jvm") => &m.mac,
-            Stmt::Expr(Expr::Macro(m), _) if m.mac.path.is_ident("jvm") => &m.mac,
-            _ => return None,
-        };
-        Some(syn::parse2::<JvmRawInput>(mac.tokens.clone()).map(|parsed| HirStmt::JvmRaw {
-            code_ident: parsed.code_ident,
-            body: parsed.body,
-        }))
-    }
-}
-
-impl ExprRule for JvmRawMacroRule {
-    fn try_lower(&self, _lowerer: &Lowerer<'_>, expr: &Expr) -> Option<syn::Result<HirExpr>> {
-        let Expr::Macro(ExprMacro { mac, .. }) = expr else {
-            return None;
-        };
-        if !mac.path.is_ident("jvm") {
-            return None;
-        }
-        Some(
-            syn::parse2::<JvmRawInput>(mac.tokens.clone()).and_then(|parsed| {
-                let Some(ret_ty) = parsed.ret_ty else {
-                    return Err(syn::Error::new_spanned(
-                        mac,
-                        "`jvm!` in expression position requires a return type, e.g. `jvm!(|code| -> i32 { ... })`",
-                    ));
-                };
-                Ok(HirExpr::new(
-                    mac.span(),
-                    HirExprKind::JvmRaw {
-                        code_ident: parsed.code_ident,
-                        ret_ty,
-                        body: parsed.body,
-                    },
-                ))
-            }),
-        )
+        Ok(HirExpr::new(span, HirExprKind::Call { func, args }))
     }
 }
 
@@ -910,11 +697,37 @@ impl ExprRule for JvmRawMacroRule {
 // Helpers
 // ============================================================================
 
-fn call_name(call: &ExprCall) -> Option<String> {
-    let Expr::Path(path) = call.func.as_ref() else {
-        return None;
-    };
-    path.path.get_ident().map(ToString::to_string)
+fn is_mocha_dsl_macro(path: &syn::Path, name: &str) -> bool {
+    path.segments.len() >= 2
+        && path
+            .segments
+            .first()
+            .is_some_and(|segment| {
+                matches!(
+                    segment.ident.to_string().as_str(),
+                    "mocha_jvm" | "mocha_plugin_sdk"
+                )
+            })
+        && path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == name)
+}
+
+fn is_mocha_qualified_path(path: &syn::Path) -> bool {
+    path.segments.first().is_some_and(|segment| {
+        matches!(
+            segment.ident.to_string().as_str(),
+            "mocha_jvm" | "mocha_plugin_sdk"
+        )
+    })
+}
+
+fn is_qualified_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "get_static" | "put_static" | "get_field" | "put_field" | "new_object" | "construct"
+    )
 }
 
 fn is_value_if_expr(expr_if: &ExprIf) -> bool {
@@ -954,7 +767,7 @@ fn extract_single_block_expr(stmts: &[Stmt], span: proc_macro2::Span) -> syn::Re
         [Stmt::Expr(expr, None)] => Ok(expr),
         _ => Err(syn::Error::new(
             span,
-            "`if` expression branches in #[mocha_jvm] must contain a single value expression",
+            "`if` expression branches in Mocha bytecode must contain a single value expression",
         )),
     }
 }

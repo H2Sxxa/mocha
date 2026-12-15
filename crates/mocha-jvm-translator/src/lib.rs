@@ -10,13 +10,14 @@ pub mod native;
 pub mod parse;
 
 pub use jvm::{
-    JvmClassArgs, expand_jvm_class, expand_jvm_class_with_registry, expand_jvm_fn,
-    expand_jvm_fn_with_natives, expand_jvm_fn_with_registry,
+    JvmClassArgs, expand_jvm_class, expand_jvm_class_impl, expand_jvm_class_impl_with_registry,
+    expand_jvm_class_with_registry, expand_jvm_fn, expand_jvm_fn_with_natives,
+    expand_jvm_fn_with_registry,
     translator::{
         ExprRule, Lowerer, StmtRule, SyntaxRegistry,
         ir::{
             ArithOp, BuiltinCall, CmpOp, HirCallee, HirExpr, HirExprKind, HirLValue, HirStmt,
-            IntSign, InvokeKind, LogicOp, UnaryOp,
+            IntSign, LogicOp, UnaryOp,
         },
     },
     types::{ArrayElemKind, JvmValType},

@@ -7,7 +7,7 @@ mod txn;
 use mocha_jvm_translator::{jvm, native, parse};
 
 use proc_macro::TokenStream;
-use syn::{ItemFn, ItemMod, ItemStruct, ItemTrait, parse_macro_input};
+use syn::{ItemFn, ItemStruct, ItemTrait, parse_macro_input};
 
 #[proc_macro_attribute]
 pub fn mocha_native(attribute: TokenStream, item: TokenStream) -> TokenStream {
@@ -56,17 +56,26 @@ pub fn mocha_jvm_inject(attribute: TokenStream, item: TokenStream) -> TokenStrea
     }
 }
 
-/// Compiles an inline Rust module into a JVM `.class` (`ClassBuilder`),
-/// supporting `extends = ...`, `implements = [...]`, `#[annotate(...)]`,
-/// `#[rename("...")]`, `#[super_args(N)]`, `use` imports, and `static` fields.
+/// Declares a JVM class and its instance fields from a Rust struct.
 ///
-/// The class name may be a string literal or any `&str` expression, including
-/// a bare constant from the enclosing scope.
+/// Combine with [`mocha_class_impl`] for methods, constructors, constants, and
+/// `JvmStatic<T>` static fields.
 #[proc_macro_attribute]
 pub fn mocha_class(attribute: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attribute as jvm::JvmClassArgs);
-    let module = parse_macro_input!(item as ItemMod);
-    match jvm::expand_jvm_class(args, module) {
+    let item = parse_macro_input!(item as ItemStruct);
+    match jvm::expand_jvm_class(args, item) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+/// Implements JVM methods, constructors, constants, and `JvmStatic<T>` fields
+/// for a struct declared with [`mocha_class`].
+#[proc_macro_attribute]
+pub fn mocha_class_impl(_attribute: TokenStream, item: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(item as syn::ItemImpl);
+    match jvm::expand_jvm_class_impl(item) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
@@ -162,4 +171,49 @@ pub fn inject_hooks(input: TokenStream) -> TokenStream {
         Ok(tokens) => tokens.into(),
         Err(error) => error.to_compile_error().into(),
     }
+}
+
+/// Raw bytecode escape hatch inside `#[mocha_class]` / `#[mocha_fn]`:
+/// `jvm!(|code| -> T { ... })`.
+///
+/// This macro is consumed by the enclosing Mocha bytecode macro; invoking it
+/// outside that context is a compile-time error.
+#[proc_macro]
+pub fn jvm(_input: TokenStream) -> TokenStream {
+    syn::Error::new(
+        proc_macro2::Span::call_site(),
+        "`mocha_jvm::jvm!` is only valid inside `#[mocha_class]` / `#[mocha_fn]`",
+    )
+    .to_compile_error()
+    .into()
+}
+
+/// Inline native escape hatch inside `#[mocha_class]` / `#[mocha_fn]`:
+/// `native!(|captures| -> T { ... })`.
+///
+/// This macro is consumed by the enclosing Mocha bytecode macro; invoking it
+/// outside that context is a compile-time error.
+#[proc_macro]
+pub fn native(_input: TokenStream) -> TokenStream {
+    syn::Error::new(
+        proc_macro2::Span::call_site(),
+        "`mocha_jvm::native!` is only valid inside `#[mocha_class]` / `#[mocha_fn]`",
+    )
+    .to_compile_error()
+    .into()
+}
+
+/// JVM `System.out.println` escape hatch inside `#[mocha_class]` /
+/// `#[mocha_fn]`.
+///
+/// Prefer this namespaced form over bare `println!`, which resolves to the
+/// standard Rust macro outside Mocha bytecode bodies.
+#[proc_macro]
+pub fn java_println(_input: TokenStream) -> TokenStream {
+    syn::Error::new(
+        proc_macro2::Span::call_site(),
+        "`mocha_jvm::java_println!` is only valid inside `#[mocha_class]` / `#[mocha_fn]`",
+    )
+    .to_compile_error()
+    .into()
 }
