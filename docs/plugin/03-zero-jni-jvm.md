@@ -36,8 +36,9 @@ fn clamp_and_sum(n: i32) -> i32 {
 - `#[rust]` parameters (`#[rust] message: &str`) remain Rust arguments to the
   builder function and are embedded as JVM constants (`ldc`).
 - Use the qualified `mocha_plugin_sdk::java_println!` /
-  `mocha_plugin_sdk::native!` / `mocha_plugin_sdk::jvm!` macros inside bytecode
-  bodies. Bare `println!` / `native!` / `jvm!` are not accepted.
+  `mocha_plugin_sdk::native!` / `mocha_plugin_sdk::jvm!` /
+  `mocha_plugin_sdk::try_catch!` macros inside bytecode bodies. Bare `println!` /
+  `native!` / `jvm!` are not accepted.
 - Unsupported Rust syntax fails fast at compile time with spanned compiler
   errors.
 - A shadow type-check module preserves the original body spans so rust-analyzer
@@ -93,7 +94,8 @@ helpers:
 - `mocha_plugin_sdk::put_static::<T>(owner, name, descriptor, value)`
 - `mocha_plugin_sdk::jvm!` / `mocha_plugin_sdk::native!` /
   `mocha_plugin_sdk::java_println!` for raw bytecode, native, and printing escape
-  hatches
+  hatches, plus `mocha_plugin_sdk::try_catch!` for structured `try / catch /
+  finally`
 
 ## 3. Pure-JVM Helper Classes (`#[mocha_class]` + `#[mocha_class_impl]`)
 

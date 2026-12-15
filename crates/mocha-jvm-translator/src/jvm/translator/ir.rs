@@ -49,6 +49,13 @@ pub enum LogicOp {
     Or,
 }
 
+pub struct HirCatch {
+    pub span: Span,
+    pub name: String,
+    pub ty: Box<Type>,
+    pub body: Vec<HirStmt>,
+}
+
 pub enum HirStmt {
     Let {
         span: Span,
@@ -78,6 +85,12 @@ pub enum HirStmt {
         /// Optional step statements executed at the end of each iteration and
         /// before jumping back on `continue` (used by `for` loop desugaring).
         post: Vec<HirStmt>,
+    },
+    Try {
+        span: Span,
+        body: Vec<HirStmt>,
+        catches: Vec<HirCatch>,
+        finally: Option<Vec<HirStmt>>,
     },
     Break {
         span: Span,
@@ -285,6 +298,11 @@ pub(super) enum TirStmt {
         body: Vec<TirStmt>,
         post: Vec<TirStmt>,
     },
+    Try {
+        body: Vec<TirStmt>,
+        catches: Vec<TirCatch>,
+        finally: Option<TirFinally>,
+    },
     Break,
     Continue,
     Return {
@@ -302,6 +320,20 @@ pub(super) enum TirStmt {
     EvalAndDiscard {
         expr: TirExpr,
     },
+}
+
+pub(super) struct TirCatch {
+    pub(super) slot: u16,
+    pub(super) catch_class: TokenStream2,
+    pub(super) body: Vec<TirStmt>,
+}
+
+pub(super) struct TirFinally {
+    pub(super) body: Vec<TirStmt>,
+    pub(super) state_slot: u16,
+    pub(super) throwable_slot: u16,
+    pub(super) return_slot: Option<u16>,
+    pub(super) return_ty: JvmValType,
 }
 
 pub(super) struct TirExpr {

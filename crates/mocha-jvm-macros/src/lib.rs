@@ -217,3 +217,18 @@ pub fn java_println(_input: TokenStream) -> TokenStream {
     .to_compile_error()
     .into()
 }
+
+/// Structured JVM `try / catch / finally` inside `#[mocha_class]` /
+/// `#[mocha_fn]` bodies.
+///
+/// This macro is consumed by the enclosing Mocha bytecode macro; invoking it
+/// outside that context is a compile-time error.
+#[proc_macro]
+pub fn try_catch(_input: TokenStream) -> TokenStream {
+    syn::Error::new(
+        proc_macro2::Span::call_site(),
+        "`mocha_jvm::try_catch!` is only valid inside `#[mocha_class]` / `#[mocha_fn]`",
+    )
+    .to_compile_error()
+    .into()
+}

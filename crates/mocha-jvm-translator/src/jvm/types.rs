@@ -153,6 +153,61 @@ pub fn parse_val_type(ty: &Type) -> syn::Result<JvmValType> {
     Ok(JvmValType::Ref)
 }
 
+/// Resolves the JVM class name caught by a `try_catch!` clause.
+///
+/// `JvmObject` maps to `java/lang/Throwable` so catch-all handlers remain
+/// verifier-valid; other class paths must expose `CLASS_NAME` (such as
+/// `#[mocha_bind]` types).
+pub fn catch_class_tokens(ty: &Type) -> syn::Result<TokenStream2> {
+    let Type::Path(type_path) = ty else {
+        return Err(syn::Error::new_spanned(
+            ty,
+            "catch type must be a Java class or JvmObject",
+        ));
+    };
+    if type_path
+        .path
+        .get_ident()
+        .is_some_and(|id| id == "JvmObject")
+    {
+        return Ok(quote!("java/lang/Throwable"));
+    }
+    if type_path
+        .path
+        .segments
+        .iter()
+        .any(|segment| !matches!(segment.arguments, syn::PathArguments::None))
+    {
+        return Err(syn::Error::new_spanned(
+            ty,
+            "catch type cannot have generic arguments",
+        ));
+    }
+    if let Some(ident) = type_path.path.get_ident() {
+        return match ident.to_string().as_str() {
+            "bool" | "i8" | "i16" | "u16" | "i32" | "i64" | "f32" | "f64" | "String" | "Array" => {
+                Err(syn::Error::new_spanned(
+                    ty,
+                    "catch type must be a Java class or JvmObject",
+                ))
+            }
+            _ => Ok(quote!(#type_path::CLASS_NAME)),
+        };
+    }
+    if type_path
+        .path
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident == "Array")
+    {
+        return Err(syn::Error::new_spanned(
+            ty,
+            "catch type must be a Java class or JvmObject",
+        ));
+    }
+    Ok(quote!(#type_path::CLASS_NAME))
+}
+
 /// Returns a compile-time `&'static str` descriptor literal if `ty` is a
 /// primitive, `String`/`&str`, `JvmObject`/`Ref`, `()`, or a 1D array of one.
 pub fn static_type_descriptor_lit(ty: &Type) -> Option<&'static str> {

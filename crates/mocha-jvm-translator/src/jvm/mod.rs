@@ -3,6 +3,7 @@ mod class;
 mod native_block;
 mod shadow;
 pub mod translator;
+mod try_catch;
 pub mod types;
 
 use std::collections::{HashMap, HashSet};

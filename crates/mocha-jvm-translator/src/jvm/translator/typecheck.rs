@@ -21,6 +21,7 @@ mod integer_literals;
 mod operators;
 mod path_resolution;
 mod static_field;
+mod try_catch;
 
 use expression_typing::is_auto_int_hir;
 use integer_literals::check_int_lit;
@@ -81,6 +82,15 @@ impl<'a> TypeChecker<'a> {
         self.bindings = saved_bindings;
         self.rust_types = saved_rust_types;
         res
+    }
+
+    fn alloc_local(&mut self, slots: u16, span: Span) -> syn::Result<u16> {
+        let slot = self.next_local;
+        self.next_local = self
+            .next_local
+            .checked_add(slots)
+            .ok_or_else(|| syn::Error::new(span, "local variable slot overflow"))?;
+        Ok(slot)
     }
 
     fn check_stmt(&mut self, stmt: &HirStmt) -> syn::Result<TirStmt> {
@@ -206,6 +216,12 @@ impl<'a> TypeChecker<'a> {
                     post: post_res?,
                 })
             }
+            HirStmt::Try {
+                span,
+                body,
+                catches,
+                finally,
+            } => self.check_try(*span, body, catches, finally),
             HirStmt::Break { span } => {
                 if self.loop_depth == 0 {
                     return Err(syn::Error::new(

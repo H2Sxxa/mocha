@@ -7,6 +7,10 @@ use super::ir::{
 };
 use crate::jvm::types::{ArrayElemKind, JvmValType};
 
+mod try_catch;
+
+use try_catch::FinallyTarget;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BranchSense {
     IfTrue,
@@ -22,9 +26,11 @@ impl BranchSense {
     }
 }
 
+#[derive(Clone)]
 struct LoopTargets {
     continue_label: syn::Ident,
     break_label: syn::Ident,
+    finally_depth: usize,
 }
 
 /// Stage 3: Pure bytecode emitter from Typed IR (`TirStmt`) to `CodeBuilder` tokens.
@@ -35,6 +41,7 @@ pub(super) struct Codegen {
     next_label_id: usize,
     next_kind_id: usize,
     loop_stack: Vec<LoopTargets>,
+    finally_stack: Vec<FinallyTarget>,
     ops: Vec<TokenStream2>,
 }
 
@@ -44,6 +51,7 @@ impl Codegen {
             next_label_id: 0,
             next_kind_id: 0,
             loop_stack: Vec::new(),
+            finally_stack: Vec::new(),
             ops: Vec::new(),
         }
     }
@@ -177,6 +185,7 @@ impl Codegen {
                 self.loop_stack.push(LoopTargets {
                     continue_label: continue_label.clone(),
                     break_label: loop_end.clone(),
+                    finally_depth: self.finally_stack.len(),
                 });
                 self.emit_stmts(body);
                 self.loop_stack.pop();
@@ -196,28 +205,39 @@ impl Codegen {
                 }
             }
             TirStmt::Break => {
-                let target = &self
+                let target = self
                     .loop_stack
                     .last()
-                    .expect("typecheck ensures break is inside loop")
-                    .break_label;
-                self.ops.push(quote! { __code.goto(#target); });
+                    .cloned()
+                    .expect("typecheck ensures break is inside loop");
+                self.emit_break_transfer(&target);
             }
             TirStmt::Continue => {
-                let target = &self
+                let target = self
                     .loop_stack
                     .last()
-                    .expect("typecheck ensures continue is inside loop")
-                    .continue_label;
-                self.ops.push(quote! { __code.goto(#target); });
+                    .cloned()
+                    .expect("typecheck ensures continue is inside loop");
+                self.emit_continue_transfer(&target);
             }
             TirStmt::Return { value, ty } => {
-                if let Some(expr) = value {
-                    let hint = (*ty != JvmValType::Void && *ty != JvmValType::Dynamic)
-                        .then(|| ty.java_value_kind_tokens());
-                    self.emit_expr(expr, hint.as_ref());
+                if let Some(frame) = self.finally_stack.last().cloned() {
+                    self.emit_return_via_frame(&frame, value.as_ref(), *ty);
+                } else {
+                    if let Some(expr) = value {
+                        let hint = (*ty != JvmValType::Void && *ty != JvmValType::Dynamic)
+                            .then(|| ty.java_value_kind_tokens());
+                        self.emit_expr(expr, hint.as_ref());
+                    }
+                    self.emit_return_for_type(*ty);
                 }
-                self.emit_return_for_type(*ty);
+            }
+            TirStmt::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                self.emit_try(body, catches, finally.as_ref());
             }
             TirStmt::Block(stmts) => self.emit_stmts(stmts),
             TirStmt::Println { arg } => {
@@ -1271,6 +1291,17 @@ fn stmt_terminates(stmt: &TirStmt) -> bool {
             else_body: Some(else_body),
             ..
         } => stmts_terminate(then_body) && stmts_terminate(else_body),
+        TirStmt::Try {
+            body,
+            catches,
+            finally,
+        } => {
+            if let Some(finally) = finally {
+                stmts_terminate(&finally.body)
+            } else {
+                stmts_terminate(body) && catches.iter().all(|catch| stmts_terminate(&catch.body))
+            }
+        }
         _ => false,
     }
 }

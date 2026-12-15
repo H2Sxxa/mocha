@@ -178,7 +178,7 @@ pub use mocha_bytecode::{self, CompressionMethod, JarBuilder, JarError};
 pub use mocha_jvm_macros::{
     inject_hooks, java_println, jvm, mocha_annotation, mocha_bind, mocha_class, mocha_class_impl,
     mocha_fn, mocha_inject, mocha_jvm_inject, mocha_native, mocha_shared, mocha_txn, native,
-    register_injects, register_natives,
+    register_injects, register_natives, try_catch,
 };
 
 /// Expands its tokens only when `mocha-jvm` is compiled with build-time

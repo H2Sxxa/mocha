@@ -35,6 +35,7 @@ Out of the box (`SyntaxRegistry::standard()`), `#[mocha_class]` / `#[mocha_fn]` 
 - **Short-circuit booleans & comparisons**: `&&`, `||`, `!`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `== null` / `!= null`, and reference equality (`ACmpEq` / `ACmpNe`), both in control-flow conditions and value expressions (`let ok: bool = a > 0 && b < 10;`).
 - **Type-directed & large unsuffixed integer literals**: unsuffixed integers automatically adapt to `i64` contexts (`let x: i64 = 0;`, `x + 1`), fall back to `i64` (`ldc2_w`) when exceeding `i32::MAX` (`3_000_000_000`, `0x1_0000_0000`), and fold negative boundary literals directly (`-2147483648` as `i32::MIN`, `-9223372036854775808` as `i64::MIN`).
 - **Loops & control flow**: `if` / `else if` / `else` (statements and value expressions), `while`, `loop`, `for i in start..end` / `start..=end`, `break`, `continue`, `return`, and compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`) on locals and fields.
+- **Structured exception handling**: `mocha_jvm::try_catch! { try { ... } catch (e: Type) { ... } finally { ... } }` supports typed catches (`JvmObject` catches `Throwable`), multiple catch clauses, catch-all `finally` cleanup, and `finally` execution on `return` / `break` / `continue` and exception paths.
 - **Typed object operations**: `JvmObject::null()`, `obj.cast::<T>()`,
   `obj.is_instance::<T>()`, and qualified low-level helpers
   `mocha_jvm::get_field`, `put_field`, `get_static`, `put_static`, `new_object`,
@@ -58,9 +59,6 @@ Out of the box (`SyntaxRegistry::standard()`), `#[mocha_class]` / `#[mocha_fn]` 
 
 ### Current bytecode-subset limitations
 
-- `try` / `catch` / `finally` are not yet lowered from Rust syntax. Use
-  `mocha_jvm::jvm!(|code| ...)` with `CodeBuilder::try_catch` when exception
-  tables are required.
 - General turbofish generic calls (beyond `JvmObject::cast` /
   `is_instance`), arbitrary Rust trait methods (outside `#[mocha_bind]`), and
   `match` are not part of the built-in subset; downstream crates can add syntax

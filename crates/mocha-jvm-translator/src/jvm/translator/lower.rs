@@ -5,9 +5,10 @@ use syn::{
 };
 
 use super::ir::{
-    ArithOp, BuiltinCall, CmpOp, HirCallee, HirExpr, HirExprKind, HirLValue, HirStmt, IntSign,
-    LogicOp, UnaryOp,
+    ArithOp, BuiltinCall, CmpOp, HirCallee, HirCatch, HirExpr, HirExprKind, HirLValue, HirStmt,
+    IntSign, LogicOp, UnaryOp,
 };
+use crate::jvm::try_catch::TryCatchInput;
 
 mod rules;
 
@@ -290,9 +291,36 @@ impl<'a> Lowerer<'a> {
                 has_semi: true,
             });
         }
+        if is_mocha_dsl_macro(&mac.path, "try_catch") {
+            let input: TryCatchInput = syn::parse2(mac.tokens.clone())?;
+            let body = self.lower_stmts(&input.body.stmts)?;
+            let catches = input
+                .catches
+                .into_iter()
+                .map(|clause| {
+                    Ok(HirCatch {
+                        span: clause.ty.span(),
+                        name: clause.name.to_string(),
+                        ty: Box::new(clause.ty),
+                        body: self.lower_stmts(&clause.body.stmts)?,
+                    })
+                })
+                .collect::<syn::Result<Vec<_>>>()?;
+            let finally = input
+                .finally
+                .as_ref()
+                .map(|block| self.lower_stmts(&block.stmts))
+                .transpose()?;
+            return Ok(HirStmt::Try {
+                span: mac.span(),
+                body,
+                catches,
+                finally,
+            });
+        }
         Err(syn::Error::new_spanned(
             mac,
-            "unsupported macro invocation in Mocha bytecode (use `mocha_jvm::java_println!`, `mocha_jvm::native!`, or `mocha_jvm::jvm!`)",
+            "unsupported macro invocation in Mocha bytecode (use `mocha_jvm::java_println!`, `mocha_jvm::native!`, `mocha_jvm::jvm!`, or `mocha_jvm::try_catch!`)",
         ))
     }
 
@@ -381,6 +409,12 @@ impl<'a> Lowerer<'a> {
             }
             Expr::Macro(ExprMacro { mac, .. }) if is_mocha_dsl_macro(&mac.path, "native") => {
                 Ok(HirExpr::new(span, HirExprKind::NativeBlock(mac.clone())))
+            }
+            Expr::Macro(ExprMacro { mac, .. }) if is_mocha_dsl_macro(&mac.path, "try_catch") => {
+                Err(syn::Error::new_spanned(
+                    mac,
+                    "`mocha_jvm::try_catch!` is only supported as a statement",
+                ))
             }
             Expr::Unary(ExprUnary { op, expr: inner, .. }) => match op {
                 UnOp::Neg(_) => {

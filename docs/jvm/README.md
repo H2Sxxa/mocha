@@ -22,7 +22,8 @@ This guide walks through using **`mocha-jvm`** completely **without
 Both crates share the exact same authoring macros (`#[mocha_native]`,
 `#[mocha_shared]`, `#[mocha_class]`, `#[mocha_class_impl]`, `#[mocha_fn]`,
 `#[mocha_bind]`, `#[mocha_inject]`, `#[mocha_jvm_inject]`, and qualified
-`mocha_jvm::native!` / `mocha_jvm::jvm!` / `mocha_jvm::java_println!` macros),
+`mocha_jvm::native!` / `mocha_jvm::jvm!` / `mocha_jvm::java_println!` /
+`mocha_jvm::try_catch!` macros),
 so code written for `mocha-jvm` moves to `mocha-plugin-sdk` without rewriting
 business logic.
 

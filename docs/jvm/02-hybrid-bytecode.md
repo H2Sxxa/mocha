@@ -92,7 +92,7 @@ Classes use the normal Rust `struct` + `impl` model:
   reference operations, qualified low-level helpers such as
   `mocha_jvm::get_field::<T>(...)` / `mocha_jvm::put_field::<T>(...)`, and the
   namespaced `mocha_jvm::jvm!` / `mocha_jvm::native!` /
-  `mocha_jvm::java_println!` macros.
+  `mocha_jvm::java_println!` / `mocha_jvm::try_catch!` macros.
 
 The struct itself is the typed handle used by other classes and by normal Rust
 code. The legacy module DSL, `Fields` view, implicit `this` receiver, `Object`
@@ -194,9 +194,30 @@ type-check modules preserve original source spans without adding any JVM runtime
 cost; they only add proc-macro expansion and type-checking work at compile time.
 
 Control flow includes `if` / `else`, `while`, `loop`, bounded `for` ranges,
-`break`, `continue`, and `return`. High-level `try` / `catch` / `finally` are not
-part of the bytecode subset yet; raw `CodeBuilder::try_catch` remains available
-through `mocha_jvm::jvm!`.
+`break`, `continue`, `return`, and structured exception handling through
+`mocha_jvm::try_catch!`:
+
+```rust
+mocha_jvm::try_catch! {
+    try {
+        // protected bytecode range
+    }
+    catch (err: SomeException) {
+        // typed Java class handle
+    }
+    catch (err: JvmObject) {
+        // catches Throwable
+    }
+    finally {
+        // runs on normal exit, return, break, continue, and exceptions
+    }
+}
+```
+
+At least one `catch` or `finally` clause is required. Catch types must be
+`JvmObject` or a Java class handle such as a `#[mocha_bind]` type. The `finally`
+block runs before `return` / `break` / `continue` leaves the protected region;
+uncaught exceptions are rethrown after cleanup.
 
 Use `mocha_jvm::jvm!`, `mocha_jvm::native!`, and `mocha_jvm::java_println!` for
 explicit escape hatches. Bare legacy names (`get_field`, `check_cast`,

@@ -7,7 +7,7 @@ use syn::{
     visit_mut::{self, VisitMut},
 };
 
-use super::strip_mocha_attrs;
+use super::{strip_mocha_attrs, try_catch::TryCatchInput};
 
 pub(in crate::jvm) struct TypecheckShadowVisitor {
     pub(in crate::jvm) self_ty: Option<Type>,
@@ -16,6 +16,12 @@ pub(in crate::jvm) struct TypecheckShadowVisitor {
 
 impl VisitMut for TypecheckShadowVisitor {
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        if let Expr::Macro(expr_macro) = expr
+            && is_mocha_try_catch_macro(&expr_macro.mac.path)
+        {
+            *expr = self.try_catch_shadow_expr(&expr_macro.mac);
+            return;
+        }
         if let Expr::Macro(expr_macro) = expr
             && is_mocha_escape_macro(&expr_macro.mac.path)
         {
@@ -102,6 +108,14 @@ impl VisitMut for TypecheckShadowVisitor {
 
     fn visit_stmt_mut(&mut self, stmt: &mut Stmt) {
         if let Stmt::Macro(stmt_macro) = stmt
+            && is_mocha_try_catch_macro(&stmt_macro.mac.path)
+        {
+            let semi = stmt_macro.semi_token;
+            let expr = self.try_catch_shadow_expr(&stmt_macro.mac);
+            *stmt = Stmt::Expr(expr, semi);
+            return;
+        }
+        if let Stmt::Macro(stmt_macro) = stmt
             && is_mocha_escape_macro(&stmt_macro.mac.path)
         {
             let semi = stmt_macro.semi_token;
@@ -114,6 +128,45 @@ impl VisitMut for TypecheckShadowVisitor {
 }
 
 impl TypecheckShadowVisitor {
+    fn try_catch_shadow_expr(&mut self, mac: &syn::Macro) -> Expr {
+        let mut input: TryCatchInput = match syn::parse2(mac.tokens.clone()) {
+            Ok(input) => input,
+            Err(error) => {
+                let error = error.to_compile_error();
+                return syn::parse_quote!({ #error loop {} });
+            }
+        };
+        self.visit_block_mut(&mut input.body);
+        for clause in &mut input.catches {
+            self.visit_block_mut(&mut clause.body);
+        }
+        if let Some(finally) = &mut input.finally {
+            self.visit_block_mut(finally);
+        }
+        let try_body = &input.body;
+        let catch_blocks = input.catches.iter().map(|clause| {
+            let name = &clause.name;
+            let ty = &clause.ty;
+            let body = &clause.body;
+            quote! {
+                let _ = {
+                    let #name: #ty = loop {};
+                    #body
+                };
+            }
+        });
+        let finally_block = input
+            .finally
+            .as_ref()
+            .map(|block| quote! { let _ = #block; })
+            .unwrap_or_default();
+        syn::parse_quote!({
+            let _ = #try_body;
+            #(#catch_blocks)*
+            #finally_block
+        })
+    }
+
     fn rewrite_field_assign(&mut self, mut left: Expr, mut right: Expr) -> Expr {
         self.visit_expr_mut(&mut left);
         self.visit_expr_mut(&mut right);
@@ -538,6 +591,20 @@ fn is_mocha_escape_macro(path: &syn::Path) -> bool {
                 "jvm" | "native" | "java_println"
             )
         })
+}
+
+fn is_mocha_try_catch_macro(path: &syn::Path) -> bool {
+    path.segments.len() >= 2
+        && path.segments.first().is_some_and(|segment| {
+            matches!(
+                segment.ident.to_string().as_str(),
+                "mocha_jvm" | "mocha_plugin_sdk"
+            )
+        })
+        && path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "try_catch")
 }
 
 fn is_assign_binop(op: &syn::BinOp) -> bool {
