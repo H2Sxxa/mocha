@@ -16,9 +16,15 @@ use crate::jvm::{
 };
 
 mod call;
-mod helpers;
+mod expression_typing;
+mod integer_literals;
+mod operators;
+mod path_resolution;
+mod static_field;
 
-use helpers::{StaticFieldTarget, check_int_lit, validate_arith_op, validate_compound_op};
+use integer_literals::check_int_lit;
+use operators::{validate_arith_op, validate_compound_op};
+use static_field::StaticFieldTarget;
 
 pub(super) struct TypeChecker<'a> {
     bindings: HashMap<String, Binding>,

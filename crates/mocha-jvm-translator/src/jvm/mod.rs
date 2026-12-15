@@ -26,7 +26,6 @@ pub use types::{
 
 pub use class::{
     expand_jvm_class, expand_jvm_class_impl, expand_jvm_class_impl_with_registry,
-    expand_jvm_class_with_registry,
 };
 
 enum ClassRef {

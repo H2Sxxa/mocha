@@ -9,10 +9,12 @@ use syn::{
 
 use crate::jvm::{
     MethodKind, annotation,
-    class::helpers::{
-        count_non_receiver_params, derive_method_descriptor, extract_constructor_fields,
-        extract_super_args, is_jvm_static_new, jvm_static_inner_type, returns_self,
-        validate_impl_method,
+    class::{
+        constructor::{
+            count_non_receiver_params, extract_constructor_fields, extract_super_args, returns_self,
+        },
+        method_signature::{derive_method_descriptor, validate_impl_method},
+        static_field::{is_jvm_static_new, jvm_static_inner_type},
     },
     expand_jvm_fn_with_siblings, extract_java_method_name, resolve_string_consts, strip_mocha_attrs,
     shadow::{TypecheckShadowVisitor, ident_text, strip_param_mutability},
@@ -412,7 +414,7 @@ pub(super) fn expand_jvm_class_impl_with_registry(
         });
     }
 
-    let mut emit_helpers = Vec::new();
+    let mut method_emitters = Vec::new();
     let mut ctor_descriptors = Vec::new();
     let mut method_registrations = Vec::new();
     for meta in &method_metas {
@@ -434,7 +436,7 @@ pub(super) fn expand_jvm_class_impl_with_registry(
                 quote!(code.invoke_static(Self::CLASS_NAME, #jvm_name, &__desc);)
             };
             let emit_ident = format_ident!("__mocha_emit_{}", meta.rust_name);
-            emit_helpers.push(quote! {
+            method_emitters.push(quote! {
                 #[doc(hidden)]
                 #[allow(dead_code)]
                 pub fn #emit_ident(
@@ -484,7 +486,7 @@ pub(super) fn expand_jvm_class_impl_with_registry(
         });
     }
 
-    let static_helpers = quote! {
+    let static_field_accessors = quote! {
         #[doc(hidden)]
         #[allow(dead_code)]
         pub fn __mocha_static_field_kind(field: &str) -> #rt::__private::JavaValueKind {
@@ -573,9 +575,9 @@ pub(super) fn expand_jvm_class_impl_with_registry(
 
         #rt::__if_pack! {
             impl #self_ty {
-                #(#emit_helpers)*
+                #(#method_emitters)*
                 #(#ctor_descriptors)*
-                #static_helpers
+                #static_field_accessors
 
                 #[doc(hidden)]
                 #[allow(dead_code)]

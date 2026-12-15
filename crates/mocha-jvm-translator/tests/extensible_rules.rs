@@ -1,9 +1,9 @@
 use mocha_jvm_translator::{
-    CmpOp, ExprRule, HirExpr, HirExprKind, IntSign, JvmClassArgs, Lowerer, SyntaxRegistry,
-    expand_jvm_class_with_registry,
+    CmpOp, ExprRule, HirExpr, HirExprKind, IntSign, Lowerer, SyntaxRegistry,
+    expand_jvm_class_impl_with_registry,
 };
 use quote::quote;
-use syn::{Expr, ItemMod, Pat, spanned::Spanned};
+use syn::{Expr, ItemImpl, Pat, spanned::Spanned};
 
 /// Example downstream syntax extension: lowers simple `match scrutinee { lit => expr, _ => default }`
 /// into nested `HirExprKind::IfExpr` without touching `mocha-jvm-translator` or `mocha-jvm-macros`.
@@ -83,9 +83,8 @@ fn lower_simple_match(lowerer: &Lowerer<'_>, expr_match: &syn::ExprMatch) -> syn
 
 #[test]
 fn downstream_can_extend_native_rust_syntax_via_registry() {
-    let args: JvmClassArgs = syn::parse2(quote!("demo/CustomMatch")).expect("valid class args");
-    let module: ItemMod = syn::parse2(quote! {
-        mod custom_match {
+    let impl_item: ItemImpl = syn::parse2(quote! {
+        impl CustomMatch {
             pub fn classify(code: i32) -> i32 {
                 match code {
                     0 => 100,
@@ -95,22 +94,18 @@ fn downstream_can_extend_native_rust_syntax_via_registry() {
             }
         }
     })
-    .expect("valid module");
+    .expect("valid impl block");
 
     // Without the custom rule, `match` is rejected by the standard registry.
     let standard = SyntaxRegistry::standard();
-    let err = expand_jvm_class_with_registry(
-        syn::parse2(quote!("demo/CustomMatch")).unwrap(),
-        module.clone(),
-        &standard,
-    )
-    .expect_err("standard registry should reject unsupported `match` syntax");
+    let err = expand_jvm_class_impl_with_registry(impl_item.clone(), &standard)
+        .expect_err("standard registry should reject unsupported `match` syntax");
     assert!(err.to_string().contains("unsupported expression"));
 
     // With the downstream rule registered, `match` lowers cleanly to CodeBuilder tokens.
     let mut extended = SyntaxRegistry::standard();
     extended.push_expr_rule(Box::new(SimpleIntMatchRule));
-    let tokens = expand_jvm_class_with_registry(args, module, &extended)
+    let tokens = expand_jvm_class_impl_with_registry(impl_item, &extended)
         .expect("custom ExprRule should lower `match` into valid CodeBuilder tokens");
     let rendered = tokens.to_string();
     assert!(rendered.contains("ICmpNe"));

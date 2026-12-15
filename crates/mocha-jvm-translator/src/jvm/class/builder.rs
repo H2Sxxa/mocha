@@ -7,15 +7,10 @@ use syn::{Expr, Fields, ItemStruct, Visibility};
 use crate::jvm::{
     ClassRef, JvmClassArgs, annotation, extract_java_method_name, shadow::ident_text,
     strip_mocha_attrs,
-    translator::SyntaxRegistry,
     types::{JvmValType, parse_val_type, type_descriptor_tokens},
 };
 
-pub(super) fn expand_jvm_class_with_registry(
-    args: JvmClassArgs,
-    mut item: ItemStruct,
-    _registry: &SyntaxRegistry,
-) -> syn::Result<TokenStream2> {
+pub(super) fn expand_jvm_class(args: JvmClassArgs, mut item: ItemStruct) -> syn::Result<TokenStream2> {
     if !item.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
             item.generics,
