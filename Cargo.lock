@@ -483,6 +483,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "mocha-custom-syntax-example"
+version = "0.1.0"
+dependencies = [
+ "mocha-custom-syntax-macros",
+ "mocha-jvm",
+ "ristretto_classfile",
+]
+
+[[package]]
+name = "mocha-custom-syntax-macros"
+version = "0.1.0"
+dependencies = [
+ "mocha-jvm-translator",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "mocha-jvm"
 version = "0.1.0"
 dependencies = [

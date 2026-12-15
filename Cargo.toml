@@ -11,6 +11,8 @@ members = [
     "crates/mocha-jvm",
     "crates/mocha-plugin-macros",
     "crates/mocha-plugin-sdk",
+    "examples/custom-syntax",
+    "examples/custom-syntax-macros",
     "examples/neoforge-mod",
     "examples/plugin-template",
     "plugins/asm",
