@@ -19,6 +19,7 @@ agent, bytecode engine, plugin ABI/macros/SDK, and external plugins.
 | `crates/mocha-plugin-sdk` | Thin Mocha Agent plugin host layer on top of `mocha-jvm` + `mocha-plugin-abi` (`PluginContext`, `Engine`, `Module`, `HostClient`, `QueryClient`, `RuntimeClient`). |
 | `plugins/mixin` | Pure-Java `@Mixin` / `@Inject` / `@Redirect` / `@ModifyReturnValue` / `@Overwrite` engine plugin. |
 | `plugins/asm` | External ASM engine plugin backed by a JVM host class. |
+| `examples/custom-syntax-macros` / `examples/custom-syntax` | Downstream proc-macro syntax extension registering a custom `match` rule on `SyntaxRegistry`. |
 | `examples/plugin-template` | Starter plugin demonstrating native handlers, custom engine, module, and `PluginPackageBuilder`. |
 
 ## Agent Layered Architecture (`mocha-agent`)

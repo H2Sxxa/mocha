@@ -14,8 +14,8 @@ Downstream proc-macro crates can register custom syntax rules without modifying 
 
 ```rust
 let mut registry = mocha_jvm_translator::SyntaxRegistry::standard();
-registry.extend_expr_rules(vec![Box::new(MyCustomExprRule)]);
-mocha_jvm_translator::expand_jvm_class_with_registry(args, module, &registry)
+registry.push_expr_rule(Box::new(MyCustomExprRule));
+mocha_jvm_translator::expand_jvm_class_impl_with_registry(impl_block, &registry)
 ```
 
-See [docs/jvm/06-extensible-translator.md](../../docs/jvm/06-extensible-translator.md) and [tests/extensible_rules.rs](tests/extensible_rules.rs) for full examples.
+See [`examples/custom-syntax-macros`](../../examples/custom-syntax-macros/src/lib.rs) and [`examples/custom-syntax`](../../examples/custom-syntax/src/lib.rs) for a working procedural-macro extension, and [docs/jvm/06-extensible-translator.md](../../docs/jvm/06-extensible-translator.md) for the full guide.

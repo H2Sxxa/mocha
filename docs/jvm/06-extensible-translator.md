@@ -68,61 +68,35 @@ Out of the box (`SyntaxRegistry::standard()`), `#[mocha_class]` / `#[mocha_fn]` 
 
 ## 3. Extending Native Rust Syntax in a Downstream Crate
 
-In Rust, proc-macro crates are compiled before their callers, so a downstream crate cannot pass trait objects directly into `#[mocha_class_impl]` / `#[mocha_fn]`. Instead, create a thin downstream proc-macro crate that depends on `mocha-jvm-translator`, register your own `StmtRule` / `ExprRule` implementations on `SyntaxRegistry`, and delegate to `expand_jvm_class_impl_with_registry` (or `expand_jvm_class_with_registry` / `expand_jvm_fn_with_registry`).
+In Rust, proc-macro crates are compiled before their callers, so a downstream crate cannot pass trait objects directly into `#[mocha_class_impl]` / `#[mocha_fn]`. Instead, create a thin downstream proc-macro crate that depends on `mocha-jvm-translator`, register your own `StmtRule` / `ExprRule` implementations on `SyntaxRegistry`, and delegate method bodies to `expand_jvm_class_impl_with_registry` or standalone functions to `expand_jvm_fn_with_registry`. `expand_jvm_class` only declares the class struct and fields, so it does not take a registry.
 
-### Example: Adding a custom `match` expression rule
+### Reference Example: Custom `match` Proc-Macro
 
-```toml
-# my-mocha-macros/Cargo.toml
-[lib]
-proc-macro = true
+The workspace contains a complete, compile-tested macro extension example:
 
-[dependencies]
-mocha-jvm-translator = "0.1"
-syn = { version = "2", features = ["full"] }
-```
+- `examples/custom-syntax-macros/src/lib.rs` defines a downstream `#[mocha_class_impl]` attribute that appends `IntMatchRule` to `SyntaxRegistry::standard()` and delegates to `expand_jvm_class_impl_with_registry`.
+- `examples/custom-syntax/src/lib.rs` applies that procedural macro to `impl CustomMatch` and lowers a `match` expression into JVM bytecode.
+- `examples/custom-syntax/tests/custom_match.rs` builds the generated class and verifies the `classify(I)I` method.
 
 ```rust
-use proc_macro::TokenStream;
-use mocha_jvm_translator::{
-    expand_jvm_class_impl_with_registry,
-    translator::{
-        ExprRule, Lowerer, SyntaxRegistry,
-        ir::HirExpr,
-    },
-};
-use syn::{Expr, ItemImpl, parse_macro_input};
+#[mocha_jvm::mocha_class("demo/CustomMatch")]
+pub struct CustomMatch;
 
-struct SimpleIntMatchRule;
-
-impl ExprRule for SimpleIntMatchRule {
-    fn try_lower(&self, lowerer: &Lowerer<'_>, expr: &Expr) -> Option<syn::Result<HirExpr>> {
-        let Expr::Match(expr_match) = expr else {
-            return None;
-        };
-        Some(lower_match(lowerer, expr_match))
+#[mocha_custom_syntax_macros::mocha_class_impl]
+impl CustomMatch {
+    pub fn classify(code: i32) -> i32 {
+        match code {
+            0 => 100,
+            1 => 200,
+            _ => -1,
+        }
     }
 }
-
-fn lower_match(lowerer: &Lowerer<'_>, expr_match: &syn::ExprMatch) -> syn::Result<HirExpr> {
-    // Desugar `match x { 0 => 100, 1 => 200, _ => -1 }` into nested `HirExprKind::IfExpr`.
-    // See `crates/mocha-jvm-translator/tests/extensible_rules.rs` for the full implementation.
-    let _ = (lowerer, expr_match);
-    todo!()
-}
-
-#[proc_macro_attribute]
-pub fn my_mocha_class_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    let item = parse_macro_input!(item as ItemImpl);
-
-    let mut registry = SyntaxRegistry::standard();
-    registry.push_expr_rule(Box::new(SimpleIntMatchRule));
-
-    expand_jvm_class_impl_with_registry(item, &registry)
-        .unwrap_or_else(|err| err.to_compile_error())
-        .into()
-}
 ```
+
+Run `cargo test -p mocha-custom-syntax-example` to verify the macro expansion end to end. The lower-level `SyntaxRegistry` behavior is also covered by `crates/mocha-jvm-translator/tests/extensible_rules.rs`.
+
+Because proc-macro expansion cannot call rule types from the crate being compiled, the downstream proc-macro crate owns the `SyntaxRegistry` construction. Additional `StmtRule` / `ExprRule` implementations can be kept in normal library crates and registered by that thin adapter crate.
 
 ### Rule Priority on `SyntaxRegistry`
 
