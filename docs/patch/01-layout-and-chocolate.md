@@ -33,7 +33,7 @@ Mocha scans every file in a patch directory and treats **`.class`** and
 | **`.class`** | **Class Overlay** (replaces an *existing* class) | Automatically indexed at package load time; intercepts that class in `ClassFileLoadHook` (or `RedefineClasses` under JDWP) and replaces its bytes *before* stages run. |
 | **`.chocolate`** | **Provisioned Class** (defines a *brand-new* helper class) | Ignored by the overlay scanner; explicitly referenced by `provision.json` and defined once into a target `ClassLoader` via `JNIEnv::DefineClass`. |
 
-If a newly generated helper class (such as a `#[mocha_jvm_class]` or
+If a newly generated helper class (such as a `#[mocha_class]` or
 `#[mocha_shared]` class) were saved with a `.class` extension, Mocha would
 mistakenly treat it as a class overlay expecting an existing class to be
 retransformed. Giving it the `.chocolate` extension makes the intent explicit
@@ -43,7 +43,7 @@ and prevents accidental overlay collisions.
 > You do **not** need `.chocolate` files for pure `#[mocha_native]` bridge
 > classes—`mocha-agent` synthesizes and binds those automatically in memory.
 > You only need `.chocolate` (via `PatchBuilder::provision`) for custom
-> generated classes like `#[mocha_jvm_class]` or `#[mocha_shared]`.
+> generated classes like `#[mocha_class]` or `#[mocha_shared]`.
 
 ## 3. `mocha.json` Manifest (`mocha.patch/v1`)
 

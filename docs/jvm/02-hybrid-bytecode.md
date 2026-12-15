@@ -66,31 +66,140 @@ pub struct Config {
 
 ## 4. Pure-JVM & Hybrid Classes (`#[mocha_class]`)
 
-`#[mocha_class]` supports:
-- `extends = SuperClass` and `implements = [Iface1, Iface2]` (either `#[mocha_bind]` type paths or string literals),
-- `#[annotate(<expr>)]` class-level and method-level Java annotations,
-- `#[rename("javaMethodName")]` so Rust methods stay idiomatic `snake_case`,
-- `pub fn new(...)` constructors (with optional `#[super_args(N)]` for forwarding args to `super(...)`),
-- `&self` instance methods (`self` / `this` emit `aload_0`), and
-- direct calls to `#[mocha_bind]`, `#[mocha_shared]`, and `#[mocha_native]`:
+Classes use the normal Rust `struct` + `impl` model:
+
+- `#[mocha_class("pkg/Name", extends = SuperClass, implements = [Iface1, Iface2])]`
+  on a named-field or unit `struct`. Struct fields are real Rust fields and real
+  JVM instance fields.
+- `#[mocha_class_impl]` on an `impl` block for methods, constructors, compile-time
+  `const` items, and `JvmStatic<T>` static fields.
+- Compile-time `const` items (primitives, `bool`, and strings) are inlined into
+  bytecode and do not create JVM static fields. String constants also fold
+  inside descriptor arguments and `concat!` expressions.
+- `pub fn new(...) -> Self` constructors finish with `Self { field: value, ... }`
+  (or `Self` for a unit struct). Use `#[super_args(N)]` to forward arguments to
+  `super(...)`.
+- `&self` instance methods (`self` emits `aload_0`), static methods callable as
+  `Self::method(...)` or `Type::method(...)`, direct fields and methods on typed
+  class handles, and cross-class calls.
+- `#[annotate(<expr>)]` class/field/const/method annotations,
+  `#[rename("javaName")]` Java name overrides, and `JvmStatic<T>` associated constants:
+  `Self::COUNTER.get()` lowers to `getstatic` and `Self::COUNTER.set(value)` to
+  `putstatic`; the same syntax also accesses `JvmStatic<T>` fields owned by
+  another class.
+- `JvmObject` is the explicit JVM object-reference type. Use
+  `JvmObject::null()`, `obj.cast::<T>()`, and `obj.is_instance::<T>()` for
+  reference operations, qualified low-level helpers such as
+  `mocha_jvm::get_field::<T>(...)` / `mocha_jvm::put_field::<T>(...)`, and the
+  namespaced `mocha_jvm::jvm!` / `mocha_jvm::native!` /
+  `mocha_jvm::java_println!` macros.
+
+The struct itself is the typed handle used by other classes and by normal Rust
+code. The legacy module DSL, `Fields` view, implicit `this` receiver, `Object`
+marker type, and bare helper names are removed.
 
 ```rust
-use mocha_jvm::mocha_class;
+use mocha_jvm::{
+    JvmObject, JvmStatic, mocha_annotation, mocha_bind, mocha_class, mocha_class_impl,
+    mocha_shared,
+};
+
+#[mocha_bind("java/lang/Runnable")]
+pub trait JRunnable {
+    fn run(&self);
+}
+
+#[mocha_annotation("net/neoforged/fml/common/Mod")]
+pub struct Mod(pub &'static str);
+
+#[mocha_shared(class = "demo/Config")]
+pub struct Config {
+    pub enabled: bool,
+    pub tick_count: i64,
+}
 
 #[mocha_class("demo/MyTask", implements = [JRunnable])]
 #[annotate(Mod("demo"))]
-pub mod my_task {
-    pub fn new() {
-        super::Config::set_enabled(true);
+pub struct MyTask;
+
+#[mocha_class_impl]
+impl MyTask {
+    pub const READY: i32 = 1;
+    pub const RETRIES: JvmStatic<i32> = JvmStatic::new();
+
+    pub fn new() -> Self {
+        Config::set_enabled(true);
+        Self
     }
 
     pub fn run(&self) {
-        if super::Config::enabled() {
-            let next: i64 = super::Config::tick_count() + 1i64;
-            super::Config::set_tick_count(next);
+        if Config::enabled() {
+            let next: i64 = Config::tick_count() + 1i64;
+            Config::set_tick_count(next);
+            let retries: i32 = Self::RETRIES.get();
+            Self::RETRIES.set(retries + 1);
         }
     }
 }
 ```
+
+### Typed class types and cross-class calls
+
+The declared struct is the class type. Other `#[mocha_class_impl]` methods can
+accept it as a parameter, access fields directly, and call methods with normal
+Rust syntax:
+
+```rust
+#[mocha_class("scheduler/SchedulerNode")]
+pub struct SchedulerNode {
+    pub state: i32,
+    pub queued: bool,
+}
+
+#[mocha_class_impl]
+impl SchedulerNode {
+    pub fn new(state: i32) -> Self {
+        Self {
+            state,
+            queued: false,
+        }
+    }
+
+    pub fn mark_queued(&self, queued: bool) {
+        self.queued = queued;
+    }
+}
+
+#[mocha_class("scheduler/SchedulerHost")]
+pub struct SchedulerHost;
+
+#[mocha_class_impl]
+impl SchedulerHost {
+    pub fn enqueue(node: SchedulerNode) {
+        node.state = 1;
+        node.mark_queued(true);
+    }
+
+    pub fn from_object(obj: mocha_jvm::JvmObject) -> SchedulerNode {
+        obj.cast::<SchedulerNode>()
+    }
+}
+```
+
+The struct gives Rust Analyzer real field/method signatures, so `node.state`,
+`node.mark_queued(...)`, and cross-class calls highlight and support Ctrl+Click.
+Inside Mocha bodies, field and method accesses lower to verifier-checked
+`getfield` / `putfield` / `invokevirtual` instructions. Generated shadow
+type-check modules preserve original source spans without adding any JVM runtime
+cost; they only add proc-macro expansion and type-checking work at compile time.
+
+Control flow includes `if` / `else`, `while`, `loop`, bounded `for` ranges,
+`break`, `continue`, and `return`. High-level `try` / `catch` / `finally` are not
+part of the bytecode subset yet; raw `CodeBuilder::try_catch` remains available
+through `mocha_jvm::jvm!`.
+
+Use `mocha_jvm::jvm!`, `mocha_jvm::native!`, and `mocha_jvm::java_println!` for
+explicit escape hatches. Bare legacy names (`get_field`, `check_cast`,
+`construct`, `jvm!`, `native!`, `println!`, ...) are not accepted.
 
 Next: [Step 3: `mocha pack`, Multi-Platform Fat JARs & Offline AOT Injection](03-jar-and-aot-inject.md).

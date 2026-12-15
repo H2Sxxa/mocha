@@ -101,6 +101,7 @@ fn on_tick(ctx: &mut NativeContext, this: JvmObject, delta: f32) -> Result<(), N
 
 `#[mocha_native]` also makes `class = "..."` optional (defaulting to
 `mocha/generated/<CARGO_PKG_NAME>_NativeBridge`) and can be called directly from
-`#[mocha_jvm]` / `#[mocha_jvm_inject]` without writing a `#[mocha_java]` trait.
+`#[mocha_fn]` / `#[mocha_class_impl]` / `#[mocha_jvm_inject]` without writing a
+`#[mocha_bind]` trait.
 
-Next: [Step 3: Zero-JNI Bytecode (`#[mocha_jvm]`)](03-zero-jni-jvm.md).
+Next: [Step 3: Zero-JNI Bytecode (`#[mocha_fn]`, `#[mocha_class]`)](03-zero-jni-jvm.md).

@@ -8,7 +8,7 @@ control over `ClassPatcher`:
 ```rust
 use mocha_bytecode::ClassPatcher;
 use mocha_plugin_sdk::{
-    Engine, EngineContext, PluginError, StageAssets, StageInfo, TransformRequest, mocha_jvm,
+    Engine, EngineContext, PluginError, StageAssets, StageInfo, TransformRequest, mocha_fn,
 };
 use serde::Deserialize;
 
@@ -57,9 +57,9 @@ impl Engine for BannerEngine {
     }
 }
 
-#[mocha_jvm]
+#[mocha_fn]
 fn log_banner(#[rust] message: &str) {
-    println!(message);
+    mocha_plugin_sdk::java_println!(message);
 }
 ```
 

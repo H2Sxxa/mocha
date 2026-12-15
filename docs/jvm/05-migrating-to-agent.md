@@ -2,8 +2,9 @@
 
 If your project later needs **startup `-agentpath` injection** or **live JVMTI
 Attach** (without modifying `.jar` files on disk), you do **not** need to
-rewrite any of your `#[mocha_native]`, `#[mocha_shared]`, `#[mocha_jvm_class]`,
-`#[mocha_java]`, `#[mocha_inject]`, or `#[mocha_jvm_inject]` code.
+rewrite any of your `#[mocha_native]`, `#[mocha_shared]`, `#[mocha_class]`,
+`#[mocha_class_impl]`, `#[mocha_fn]`, `#[mocha_bind]`,
+`#[mocha_inject]`, or `#[mocha_jvm_inject]` code.
 
 ## What Changes
 

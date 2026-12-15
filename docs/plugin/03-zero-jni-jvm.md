@@ -1,23 +1,23 @@
-# Step 3: Zero-JNI Bytecode (`#[mocha_jvm]`)
+# Step 3: Zero-JNI Bytecode (`#[mocha_fn]`, `#[mocha_class]`)
 
-For hot paths where crossing the JNI boundary is undesirable, `mocha-plugin-sdk`
-provides compile-time Rust-to-JVM-bytecode macros. The generated code runs
-100% inside the JVM (0 JNI) and can be inlined by HotSpot's C2 JIT.
+For hot paths where crossing the JNI boundary is undesirable,
+`mocha-plugin-sdk` re-exports the `mocha-jvm` bytecode macros. Generated code
+runs 100% inside the JVM (0 JNI) and can be inlined by HotSpot's C2 JIT.
 
-## 1. Standalone Bytecode Functions (`#[mocha_jvm]`)
+## 1. Standalone Bytecode Functions (`#[mocha_fn]`)
 
-`#[mocha_jvm]` compiles a Rust function into a builder returning
+`#[mocha_fn]` compiles a Rust function into a builder returning
 `mocha_bytecode::CodeBuilder`:
 
 ```rust
-use mocha_plugin_sdk::mocha_jvm;
+use mocha_plugin_sdk::mocha_fn;
 
-#[mocha_jvm]
+#[mocha_fn]
 fn log_entry(#[rust] message: &str) {
-    println!(message);
+    mocha_plugin_sdk::java_println!(message);
 }
 
-#[mocha_jvm]
+#[mocha_fn]
 fn clamp_and_sum(n: i32) -> i32 {
     if n <= 0 {
         return 0;
@@ -35,29 +35,32 @@ fn clamp_and_sum(n: i32) -> i32 {
 - Normal parameters (`n: i32`) bind to JVM arguments (`load_arg`).
 - `#[rust]` parameters (`#[rust] message: &str`) remain Rust arguments to the
   builder function and are embedded as JVM constants (`ldc`).
-- `println!(expr)` automatically selects the matching `PrintStream.println`
-  overload.
+- Use the qualified `mocha_plugin_sdk::java_println!` /
+  `mocha_plugin_sdk::native!` / `mocha_plugin_sdk::jvm!` macros inside bytecode
+  bodies. Bare `println!` / `native!` / `jvm!` are not accepted.
 - Unsupported Rust syntax fails fast at compile time with spanned compiler
   errors.
+- A shadow type-check module preserves the original body spans so rust-analyzer
+  can highlight identifiers and jump to definitions without affecting the
+  generated JVM bytecode.
 
-## 2. Calling Java Methods and Fields Inside `#[mocha_jvm]`
+## 2. Calling Java Methods and Fields Inside Bytecode Bodies
 
-### Reusable Cross-Module Java Bindings (`#[mocha_java]`)
+### Reusable Java Bindings (`#[mocha_bind]`)
 
-Declare Java class or interface bindings once on a `trait` in any module or
-crate, then import and call them from any `#[mocha_jvm]`, `#[mocha_jvm_class]`,
-or `#[mocha_jvm_inject]` function without writing JVM descriptors
-by hand:
+Declare Java class or interface bindings once on a `trait`, then call them from
+any `#[mocha_fn]` function, `#[mocha_class_impl]` method, or
+`#[mocha_jvm_inject]` hook without writing JVM descriptors by hand:
 
 ```rust
-use mocha_plugin_sdk::{mocha_java, mocha_jvm};
+use mocha_plugin_sdk::{mocha_bind, mocha_fn};
 
-#[mocha_java("java/lang/Math")]
+#[mocha_bind("java/lang/Math")]
 pub trait JMath {
     fn max(a: i32, b: i32) -> i32; // no &self -> invokestatic (II)I
 }
 
-#[mocha_java("java/lang/String")]
+#[mocha_bind("java/lang/String")]
 pub trait JString {
     fn length(&self) -> i32; // &self -> invokevirtual ()I
 
@@ -65,34 +68,47 @@ pub trait JString {
     fn starts_with(&self, prefix: String) -> bool;
 }
 
-// For Java interfaces, use `#[mocha_java(interface = "java/util/List")]`.
-
-#[mocha_jvm]
+#[mocha_fn]
 fn clamp_with_len(a: i32, b: i32, text: String) -> i32 {
     let max: i32 = JMath::max(a, b);
     let len: i32 = JString::length(text);
-    println!(JMath::max(max, len));
+    mocha_plugin_sdk::java_println!(JMath::max(max, len));
     max + len
 }
 ```
 
-### Low-Level Java Helpers
+`#[mocha_bind]` also keeps generating the runtime JNI/FFM accessors used by
+`#[mocha_native]` code. Inside
+bytecode bodies, the same path uses the Mocha call form shown above.
 
-For one-off calls or field access without a binding trait, `#[mocha_jvm]` also
-supports `invoke_static`, `invoke_virtual`, `invoke_interface`,
-`invoke_special`, `get_static`, `put_static`, `get_field`, `put_field`,
-`new_object`, `check_cast`, and `instance_of`.
+### Low-Level Typed Helpers
 
-## 3. Pure-JVM Helper Classes (`#[mocha_jvm_class]`)
+For field access or casts without a binding trait, use the explicit typed
+helpers:
 
-Use `#[mocha_jvm_class("...")]` on an inline `mod` so sibling functions can
-call each other directly (compiled to `invokestatic`):
+- `JvmObject::null()`, `obj.cast::<T>()`, `obj.is_instance::<T>()`
+- `mocha_plugin_sdk::get_field::<T>(obj, owner, name, descriptor)`
+- `mocha_plugin_sdk::put_field::<T>(obj, owner, name, descriptor, value)`
+- `mocha_plugin_sdk::get_static::<T>(owner, name, descriptor)`
+- `mocha_plugin_sdk::put_static::<T>(owner, name, descriptor, value)`
+- `mocha_plugin_sdk::jvm!` / `mocha_plugin_sdk::native!` /
+  `mocha_plugin_sdk::java_println!` for raw bytecode, native, and printing escape
+  hatches
+
+## 3. Pure-JVM Helper Classes (`#[mocha_class]` + `#[mocha_class_impl]`)
+
+Use `#[mocha_class]` on a `struct` for the class fields and
+`#[mocha_class_impl]` on its `impl` for constructors, methods, constants, and
+`JvmStatic<T>` static fields:
 
 ```rust
-use mocha_plugin_sdk::mocha_jvm_class;
+use mocha_plugin_sdk::{mocha_class, mocha_class_impl};
 
-#[mocha_jvm_class("acme/generated/MathHelper")]
-mod math {
+#[mocha_class("acme/generated/MathHelper")]
+pub struct MathHelper;
+
+#[mocha_class_impl]
+impl MathHelper {
     pub fn double(x: i32) -> i32 {
         x * 2
     }
@@ -101,7 +117,7 @@ mod math {
         let mut acc = 0;
         let mut i = 0;
         while i < n {
-            acc += double(i);
+            acc += Self::double(i);
             i += 1;
         }
         acc
@@ -109,15 +125,44 @@ mod math {
 }
 
 // Produces a verified JVM .class byte vector:
-let class_bytes = math::build_bytes()?;
+let class_bytes = MathHelper::build_bytes()?;
 ```
+
+For a class with instance fields:
+
+```rust
+use mocha_plugin_sdk::{mocha_class, mocha_class_impl};
+
+#[mocha_class("acme/generated/Counter")]
+pub struct Counter {
+    pub value: i32,
+}
+
+#[mocha_class_impl]
+impl Counter {
+    pub fn new(value: i32) -> Self {
+        Self { value }
+    }
+
+    pub fn increment(&self) {
+        self.value = self.value + 1;
+    }
+}
+```
+
+`Counter` is also the typed handle for other bytecode classes: pass it as a
+parameter, read or assign `counter.value`, call `counter.increment()`, and use
+`JvmStatic<T>` constants for JVM static fields. `const` items are inlined at
+compile time and do not become JVM fields.
 
 ## 4. Zero-JNI Injection & Overwrite (`#[mocha_jvm_inject]`)
 
-Use `#[mocha_jvm_inject]` to weave pure JVM bytecode without
-writing a custom `Engine`:
+Use `#[mocha_jvm_inject]` to weave pure JVM bytecode without writing a custom
+`Engine`:
 
 ```rust
+use mocha_plugin_sdk::mocha_jvm_inject;
+
 #[mocha_jvm_inject(
     class = "com/example/Service",
     method = "answer",
@@ -133,13 +178,15 @@ For non-`overwrite` insertion points (`head`, `return`, `invoke`), `InjectEngine
 automatically offsets any `let mut` local variable slots above the target
 method's `max_locals` so target locals are never overwritten.
 
-## 5. Inline `native!(...)` Blocks (Hybrid Hot/Cold Path)
+## 5. Inline `mocha_plugin_sdk::native!(...)` Blocks (Hybrid Hot/Cold Path)
 
-Inside `#[mocha_jvm]` or `#[mocha_jvm_inject]`, you can embed Rust native logic
-directly with `native!(...)` — keeping the hot path in zero-JNI JVM bytecode
-and crossing JNI only when a cold branch is hit:
+Inside `#[mocha_fn]`, `#[mocha_class_impl]`, or `#[mocha_jvm_inject]`, embed Rust
+native logic directly with `mocha_plugin_sdk::native!(...)` — keeping the hot
+path in zero-JNI JVM bytecode and crossing JNI only when a cold branch is hit:
 
 ```rust
+use mocha_plugin_sdk::mocha_jvm_inject;
+
 #[mocha_jvm_inject(
     class = "com/example/Combat",
     method = "applyDamage",
@@ -148,8 +195,8 @@ and crossing JNI only when a cold branch is hit:
 )]
 fn guard_damage(damage: i32) -> i32 {
     if damage > 1000 {
-        native!({ eprintln!("[Rust] anomaly detected"); });
-        let blocked: bool = native!(|damage| -> bool { damage > 5000 });
+        mocha_plugin_sdk::native!({ eprintln!("[Rust] anomaly detected"); });
+        let blocked: bool = mocha_plugin_sdk::native!(|damage| -> bool { damage > 5000 });
         if blocked {
             return 0;
         }
@@ -158,18 +205,19 @@ fn guard_damage(damage: i32) -> i32 {
 }
 ```
 
-Supported `native!(...)` forms:
-- `native!({ ... })` — no captures, `()` return.
-- `native!(|a, b| { ... })` — captures local/parameter variables (types inferred automatically; add `: bool` if you need `bool` instead of `i32`).
-- `native!(|a| -> bool { ... })` / `native!(|| -> i32 { ... })` — explicit return type (`bool`, `i32`, `i64`, `f32`, `f64`, `String`, `Object`).
+Supported `mocha_plugin_sdk::native!(...)` forms:
+- `mocha_plugin_sdk::native!({ ... })` — no captures, `()` return.
+- `mocha_plugin_sdk::native!(|a, b| { ... })` — captures local/parameter variables (types inferred automatically; add `: bool` if you need `bool` instead of `i32`).
+- `mocha_plugin_sdk::native!(|a| -> bool { ... })` / `mocha_plugin_sdk::native!(|| -> i32 { ... })` — explicit return type (`bool`, `i32`, `i64`, `f32`, `f64`, `String`, `JvmObject`).
 - Capturing `this` maps to `JvmObject`.
 
 When used inside `#[mocha_jvm_inject]`, all lifted native bridge functions are
 registered automatically by `register_injects!`.
 
-You can also call standalone `#[mocha_native]` functions, `#[mocha_jvm_class]`
-methods, and `#[mocha_shared]` fields directly from `#[mocha_jvm]` /
-`#[mocha_jvm_inject]` without declaring a `#[mocha_java]` trait.
+You can call standalone `#[mocha_native]` functions, `#[mocha_class]` methods,
+and `#[mocha_shared]` methods directly from `#[mocha_fn]` /
+`#[mocha_class_impl]` / `#[mocha_jvm_inject]` without declaring a `#[mocha_bind]`
+trait.
 
 ## 6. Zero-JNI Shared State (`#[mocha_shared]`)
 

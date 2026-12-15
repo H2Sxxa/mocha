@@ -88,7 +88,7 @@ How it works with **zero downstream configuration**:
 
 ## 3. Zero-Boilerplate Auto-Registration (`mocha_jvm::export!()`)
 
-Every `#[mocha_native]`, `#[mocha_shared]`, `#[mocha_class]`,
+Every `#[mocha_native]`, `#[mocha_shared]`, `#[mocha_class_impl]`,
 `#[mocha_inject]`, and `#[mocha_jvm_inject]` across all modules in your crate
 automatically registers itself into a lock-free linker registry.
 

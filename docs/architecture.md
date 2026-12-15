@@ -13,7 +13,7 @@ agent, bytecode engine, plugin ABI/macros/SDK, and external plugins.
 | `crates/mocha-bytecode` | Fluent `ClassBuilder` / `CodeBuilder` synthesis, `ClassPatcher` native bytecode editor, `JarBuilder`, and `PluginPackageBuilder`. |
 | `crates/mocha-agent` | Native JVMTI agent (`cdylib`) running inside the target JVM. |
 | `crates/mocha-plugin-abi` | Versioned C ABI (`ABI_VERSION = 1`) between agent and external plugins. |
-| `crates/mocha-jvm-macros` | Standalone proc-macros (`#[mocha_native]`, `#[mocha_shared]`, `#[mocha_jvm]`, `#[mocha_jvm_class]`, `#[mocha_jvm_inject]`, `#[mocha_inject]`, `#[mocha_java]`, `register_natives!`, `inject_hooks!`). |
+| `crates/mocha-jvm-macros` | Standalone proc-macros (`#[mocha_native]`, `#[mocha_shared]`, `#[mocha_class]`, `#[mocha_class_impl]`, `#[mocha_fn]`, `#[mocha_bind]`, `#[mocha_jvm_inject]`, `#[mocha_inject]`, `register_natives!`, `inject_hooks!`). |
 | `crates/mocha-jvm` | Standalone Rust ↔ JVM hybrid authoring crate (`NativeContext`, `NativeRegistrar`, `SharedState`, `mocha_jni_onload!`, `JvmJarBuilder`, offline AOT patching) with zero `mocha-agent` dependency. |
 | `crates/mocha-plugin-macros` | Mocha Agent plugin entry-point macro (`#[mocha_plugin]`). |
 | `crates/mocha-plugin-sdk` | Thin Mocha Agent plugin host layer on top of `mocha-jvm` + `mocha-plugin-abi` (`PluginContext`, `Engine`, `Module`, `HostClient`, `QueryClient`, `RuntimeClient`). |

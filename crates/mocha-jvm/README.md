@@ -3,7 +3,7 @@
 **Standalone Rust ↔ JVM hybrid authoring, zero-JNI bytecode compilation, safe JNI bindings, and self-contained `.jar` toolkit — with zero dependency on `mocha-agent`.**
 
 Use `mocha-jvm` + `mocha pack` to build:
-- **Zero-`javac` hybrid `.jar`s & mods** (NeoForge / Forge / Fabric / Bukkit / desktop Java) with `#[mocha_class]` (`extends`, `implements`, `pub fn new()`, `&self`, `#[rename("...")]`), `#[mocha_bind]` (bytecode emitters + `OnceLock`-cached runtime JNI accessors), typed `#[mocha_annotation]` + `#[annotate(...)]`, lock-free `#[mocha_shared]` off-heap state, and `#[mocha_native]` Rust functions.
+- **Zero-`javac` hybrid `.jar`s & mods** (NeoForge / Forge / Fabric / Bukkit / desktop Java) with `#[mocha_class]` + `#[mocha_class_impl]` (`extends`, `implements`, `pub fn new() -> Self`, `&self`, typed cross-class field/method access, `const`, `JvmStatic<T>`, `#[rename("...")]`), `#[mocha_bind]` (bytecode emitters + `OnceLock`-cached runtime JNI accessors), typed `#[mocha_annotation]` + `#[annotate(...)]`, lock-free `#[mocha_shared]` off-heap state, and `#[mocha_native]` Rust functions.
 - **Automatic zero-JNI Panama FFM (`critical(true)`) on Java 22+** — infallible `#[mocha_native]` functions taking scalars and zero-copy primitive slices (`&[T]` / `&mut [T]`) auto-probe `Linker.Option.critical(true)` via an isolated `FfmBinder` helper class and silently fall back to `GetPrimitiveArrayCritical` JNI on Java 8–21 (zero `NoClassDefFoundError`, zero downstream flags).
 - **Single-file self-extracting Fat JARs** (built-in `NativeLoader` automatically extracts `/META-INF/natives/<os>-<arch>/<lib>`, and pure-JVM crates automatically omit native bundling).
 - **Offline AOT patched `.jar`s** (weave `#[mocha_jvm_inject]` / `#[mocha_inject]` directly into an existing `.jar` at build time so the output runs on any JVM with no agent).
@@ -30,7 +30,7 @@ line `mocha_jvm::export!()` auto-discovers every annotated item in your crate:
 
 ```rust
 use mocha_jvm::{
-    mocha_annotation, mocha_bind, mocha_class, mocha_native, mocha_shared,
+    mocha_annotation, mocha_bind, mocha_class, mocha_class_impl, mocha_native, mocha_shared,
 };
 
 mocha_jvm::export!();
@@ -56,12 +56,17 @@ pub fn log_from_rust(msg: String) {
 
 #[mocha_class("demo/MyTask", implements = [JRunnable])]
 #[annotate(EntryPoint("demo"))]
-pub mod my_task {
-    pub fn new() {}
+pub struct MyTask;
+
+#[mocha_class_impl]
+impl MyTask {
+    pub fn new() -> Self {
+        Self
+    }
 
     pub fn run(&self) {
-        if super::Config::enabled() {
-            super::log_from_rust("hello from JVM bytecode");
+        if Config::enabled() {
+            log_from_rust("hello from JVM bytecode");
         }
     }
 }
@@ -89,6 +94,6 @@ complete runnable NeoForge 1.21+ hybrid mod.
 
 - Full 5-step walkthrough (including `.java` / Gradle interop): [Standalone Rust ↔ JVM Guide](../../docs/jvm/README.md).
 - Need runtime `-agentpath` startup or live JVMTI Attach? Keep your exact same
-  `#[mocha_native]`, `#[mocha_shared]`, `#[mocha_class]`, `#[mocha_bind]`, `#[mocha_inject]`,
+  `#[mocha_native]`, `#[mocha_shared]`, `#[mocha_class]`, `#[mocha_class_impl]`, `#[mocha_fn]`,
+  `#[mocha_bind]`, `#[mocha_inject]`,
   and `#[mocha_jvm_inject]` code and depend on [`mocha-plugin-sdk`](../mocha-plugin-sdk/README.md).
-  (Legacy aliases `#[mocha_java]`, `#[mocha_jvm_class]`, `#[mocha_jvm]`, `#[jvm(...)]`, and `#[java(...)]` remain supported.)

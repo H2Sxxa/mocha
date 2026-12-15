@@ -21,9 +21,9 @@ Mocha 让你在同一个 `.rs` 文件里同时编写 **零 JNI 纯 JVM 字节码
 
 ## 核心亮点
 
-- **编译期 Rust → JVM 字节码**：直接用标准 Rust 语法（`mod`、`fn`、`if`/`while`、`pub fn new()`、`&self`、`extends`、`implements`、`#[rename("...")]`、`#[mocha_annotation]` + `#[annotate(...)]`、`#[mocha_bind]`）在编译期生成带 `StackMapTable` 的 `.class` 字节码（**0 JNI**，HotSpot C2 JIT 原生内联），同时 `#[mocha_bind]` 自动生成带 `OnceLock` 缓存的运行期 JNI 访问器。
+- **编译期 Rust → JVM 字节码**：直接用标准 Rust 语法（`struct`、`impl`、`fn`、`if`/`while`/`loop`、`pub fn new() -> Self`、`&self`、类型化的跨类字段/方法访问、`const`、`JvmStatic<T>`、`extends`、`implements`、`#[rename("...")]`、`#[mocha_annotation]` + `#[annotate(...)]`、`#[mocha_bind]`）在编译期生成带 `StackMapTable` 的 `.class` 字节码（**0 JNI**，HotSpot C2 JIT 原生内联），同时 `#[mocha_bind]` 自动生成带 `OnceLock` 缓存的运行期 JNI 访问器。
 - **自动零 JNI Panama FFM（`critical(true)`）与无缝 JNI 回退**：不带 `NativeContext` / `Result`、参数为标量与原始切片（`&[T]` / `&mut [T]`）的 `#[mocha_native]` 函数，在 **Java 22+** 上由内置隔离 `FfmBinder` 自动探测并绑定 `Linker.Option.critical(true)` 零拷贝 `MethodHandle`（`static final` 经 C2 常量折叠零分支开销、**彻底 0 JNI**），在 **Java 8–21** 或受限环境下静默回退到 `GetPrimitiveArrayCritical` JNI，下游完全无感知。
-- **一行切回完整 Rust + 零 JNI 共享内存**：用内联 `native!(...)` 或 `#[mocha_native]` 调用完整 Rust 生态；高频状态共享用 `#[mocha_shared]`（堆外 `DirectByteBuffer` + 原子操作，**0 JNI / 0 GC**）。
+- **一行切回完整 Rust + 零 JNI 共享内存**：用内联 `mocha_jvm::native!(...)` / `mocha_plugin_sdk::native!(...)` 或 `#[mocha_native]` 调用完整 Rust 生态；高频状态共享用 `#[mocha_shared]`（堆外 `DirectByteBuffer` + 原子操作，**0 JNI / 0 GC**）。
 - **零样板一键出包（`mocha pack`）**：`lib.rs` 放一行 `mocha_jvm::export!()`、`Cargo.toml` 配 `[package.metadata.mocha]`，自动发现全项目所有类、共享状态与原生方法，内置自解压 `NativeLoader` 支持单 JAR 开箱加载（也支持 `--native` 多平台 Fat JAR；纯 JVM 项目自动跳过原生库）。
 - **Launch 与运行时 Attach 零 Classpath 污染**：`mocha-agent` 在原生 JVMTI 内完成字节码解析、栈映射重算、动态桥接类合成与织入，覆盖 Windows / Linux / macOS 上的 **JDK 8、17、21、25**。
 
@@ -34,7 +34,9 @@ Mocha 让你在同一个 `.rs` 文件里同时编写 **零 JNI 纯 JVM 字节码
 完整可运行项目见 [`examples/neoforge-mod`](examples/neoforge-mod/README.md)：
 
 ```rust
-use mocha_jvm::{mocha_annotation, mocha_bind, mocha_class, mocha_native, mocha_shared};
+use mocha_jvm::{
+    mocha_annotation, mocha_bind, mocha_class, mocha_class_impl, mocha_native, mocha_shared,
+};
 
 mocha_jvm::export!(); // 一行自动导出 JNI_OnLoad 与 mocha pack 元数据
 
@@ -52,8 +54,14 @@ pub trait ServerTickEventPost {}
 
 #[mocha_class("dev/mocha/demo/MochaDemoMod")]
 #[annotate(Mod("mocha_demo"))]
-pub mod mocha_demo_mod {
-    pub fn new() { super::on_mod_init(); }
+pub struct MochaDemoMod;
+
+#[mocha_class_impl]
+impl MochaDemoMod {
+    pub fn new() -> Self {
+        on_mod_init();
+        Self
+    }
 }
 
 #[mocha_shared(class = "dev/mocha/demo/ModConfig")]
@@ -70,14 +78,17 @@ pub fn on_milestone_tick(tick: i64) { eprintln!("milestone tick: {tick}"); }
 
 #[mocha_class("dev/mocha/demo/ModEvents")]
 #[annotate(EventBusSubscriber { modid: "mocha_demo" })]
-pub mod mod_events {
+pub struct ModEvents;
+
+#[mocha_class_impl]
+impl ModEvents {
     #[annotate(SubscribeEvent)]
     pub fn on_server_tick(_event: ServerTickEventPost) {
-        if super::ModConfig::enabled() {
-            let next: i64 = super::ModConfig::tick_count() + 1i64;
-            super::ModConfig::set_tick_count(next);
+        if ModConfig::enabled() {
+            let next: i64 = ModConfig::tick_count() + 1i64;
+            ModConfig::set_tick_count(next);
             if next % 1000i64 == 0i64 {
-                super::on_milestone_tick(next);
+                on_milestone_tick(next);
             }
         }
     }
@@ -94,8 +105,8 @@ mocha pack examples/neoforge-mod --release
 
 ## 三层混合织入能力
 
-1. **零 JNI Rust → JVM 字节码（`#[mocha_class]`、`#[mocha_fn]`、`#[mocha_jvm_inject]`、`native!`）**
-   - 支持 `extends`、`implements`（支持字符串或 `#[mocha_bind]` 类型路径）、`pub fn new(...)` 构造器、`&self` 实例方法、`#[rename("...")]`、`#[mocha_annotation]` / `#[annotate(...)]`、`#[mocha_shared]` 与内联 `native!(|x| -> bool { ... })`。
+1. **零 JNI Rust → JVM 字节码（`#[mocha_class]`、`#[mocha_class_impl]`、`#[mocha_fn]`、`#[mocha_jvm_inject]`、`mocha_jvm::native!`）**
+   - 支持 `extends`、`implements`（支持字符串或 `#[mocha_bind]` 类型路径）、`pub fn new(...) -> Self` 构造器、`&self` 实例方法、类型化跨类字段/方法调用、`const`、`JvmStatic<T>`、`#[rename("...")]`、`#[mocha_annotation]` / `#[annotate(...)]`、`#[mocha_shared]` 与内联 `mocha_jvm::native!(|x| -> bool { ... })`。
 2. **零 JNI 纯 Java Mixin 引擎（`plugins/mixin`）**
    - 原生侧解析并织入 `@Mixin`、`@Inject`、`@Redirect`、`@ModifyReturnValue` 与 `@Overwrite`，辅助类定义到目标 `ClassLoader`，Launch 与 Attach 均完整支持。
 3. **安全 Rust 原生处理器（`#[mocha_native]`、`#[mocha_inject]`）**

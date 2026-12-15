@@ -1,6 +1,6 @@
 # Generated Java Bindings (`mocha bindgen`)
 
-`mocha bindgen` inspects one or more `.jar` archives (including standard Deflate-compressed JARs), `.class` files, or `.class` directories and generates strongly-typed Rust bindings directly consumable by `#[mocha_fn]`, `#[mocha_class]`, and `#[mocha_jvm_inject]`.
+`mocha bindgen` inspects one or more `.jar` archives (including standard Deflate-compressed JARs), `.class` files, or `.class` directories and generates strongly-typed Rust bindings directly consumable by `#[mocha_fn]`, `#[mocha_class]`, `#[mocha_class_impl]`, and `#[mocha_jvm_inject]`.
 
 Generated class and interface bindings emit **proc-macro-free plain Rust** (`pub struct` + `impl`) so large APIs (thousands of classes) check quickly and provide full `rust-analyzer` autocompletion, parameter names, hover docs, and jump-to-definition.
 
@@ -96,6 +96,10 @@ impl ServerTickEvent {
         }
     }
 }
+
+impl ::mocha_jvm::JvmClass for ServerTickEvent {
+    const CLASS_NAME: &'static str = Self::CLASS_NAME;
+}
 ```
 
 - **IDE-visible `pub fn`**: provides full `rust-analyzer` autocompletion, real parameter names, and typed signatures.
@@ -110,7 +114,7 @@ impl ServerTickEvent {
 |---|---|
 | `boolean`, `byte`, `short`, `char`, `int`, `long`, `float`, `double`, `void` | `bool`, `i8`, `i16`, `u16`, `i32`, `i64`, `f32`, `f64`, `()` |
 | `java.lang.String` | `::std::string::String` |
-| `java.lang.Object` | `::mocha_jvm::Object` |
+| `java.lang.Object` | `::mocha_jvm::JvmObject` |
 | `T[]`, `T[][]` | `::mocha_jvm::Array<T>`, `::mocha_jvm::Array<::mocha_jvm::Array<T>>` |
 | Same-package class `Foo` | `Foo` |
 | Cross-package class `java.nio.ByteBuffer` | Relative path (`super::...::java::nio::ByteBuffer`) |
@@ -141,28 +145,35 @@ Java `@interface` types are emitted as typed `#[mocha_jvm::mocha_annotation("...
 use neoforge_bindings::net::neoforged::bus::api::{IEventBus, SubscribeEvent};
 use neoforge_bindings::net::neoforged::fml::common::{EventBusSubscriber, Mod};
 use neoforge_bindings::net::neoforged::neoforge::event::tick::{
-    ServerTickEvent, ServerTickEvent_Post,
+    ServerTickEvent,
 };
-use mocha_jvm::mocha_class;
+use mocha_jvm::{mocha_class, mocha_class_impl};
 
 #[mocha_class("dev/mocha/demo/DemoMod")]
 #[annotate(Mod("mocha_demo"))]
-pub mod demo_mod {
-    pub fn new(_mod_bus: IEventBus) {}
+pub struct DemoMod;
+
+#[mocha_class_impl]
+impl DemoMod {
+    pub fn new(_mod_bus: IEventBus) -> Self {
+        Self
+    }
 }
 
 #[mocha_class("dev/mocha/demo/DemoEvents")]
 #[annotate(EventBusSubscriber { modid: "mocha_demo" })]
-pub mod demo_events {
+pub struct DemoEvents;
+
+#[mocha_class_impl]
+impl DemoEvents {
     #[annotate(SubscribeEvent)]
-    pub fn on_server_tick(event: ServerTickEvent_Post) -> bool {
-        let has_time: bool = ServerTickEvent::hasTime(event);
-        has_time
+    pub fn on_server_tick(event: ServerTickEvent) -> bool {
+        ServerTickEvent::hasTime(event)
     }
 }
 ```
 
-Because `ServerTickEvent_Post` carries `CLASS_NAME` and `DESCRIPTOR` (and implements `JvmType`), `#[mocha_class]` automatically emits the exact JVM method descriptor `(Lnet/neoforged/neoforge/event/tick/ServerTickEvent$Post;)Z` required by NeoForge's event bus scanner.
+Because `ServerTickEvent` carries `CLASS_NAME` and `DESCRIPTOR` (and implements `JvmType` and `JvmClass`), `#[mocha_class_impl]` automatically emits the exact JVM method descriptor `(Lnet/neoforged/neoforge/event/tick/ServerTickEvent;)Z` required by NeoForge's event bus scanner.
 
 ---
 

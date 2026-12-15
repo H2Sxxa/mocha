@@ -9,8 +9,9 @@ state, and zero-JNI bytecode helpers.
 ## 1. Calling Rust (`mocha-jvm`) from `.java`
 
 `mocha pack` produces a standard `.jar` containing real `.class` files for every
-`#[mocha_native]`, `#[mocha_shared]`, and `#[mocha_jvm_class]` item—plus the
-bundled native binary and self-extracting `NativeLoader`.
+`#[mocha_native]`, `#[mocha_shared]`, `#[mocha_class]`, and
+`#[mocha_fn]` item—plus the bundled native binary and self-extracting
+`NativeLoader`.
 
 ### Step A: Pack the Rust library
 
@@ -41,7 +42,7 @@ public class Main {
         Config.set_enabled(true);
         Config.set_multiplier(3);
 
-        // 3. Calls #[mocha_jvm_class] pure-JVM bytecode (0 JNI, JIT-inlined)
+        // 3. Calls #[mocha_class] pure-JVM bytecode (0 JNI, JIT-inlined)
         System.out.println("result = " + FastMath.compute(42));
     }
 }
@@ -59,8 +60,8 @@ java -cp "build/classes:libs/my-hybrid.jar" com.app.Main
 ## 2. Calling Your `.java` Classes from Rust
 
 Rust does **not** need `.java` to be compiled first. Declare the Java class or
-interface signature once with `#[mocha_java]` and call it directly from
-`#[mocha_jvm_class]` or `#[mocha_jvm_inject]`:
+interface signature once with `#[mocha_bind]` and call it directly from
+`#[mocha_fn]`, `#[mocha_class_impl]` methods, or `#[mocha_jvm_inject]` hooks:
 
 ```java
 // src/main/java/com/app/Player.java
@@ -77,11 +78,14 @@ public class Player {
 
 ```rust
 // rust-core/src/lib.rs
-use mocha_jvm::{JvmObject, NativeContext, NativeError, mocha_java, mocha_jvm_class, mocha_native};
+use mocha_jvm::{
+    JvmObject, NativeContext, NativeError, mocha_bind, mocha_class, mocha_class_impl,
+    mocha_native,
+};
 
 mocha_jvm::export!();
 
-#[mocha_java("com/app/Player")]
+#[mocha_bind("com/app/Player")]
 pub trait JPlayer {
     #[java(field)]
     fn health(&self) -> i32;
@@ -94,12 +98,15 @@ pub trait JPlayer {
 }
 
 // Zero-JNI bytecode calling your .java class's fields and methods directly:
-#[mocha_jvm_class("demo/CombatHelper")]
-pub mod combat_helper {
-    pub fn heal(player: Object, amount: i32) {
-        let hp: i32 = super::JPlayer::health(player) + amount;
-        super::JPlayer::set_health(player, hp);
-        println!(super::JPlayer::display_name(player));
+#[mocha_class("demo/CombatHelper")]
+pub struct CombatHelper;
+
+#[mocha_class_impl]
+impl CombatHelper {
+    pub fn heal(player: JvmObject, amount: i32) {
+        let hp: i32 = JPlayer::health(player) + amount;
+        JPlayer::set_health(player, hp);
+        mocha_jvm::java_println!(JPlayer::display_name(player));
     }
 }
 

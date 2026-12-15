@@ -1,15 +1,15 @@
-# Access Widening & Field Bindings (`#[mocha_java]`)
+# Access Widening & Field Bindings (`#[mocha_bind]`)
 
-`#[mocha_java]` can both bind Java fields/methods for zero-JNI bytecode calls
+`#[mocha_bind]` can both bind Java fields/methods for zero-JNI bytecode calls
 **and** generate `ClassAccessWiden` rules (similar to Fabric Access Widener) to
 make `private`/`final` classes, methods, or fields public and mutable/extendable
 at class-load time:
 
 ```rust
 use mocha_bytecode::ClassPatcher;
-use mocha_jvm::mocha_java;
+use mocha_jvm::mocha_bind;
 
-#[mocha_java("com/example/SecretBox", widen = "extendable")]
+#[mocha_bind("com/example/SecretBox", widen = "extendable")]
 pub trait SecretBox {
     #[java(field, widen = "mutable")]
     fn count(&self) -> i32;
@@ -24,7 +24,8 @@ pub trait SecretBox {
 // Inside a custom Engine::transform (or offline JarBuilder::transform_classes):
 pub fn widen_secret_box(class_bytes: &[u8]) -> Result<Vec<u8>, mocha_bytecode::BuildError> {
     let mut patcher = ClassPatcher::parse(class_bytes)?;
-    SecretBox::apply_widen(&mut patcher)?;
+    let spec = SecretBox::widen_spec();
+    patcher.apply_widen(&spec)?;
     patcher.finish()
 }
 ```

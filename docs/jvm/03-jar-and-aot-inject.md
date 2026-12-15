@@ -11,8 +11,9 @@ mocha pack --release
 
 `mocha pack` automatically:
 1. Builds the `cdylib` via `cargo build --lib`.
-2. Calls `mocha_pack_jar_v1` to synthesize every `#[mocha_jvm_class]`,
-   `#[mocha_shared]`, and `#[mocha_native]` bridge class.
+2. Calls `mocha_pack_jar_v1` to synthesize every `#[mocha_class]`,
+   `#[mocha_class_impl]`, `#[mocha_fn]`, `#[mocha_shared]`, and
+   `#[mocha_native]` bridge class.
 3. Merges `[package.metadata.mocha].resources` (e.g.
    `META-INF/neoforge.mods.toml`, `pack.mcmeta`).
 4. When `bundle_native = true` and the crate has native methods, embeds the
@@ -38,7 +39,7 @@ complete working project.
 
 ## 2. Offline AOT Injection into an Existing `.jar`
 
-You can also weave `#[mocha_jvm_inject]` (including inline `native!(...)`
+You can also weave `#[mocha_jvm_inject]` (including inline `mocha_jvm::native!(...)`
 blocks) and `#[mocha_inject]` (including `this: JvmObject`) directly into an
 existing `.jar` at build time via `JvmJarBuilder::open(...).apply_inject_hooks(...)`:
 
@@ -53,7 +54,7 @@ use mocha_jvm::{JvmJarBuilder, inject_hooks, mocha_jvm_inject};
 )]
 pub fn guard_damage(damage: i32) -> i32 {
     if damage > 1000 {
-        let blocked: bool = native!(|damage| -> bool { damage > 5000 });
+        let blocked: bool = mocha_jvm::native!(|damage| -> bool { damage > 5000 });
         if blocked {
             return 0;
         }

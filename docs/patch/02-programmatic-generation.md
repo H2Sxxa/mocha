@@ -9,17 +9,17 @@ directories directly from Rust.
 
 Because Cargo compiles **`build.rs` before `src/lib.rs`**, the right place for
 your patch generator depends on whether it needs to reference items defined in
-`src/lib.rs` (like `#[mocha_jvm_class]` or `#[mocha_shared]`):
+`src/lib.rs` (like `#[mocha_class]` or `#[mocha_shared]`):
 
 | Where to Put It | Builder | Can Call `src/lib.rs` Macros? | Best For |
 | --- | --- | --- | --- |
 | **`build.rs`** | `PluginPackageBuilder` | **No** (`build.rs` runs before `src/lib.rs`) | Plugin crates where patch metadata / JSON configs / standalone `ClassBuilder`s are self-contained (like `examples/plugin-template`). |
-| **`src/bin/emit_patch.rs`** (or workspace **`xtask`**) | `PatchBuilder` | **Yes** (`bin` compiles after `lib`, requires `crate-type = ["cdylib", "rlib"]`) | Plugins that provision `#[mocha_jvm_class]` or `#[mocha_shared]` classes defined in `src/lib.rs` without duplicating definitions. |
+| **`src/bin/emit_patch.rs`** (or workspace **`xtask`**) | `PatchBuilder` | **Yes** (`bin` compiles after `lib`, requires `crate-type = ["cdylib", "rlib"]`) | Plugins that provision `#[mocha_class]` or `#[mocha_shared]` classes defined in `src/lib.rs` without duplicating definitions. |
 | **Standalone Rust CLI / CI script** | `PatchBuilder` | N/A | Generating data-driven or config-driven patches in CI without a custom plugin. |
 
 ---
 
-## 2. Option A: `src/bin/emit_patch.rs` (Reusing `src/lib.rs` Macros — Recommended for `#[mocha_shared]` / `#[mocha_jvm_class]`)
+## 2. Option A: `src/bin/emit_patch.rs` (Reusing `src/lib.rs` Macros — Recommended for `#[mocha_shared]` / `#[mocha_class]`)
 
 Configure your plugin crate with `crate-type = ["cdylib", "rlib"]`:
 
@@ -32,12 +32,12 @@ mocha-bytecode = { path = "../mocha/crates/mocha-bytecode" }
 mocha-plugin-sdk = { path = "../mocha/crates/mocha-plugin-sdk" }
 ```
 
-In `src/lib.rs`, define your `#[mocha_shared]`, `#[mocha_jvm_class]`, and
+In `src/lib.rs`, define your `#[mocha_shared]`, `#[mocha_class]`, and
 `#[mocha_jvm_inject]` hooks:
 
 ```rust
 use mocha_plugin_sdk::{
-    NativeError, PluginContext, mocha_jvm_class, mocha_jvm_inject, mocha_plugin,
+    NativeError, PluginContext, mocha_class, mocha_class_impl, mocha_jvm_inject, mocha_plugin,
     mocha_shared, register_injects,
 };
 
@@ -47,15 +47,18 @@ pub struct TickState {
     pub speed: f32,
 }
 
-#[mocha_jvm_class("demo/MathHelper")]
-pub mod math {
+#[mocha_class("demo/MathHelper")]
+pub struct MathHelper;
+
+#[mocha_class_impl]
+impl MathHelper {
     pub fn double(x: i32) -> i32 { x * 2 }
 }
 
 #[mocha_jvm_inject(class = "com/app/Game", method = "tick", descriptor = "()V", at = "head")]
 pub fn on_tick() {
-    if super::TickState::enabled() {
-        let _ = super::math::double(1);
+    if TickState::enabled() {
+        let _: i32 = MathHelper::double(1);
     }
 }
 
@@ -78,7 +81,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Automatically writes `provision.json` + `classes/demo/TickState.chocolate`
         // + `classes/demo/MathHelper.chocolate` + `natives` metadata for TickState.__mocha_bind:
         .provision("com/app/Main", my_plugin::TickState::class_builder())
-        .provision("com/app/Main", my_plugin::math::class_builder())
+        .provision("com/app/Main", my_plugin::MathHelper::class_builder())
         // Registers the runtime engine stage in `mocha.json`:
         .stage(
             PatchStage::new("hooks", "demo-hooks")

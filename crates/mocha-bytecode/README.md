@@ -31,4 +31,4 @@ JarBuilder::new()
     .write("target/math-helper.jar")?;
 ```
 
-For higher-level Rust-to-JVM macros (`#[mocha_jvm_class]`, `#[mocha_native]`, `#[mocha_shared]`), see [`mocha-jvm`](../mocha-jvm/README.md).
+For higher-level Rust-to-JVM macros (`#[mocha_class]` + `#[mocha_class_impl]`, `#[mocha_fn]`, `#[mocha_native]`, `#[mocha_shared]`), see [`mocha-jvm`](../mocha-jvm/README.md).

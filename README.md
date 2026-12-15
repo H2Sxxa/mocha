@@ -26,9 +26,10 @@ logic rewrites when moving between standalone `.jar` and live `mocha-agent`.
 
 ## Why Mocha
 
-- **Compile-time Rust → JVM bytecode.** Write normal Rust (`mod`, `fn`, `if`/`while`,
-  `pub fn new()`, `&self`, `extends`, `implements`, `#[mocha_annotation]`,
-  `#[mocha_bind]`) compiled directly into verified JVM `.class` bytecode
+- **Compile-time Rust → JVM bytecode.** Write normal Rust (`struct`, `impl`, `fn`,
+  `if`/`while`/`loop`, `pub fn new() -> Self`, `&self`, direct typed field and
+  method access, `const`, `JvmStatic<T>`, `extends`, `implements`,
+  `#[mocha_annotation]`, `#[mocha_bind]`) compiled directly into verified JVM `.class` bytecode
   (**0 JNI**, HotSpot C2 JIT inlined).
 - **Automatic zero-JNI Panama FFM (`critical(true)`) with seamless JNI fallback.**
   Infallible `#[mocha_native]` functions taking scalars and primitive slices
@@ -36,7 +37,7 @@ logic rewrites when moving between standalone `.jar` and live `mocha-agent`.
   on **Java 22+** for zero-copy, zero-JNI `MethodHandle` dispatch (C2 constant-folded),
   and silently fall back to `GetPrimitiveArrayCritical` JNI on **Java 8–21** or
   restricted runtimes—zero downstream config required.
-- **One-line native escape hatch.** Drop into full Rust with inline `native!(...)`
+- **One-line native escape hatch.** Drop into full Rust with inline `mocha_jvm::native!(...)`
   or `#[mocha_native]`, and share lock-free off-heap memory at **0 JNI / 0 GC**
   via `#[mocha_shared]` (`DirectByteBuffer`).
 - **Zero-boilerplate packaging (`mocha pack`).** Add `mocha_jvm::export!()`
@@ -57,7 +58,9 @@ See [`examples/neoforge-mod`](examples/neoforge-mod/README.md) for the complete
 runnable crate:
 
 ```rust
-use mocha_jvm::{mocha_annotation, mocha_bind, mocha_class, mocha_native, mocha_shared};
+use mocha_jvm::{
+    mocha_annotation, mocha_bind, mocha_class, mocha_class_impl, mocha_native, mocha_shared,
+};
 
 mocha_jvm::export!(); // Auto-exports JNI_OnLoad + mocha pack metadata
 
@@ -75,8 +78,14 @@ pub trait ServerTickEventPost {}
 
 #[mocha_class("dev/mocha/demo/MochaDemoMod")]
 #[annotate(Mod("mocha_demo"))]
-pub mod mocha_demo_mod {
-    pub fn new() { super::on_mod_init(); }
+pub struct MochaDemoMod;
+
+#[mocha_class_impl]
+impl MochaDemoMod {
+    pub fn new() -> Self {
+        on_mod_init();
+        Self
+    }
 }
 
 #[mocha_shared(class = "dev/mocha/demo/ModConfig")]
@@ -93,14 +102,17 @@ pub fn on_milestone_tick(tick: i64) { eprintln!("milestone tick: {tick}"); }
 
 #[mocha_class("dev/mocha/demo/ModEvents")]
 #[annotate(EventBusSubscriber { modid: "mocha_demo" })]
-pub mod mod_events {
+pub struct ModEvents;
+
+#[mocha_class_impl]
+impl ModEvents {
     #[annotate(SubscribeEvent)]
     pub fn on_server_tick(_event: ServerTickEventPost) {
-        if super::ModConfig::enabled() {
-            let next: i64 = super::ModConfig::tick_count() + 1i64;
-            super::ModConfig::set_tick_count(next);
+        if ModConfig::enabled() {
+            let next: i64 = ModConfig::tick_count() + 1i64;
+            ModConfig::set_tick_count(next);
             if next % 1000i64 == 0i64 {
-                super::on_milestone_tick(next);
+                on_milestone_tick(next);
             }
         }
     }
@@ -117,11 +129,12 @@ mocha pack examples/neoforge-mod --release
 
 ## Three Tiers of Instrumentation
 
-1. **Zero-JNI Rust → JVM Bytecode (`#[mocha_class]`, `#[mocha_fn]`, `#[mocha_jvm_inject]`, `native!`)**
-   - Supports `extends = Base`, `implements = [Interface]`, `pub fn new(...)`,
-     `&self` instance methods, `#[rename("...")]`, `#[mocha_annotation]` / `#[annotate(...)]`,
+1. **Zero-JNI Rust → JVM Bytecode (`#[mocha_class]`, `#[mocha_class_impl]`, `#[mocha_fn]`, `#[mocha_jvm_inject]`, `mocha_jvm::native!`)**
+   - Supports `extends = Base`, `implements = [Interface]`, `pub fn new(...) -> Self`,
+     `&self` instance methods, typed cross-class field/method calls, `const`,
+     `JvmStatic<T>`, `#[rename("...")]`, `#[mocha_annotation]` / `#[annotate(...)]`,
      `#[mocha_bind]` bytecode + cached runtime JNI bindings, `#[mocha_shared]` off-heap state, and inline
-     `native!(|x| -> bool { ... })` cold-path blocks.
+     `mocha_jvm::native!(|x| -> bool { ... })` cold-path blocks.
 2. **Zero-JNI Pure-Java Mixin Engine (`plugins/mixin`)**
    - `@Mixin`, `@Inject`, `@Redirect`, `@ModifyReturnValue`, and `@Overwrite`
      parsed and woven in Rust, defined into the target `ClassLoader`, with full

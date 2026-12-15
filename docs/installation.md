@@ -143,7 +143,7 @@ mocha bindgen path/to/api.jar -o src/bindings
 Write `src/lib.rs`:
 
 ```rust
-use mocha_jvm::{mocha_jvm_class, mocha_native};
+use mocha_jvm::{mocha_class, mocha_class_impl, mocha_native};
 
 mocha_jvm::export!();
 
@@ -152,10 +152,13 @@ pub fn greet(name: String) -> String {
     format!("Hello from Rust, {name}!")
 }
 
-#[mocha_jvm_class("dev/example/HelloMod")]
-pub mod hello_mod {
+#[mocha_class("dev/example/HelloMod")]
+pub struct HelloMod;
+
+#[mocha_class_impl]
+impl HelloMod {
     pub fn run(name: String) -> String {
-        super::greet(name)
+        greet(name)
     }
 }
 ```
@@ -172,6 +175,6 @@ mocha pack --release
 ## 5. Next Steps
 
 - [Generated Java Bindings (`mocha bindgen`)](bindgen.md) — generate strongly-typed bindings and standalone binding crates from JARs.
-- [Standalone Rust ↔ JVM Guide (`mocha-jvm`)](jvm/README.md) — full walkthrough of `#[mocha_jvm_class]`, `#[mocha_annotation]`, `#[mocha_shared]`, `.java` interop, and offline AOT JAR patching.
+- [Standalone Rust ↔ JVM Guide (`mocha-jvm`)](jvm/README.md) — full walkthrough of `#[mocha_class]`, `#[mocha_class_impl]`, `#[mocha_annotation]`, `#[mocha_shared]`, `.java` interop, and offline AOT JAR patching.
 - [Getting Started](getting-started.md) — `mocha doctor`, `sniff`, `apply`, and `launch`.
 - [Plugin Authoring Guide (`mocha-plugin-sdk`)](plugin/README.md) — building `mocha-agent` plugins.
