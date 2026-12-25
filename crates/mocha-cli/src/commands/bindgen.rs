@@ -724,7 +724,9 @@ fn emit_java_binding(
         } else {
             format!(" -> {ret}")
         };
-        let invoke_op = if is_static {
+        let invoke_op = if is_static && is_interface {
+            "invoke_static_interface"
+        } else if is_static {
             "invoke_static"
         } else if is_interface {
             "invoke_interface"
