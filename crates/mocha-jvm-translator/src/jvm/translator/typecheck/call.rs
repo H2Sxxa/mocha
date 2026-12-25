@@ -43,18 +43,44 @@ impl<'a> TypeChecker<'a> {
                         TirExprKind::Const(TirConst::Null),
                     ));
                 }
-                if last_ident == "new" && path.segments.len() >= 2 {
+                if last_ident == "new"
+                    && checked_args.len() == 1
+                    && path.segments.len() >= 2
+                    && let Some(arr_seg) = path.segments.iter().rev().nth(1)
+                    && arr_seg.ident == "Array"
+                    && let syn::PathArguments::AngleBracketed(ref ab) = arr_seg.arguments
+                    && let Some(syn::GenericArgument::Type(elem_ty)) = ab.args.first()
+                {
+                    let len_expr = self.check_expr(&args[0], Some(JvmValType::Int))?;
+                    return Ok(TirExpr::new(
+                        JvmValType::Ref,
+                        TirExprKind::NewObjectArray {
+                            elem_class: quote!(#elem_ty),
+                            len: Box::new(len_expr),
+                        },
+                    ));
+                }
+                if (last_ident == "new"
+                    || last_ident.strip_prefix("new_").is_some_and(|suffix| {
+                        !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+                    }))
+                    && path.segments.len() >= 2
+                {
                     let mut segments: Vec<_> = path.segments.iter().cloned().collect();
                     segments.pop();
                     let class_path = syn::Path {
                         leading_colon: path.leading_colon,
                         segments: segments.into_iter().collect(),
                     };
+                    let ctor_desc_ident = match last_ident.strip_prefix("new_") {
+                        Some(suffix) => format_ident!("__mocha_ctor_descriptor_{suffix}"),
+                        None => format_ident!("__mocha_ctor_descriptor"),
+                    };
                     return Ok(TirExpr::new(
                         JvmValType::Ref,
                         TirExprKind::ConstructorCall {
                             class: quote!(#class_path),
-                            descriptor: quote!(#class_path::__mocha_ctor_descriptor()),
+                            descriptor: quote!(#class_path::#ctor_desc_ident()),
                             args: checked_args,
                         },
                     ));

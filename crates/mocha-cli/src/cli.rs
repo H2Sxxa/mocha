@@ -156,9 +156,16 @@ pub(crate) enum Command {
 
     /// Generate typed Rust `#[mocha_bind]` and `#[mocha_annotation]` bindings from `.jar` archives, `.class` files, or directories.
     Bindgen {
-        /// One or more `.jar` archives, `.class` files, or directories of `.class` files.
-        #[arg(required = true)]
+        /// One or more `.jar` archives, `.class` files, or directories of `.class` files (optional when `--manifest` supplies `inputs`).
         inputs: Vec<PathBuf>,
+
+        /// Path to a `.toml` or `.json` bindgen manifest specifying `filters`, `output`, `crate_name`, and optional relative `inputs`.
+        #[arg(short = 'm', long, value_name = "FILE")]
+        manifest: Option<PathBuf>,
+
+        /// Base directory for resolving relative `inputs` in `--manifest` (overrides `MOCHA_BINDGEN_ROOT`).
+        #[arg(long, value_name = "DIR")]
+        input_root: Option<PathBuf>,
 
         /// Output `.rs` file (single-file) or directory (multi-file module tree, e.g. `src/bindings/`). Prints to stdout when omitted.
         #[arg(short = 'o', long)]
@@ -169,8 +176,8 @@ pub(crate) enum Command {
         filters: Vec<String>,
 
         /// Macro runtime crate path to import from (e.g. `mocha_jvm` or `mocha_plugin_sdk`).
-        #[arg(long, default_value = "mocha_jvm")]
-        crate_path: String,
+        #[arg(long)]
+        crate_path: Option<String>,
 
         /// Include non-public classes and members.
         #[arg(long)]

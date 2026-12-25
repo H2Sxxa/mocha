@@ -1051,6 +1051,13 @@ impl Codegen {
                 });
                 expr.ty.java_value_kind_tokens()
             }
+            TirExprKind::NewObjectArray { elem_class, len } => {
+                self.emit_expr(len, None);
+                self.ops.push(quote! {
+                    __code.new_array(#elem_class::CLASS_NAME);
+                });
+                expr.ty.java_value_kind_tokens()
+            }
             TirExprKind::DynamicEmitCall {
                 emit_path, args, ..
             } => {

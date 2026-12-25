@@ -172,6 +172,15 @@ impl<T> JvmStatic<T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Array<T>(::core::marker::PhantomData<T>);
 
+impl<T> Array<T> {
+    /// Allocates a new JVM object array (`anewarray`) of length `len` inside `#[mocha_class]` / `#[mocha_fn]`.
+    #[inline]
+    #[allow(unused_variables)]
+    pub fn new(len: i32) -> Self {
+        ::core::unreachable!("call inside #[mocha_fn] / #[mocha_class]")
+    }
+}
+
 pub use jni;
 #[cfg(all(feature = "pack", not(mocha_runtime)))]
 pub use mocha_bytecode::{self, CompressionMethod, JarBuilder, JarError};

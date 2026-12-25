@@ -448,6 +448,10 @@ pub(super) enum TirExprKind {
         descriptor: TokenStream2,
         args: Vec<TirExpr>,
     },
+    NewObjectArray {
+        elem_class: TokenStream2,
+        len: Box<TirExpr>,
+    },
     DynamicEmitCall {
         emit_path: TokenStream2,
         kind_path: TokenStream2,

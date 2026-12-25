@@ -103,18 +103,22 @@ fn run(cli: Cli) -> Result<(), MochaError> {
         }),
         Command::Bindgen {
             inputs,
+            manifest,
+            input_root,
             output,
             filters,
             crate_path,
             include_private,
             crate_name,
-        } => commands::bindgen::run(
+        } => commands::bindgen::run(commands::bindgen::BindgenOptions {
             inputs,
+            manifest,
+            input_root,
             output,
             filters,
             crate_path,
             include_private,
             crate_name,
-        ),
+        }),
     }
 }
