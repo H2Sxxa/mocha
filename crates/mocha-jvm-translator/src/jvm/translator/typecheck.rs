@@ -943,7 +943,7 @@ impl<'a> TypeChecker<'a> {
                 };
                 let cast_op = if checked.ty == JvmValType::Dynamic {
                     match dst_ty {
-                        JvmValType::Ref => TirCastOp::CheckCastExpr(quote!(#ty::CLASS_NAME)),
+                        JvmValType::Ref => TirCastOp::CheckCastExpr(ref_checkcast_expr(ty)),
                         JvmValType::Int
                         | JvmValType::Long
                         | JvmValType::Float
@@ -982,7 +982,7 @@ impl<'a> TypeChecker<'a> {
                         (JvmValType::Double, JvmValType::Long) => TirCastOp::D2l,
                         (JvmValType::Double, JvmValType::Float) => TirCastOp::D2f,
                         (JvmValType::Ref | JvmValType::StringRef, JvmValType::Ref) => {
-                            TirCastOp::CheckCastExpr(quote!(#ty::CLASS_NAME))
+                            TirCastOp::CheckCastExpr(ref_checkcast_expr(ty))
                         }
                         _ => {
                             return Err(syn::Error::new_spanned(
@@ -1055,6 +1055,20 @@ impl<'a> TypeChecker<'a> {
 
 fn is_auto_int_tir(expr: &TirExpr) -> bool {
     matches!(&expr.kind, TirExprKind::Const(TirConst::AutoInt(_)))
+}
+
+fn ref_checkcast_expr(ty: &syn::Type) -> proc_macro2::TokenStream {
+    if let syn::Type::Path(tp) = ty
+        && let Some(last) = tp.path.segments.last()
+    {
+        match last.ident.to_string().as_str() {
+            "Array" | "Vec" => return quote!("[B"),
+            "String" => return quote!("java/lang/String"),
+            "JvmObject" => return quote!("java/lang/Object"),
+            _ => {}
+        }
+    }
+    quote!(<#ty>::CLASS_NAME)
 }
 
 fn return_checkcast_class(ty: &syn::Type) -> Option<proc_macro2::TokenStream> {
