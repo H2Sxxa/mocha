@@ -1,7 +1,7 @@
 use ristretto_classfile::{
     ClassAccessFlags, ClassFile, ConstantPool, Field, FieldAccessFlags, FieldType, JAVA_8, Method,
     MethodAccessFlags, Version,
-    attributes::Attribute,
+    attributes::{Attribute, MethodParameter, MethodParameterAccessFlags},
     verifiers::{
         bytecode::compute_stack_maps,
         context::{MemberAccess, VerificationContext},
@@ -55,6 +55,8 @@ pub struct MethodSpec {
     pub access: MethodAccessFlags,
     pub code: Option<CodeBuilder>,
     pub annotations: Vec<AnnotationSpec>,
+    pub parameter_names: Vec<String>,
+    pub signature: Option<String>,
 }
 
 impl MethodSpec {
@@ -69,6 +71,8 @@ impl MethodSpec {
             access,
             code: None,
             annotations: Vec::new(),
+            parameter_names: Vec::new(),
+            signature: None,
         }
     }
 
@@ -110,6 +114,18 @@ impl MethodSpec {
 
     pub fn annotation(mut self, annotation: impl Into<AnnotationSpec>) -> Self {
         self.annotations.push(annotation.into());
+        self
+    }
+
+    /// Sets formal parameter names emitted in the JVM `MethodParameters` attribute (Java 8+).
+    pub fn parameter_names(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.parameter_names = names.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Sets an optional JVM generic `Signature` attribute (e.g. for `Consumer<T>` / `Predicate<T>`).
+    pub fn signature(mut self, signature: impl Into<String>) -> Self {
+        self.signature = Some(signature.into());
         self
     }
 }
@@ -260,6 +276,30 @@ impl ClassBuilder {
                     }]
                 }
             };
+            if !method.parameter_names.is_empty() {
+                let mut params = Vec::with_capacity(method.parameter_names.len());
+                for param_name in &method.parameter_names {
+                    let name_index = if param_name.is_empty() {
+                        0
+                    } else {
+                        pool.add_utf8(param_name)?
+                    };
+                    params.push(MethodParameter {
+                        name_index,
+                        access_flags: MethodParameterAccessFlags::empty(),
+                    });
+                }
+                method_attrs.push(Attribute::MethodParameters {
+                    name_index: pool.add_utf8("MethodParameters")?,
+                    parameters: params,
+                });
+            }
+            if let Some(ref sig) = method.signature {
+                method_attrs.push(Attribute::Signature {
+                    name_index: pool.add_utf8("Signature")?,
+                    signature_index: pool.add_utf8(sig)?,
+                });
+            }
             method_attrs.extend(build_annotation_attributes(&mut pool, &method.annotations)?);
 
             methods.push(Method {

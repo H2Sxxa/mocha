@@ -16,7 +16,8 @@ use crate::jvm::{
         method_signature::{derive_method_descriptor, validate_impl_method},
         static_field::{is_jvm_static_new, jvm_static_inner_type},
     },
-    expand_jvm_fn_with_siblings, extract_java_method_name, resolve_string_consts,
+    expand_jvm_fn_with_siblings, extract_java_method_name, extract_java_signature,
+    resolve_string_consts,
     shadow::{TypecheckShadowVisitor, ident_text, strip_param_mutability},
     strip_mocha_attrs,
     translator::{Binding, SiblingMethod, SyntaxRegistry},
@@ -34,6 +35,38 @@ struct MethodMeta {
     has_receiver: bool,
     is_private: bool,
     annotations: Vec<TokenStream2>,
+    parameter_names: Vec<String>,
+    signature: Option<String>,
+}
+
+fn rust_param_to_java_camel(raw: &str) -> String {
+    let trimmed = raw.trim_start_matches('_');
+    if trimmed.is_empty() {
+        return "arg".to_string();
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    let mut upper_next = false;
+    for ch in trimmed.chars() {
+        if ch == '_' {
+            if !out.is_empty() {
+                upper_next = true;
+            }
+            continue;
+        }
+        if upper_next {
+            for uc in ch.to_uppercase() {
+                out.push(uc);
+            }
+            upper_next = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.is_empty() {
+        "arg".to_string()
+    } else {
+        out
+    }
 }
 
 pub(super) fn expand_jvm_class_impl_with_registry(
@@ -264,6 +297,7 @@ pub(super) fn expand_jvm_class_impl_with_registry(
         let mut attrs = impl_fn.attrs.clone();
         let annotations = annotation::extract_jvm_annotations(&mut attrs)?;
         let java_override = extract_java_method_name(&mut attrs)?;
+        let java_signature = extract_java_signature(&mut attrs)?;
         let (super_args, attrs) = extract_super_args(attrs)?;
         let fn_ident = impl_fn.sig.ident.clone();
         let rust_name = ident_text(&fn_ident);
@@ -329,6 +363,7 @@ pub(super) fn expand_jvm_class_impl_with_registry(
         let mut rust_types = class_rust_types.clone();
         let mut next_local = u16::from(has_receiver || is_ctor);
         let mut jvm_arg_index = 0usize;
+        let mut parameter_names = Vec::new();
         for (idx, input) in function.sig.inputs.iter().enumerate() {
             if idx == 0 && matches!(input, FnArg::Receiver(_)) {
                 continue;
@@ -356,6 +391,7 @@ pub(super) fn expand_jvm_class_impl_with_registry(
                 ));
             };
             let param_name = ident_text(&pat_ident.ident);
+            parameter_names.push(rust_param_to_java_camel(&param_name));
             let ty = parse_val_type(&pat_type.ty)?;
             rust_types.insert(param_name.clone(), (*pat_type.ty).clone());
             method_bindings.insert(
@@ -423,6 +459,8 @@ pub(super) fn expand_jvm_class_impl_with_registry(
             has_receiver,
             is_private,
             annotations,
+            parameter_names,
+            signature: java_signature,
         });
     }
 
@@ -508,10 +546,22 @@ pub(super) fn expand_jvm_class_impl_with_registry(
             quote!(Self::#builder_ident())
         };
         let annotations = &meta.annotations;
+        let param_names_builder = if meta.parameter_names.is_empty() {
+            quote!()
+        } else {
+            let names = &meta.parameter_names;
+            quote!(.parameter_names([#(#names),*]))
+        };
+        let signature_builder = match &meta.signature {
+            Some(sig) => quote!(.signature(#sig)),
+            None => quote!(),
+        };
         method_registrations.push(quote! {
             .method(
                 #rt::mocha_bytecode::MethodSpec::new(#method_name, #descriptor, #access_flags)
                     #(#annotations)*
+                    #param_names_builder
+                    #signature_builder
                     .code(#code_expr)
             )
         });

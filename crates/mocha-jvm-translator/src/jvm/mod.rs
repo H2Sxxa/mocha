@@ -225,6 +225,25 @@ pub(in crate::jvm) fn extract_java_method_name(
     Ok(java_name)
 }
 
+/// Extracts an optional `#[signature("...")]` JVM generic signature attribute and removes it
+/// before rustc sees it.
+pub(in crate::jvm) fn extract_java_signature(
+    attrs: &mut Vec<syn::Attribute>,
+) -> syn::Result<Option<String>> {
+    let mut signature = None;
+    let mut keep = Vec::with_capacity(attrs.len());
+    for attr in attrs.drain(..) {
+        if attr.path().is_ident("signature") {
+            let lit: LitStr = attr.parse_args()?;
+            signature = Some(lit.value());
+            continue;
+        }
+        keep.push(attr);
+    }
+    *attrs = keep;
+    Ok(signature)
+}
+
 pub(in crate::jvm) fn expand_jvm_fn_with_siblings(
     function: ItemFn,
     siblings: &HashMap<String, SiblingMethod>,
@@ -546,7 +565,7 @@ pub(in crate::jvm) fn strip_mocha_attrs(attrs: &[syn::Attribute]) -> Vec<syn::At
                     .get_ident()
                     .map(|ident| ident.to_string())
                     .as_deref(),
-                Some("annotate" | "jvm" | "rename" | "java" | "rust" | "super_args")
+                Some("annotate" | "jvm" | "rename" | "signature" | "java" | "rust" | "super_args")
             )
         })
         .cloned()
